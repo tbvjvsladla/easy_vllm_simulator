@@ -14,7 +14,7 @@
 //!
 //! Exit codes: 0 = success or help · 1 = precondition, install or verification failure · 2 = invalid arguments. The default
 //! is a dry-run; the reboot is a human step and this program never reboots.
-use super::common::{self, Assets, Ctx};
+use super::common::{self, Assets, Ctx, PANIC_PROMOTE_BODY};
 use super::host::{chown_tree, invoking_user, owner_name, systemd_hint, Host};
 use super::units::{self, BIN, ETC, UNIT_DIR};
 use super::{clock, netconsole};
@@ -76,6 +76,19 @@ pub fn run(a: Args) -> i32 {
             return 1;
         }
     };
+    let hard_floor = match crate::blackbox_eta::manifest_hard_floor(&manifest_path) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("[{PREFIX}] FAIL(설치 거부 — 아무것도 바꾸지 않았다): {e}");
+            return 1;
+        }
+    };
+    if hard_floor.is_none()
+        && band_mib <= crate::blackbox_eta::default_float("hard_floor_mib") as i64
+    {
+        eprintln!("[{PREFIX}] FAIL(설치 거부 — 아무것도 바꾸지 않았다): mem_floor_mib must exceed legacy hard_floor_mib; declare an approved hard floor");
+        return 1;
+    }
     if ctx.apply && !ctx.host.privileged() {
         ctx.say(common::privilege_refusal(
             &ctx,
@@ -217,22 +230,29 @@ pub fn run(a: Args) -> i32 {
             .join("blackbox_eta.sh")
             .display()
             .to_string();
-        if ctx
-            .host
-            .run(&[
-                "bash",
-                &eta,
-                "--node-dir",
-                &node_dir_host,
-                "--emit-params",
-                &etc_eta,
-                "--set",
-                &format!("abs_band_mib={band_mib}"),
-                "--abs-band-source",
-                &band_source,
-            ])
-            .ok()
-        {
+        let hard_set = hard_floor
+            .as_ref()
+            .map(|(mib, _)| format!("hard_floor_mib={mib}"));
+        let band_set = format!("abs_band_mib={band_mib}");
+        let mut args = vec![
+            "bash",
+            eta.as_str(),
+            "--node-dir",
+            node_dir_host.as_str(),
+            "--emit-params",
+            etc_eta.as_str(),
+            "--set",
+            band_set.as_str(),
+            "--abs-band-source",
+            band_source.as_str(),
+        ];
+        if let Some(ref setting) = hard_set {
+            args.extend(["--set", setting.as_str()]);
+        }
+        if let Some((mib, source)) = &hard_floor {
+            ctx.say(format!("   절대 바닥 {mib} MiB = {source}"));
+        }
+        if ctx.host.run(&args).ok() {
             ctx.say(format!(
                 "   ✓ eta_params.env (envelope={node_dir}/envelope.json 반영)"
             ));
@@ -246,10 +266,14 @@ pub fn run(a: Args) -> i32 {
         "   열·전력 상수 생성 → {ETC}/thermal_params.env (하한 가드 통과 시에만 기록)"
     ));
     if ctx.apply {
-        // The GPU power axis is armed for the calibrated GPU only; the model name is a host fact (nvidia-smi).
+        // The GPU power axis is armed for the calibrated GPU only; the model name is a host fact (nvidia-smi). sudo's PATH
+        // lacks the WSL2 driver store, so the host's own nvidia-smi is run by its path; elsewhere PATH decides as before.
+        let smi = common::nvidia_smi_path(&ctx.host)
+            .map(|abs| ctx.host.p(&abs).display().to_string())
+            .unwrap_or_else(|| "nvidia-smi".to_string());
         let gpu = ctx
             .host
-            .run(&["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"]);
+            .run(&[&smi, "--query-gpu=name", "--format=csv,noheader"]);
         let gpu_model = if gpu.ok() {
             gpu.stdout.lines().next().unwrap_or("").to_string()
         } else {
@@ -273,7 +297,13 @@ pub fn run(a: Args) -> i32 {
     }
 
     // Units (always placed).
-    let unit_list = units::blackbox_units(BIN, ETC, &node_dir, &manifest_path);
+    let unit_list = units::blackbox_units(
+        BIN,
+        ETC,
+        &node_dir,
+        &manifest_path,
+        &common::unit_path_env(&ctx.host),
+    );
     ctx.say("   systemd 유닛 6종 배치(collect·watchdog·thermal·events.timer·lifecycle.timer)");
     if ctx.apply {
         for (name, body) in &unit_list {
@@ -391,17 +421,24 @@ pub fn run(a: Args) -> i32 {
             ctx.fail = true;
         }
     }
-    // The reservation is judged == 0, not printed for a human to read.
+    // The reservation is judged == 0, not printed for a human to read. A kernel with no kexec plane cannot hold one.
+    let no_kexec = common::kexec_plane_absent(&ctx.host);
     match ctx
         .host
         .read_trim("/sys/kernel/kexec_crash_size")
         .filter(|s| !s.is_empty())
     {
+        None if no_kexec => ctx.say(
+            "  ✓ kexec 평면 부재(kexec_crash_size·kexec_crash_loaded 없음 — 커널에 kexec/crash dump 미구성 · WSL2 등): 크래시 커널 예약 불가",
+        ),
         None => {
             ctx.say(
                 "  ✗ /sys/kernel/kexec_crash_size 를 읽지 못했다 — 예약 여부를 **판정할 수 없다**",
             );
             ctx.fail = true;
+        }
+        Some(v) if a.level != "L3" && v.trim().parse::<u64>().is_ok() => {
+            ctx.say(format!("  kdump 예약 {v} bytes 유지 (예약 해제는 L3 조건)"))
         }
         Some(v) if v.trim().parse::<i64>() == Ok(0) => {
             ctx.say("  ✓ kdump 예약 0 bytes (kexec_crash_size=0 — pstore 경로가 열려 있다)")
@@ -417,6 +454,7 @@ pub fn run(a: Args) -> i32 {
         }
     }
     ctx.say("     ⚠ /proc/iomem grep 로 예약을 판정하지 말 것 — kptr_restrict 로 전 항목이 0 으로 보인다(위음성 함정)");
+
     println!();
     let verify = assets.nb_launcher("verify_node_blackbox.sh");
     if a.level == "L3" {
@@ -477,14 +515,6 @@ fn align_ancestors(ctx: &mut Ctx, node_dir: &str, user: &str) {
 }
 
 const PANIC_PROMOTE: &str = "/etc/sysctl.d/99-easy-vllm-panic-promote.conf";
-const PANIC_PROMOTE_BODY: &str = "\
-# hang/softlockup -> panic 승격. 무음 hang 은 어떤 사후 포착 경로도 타지 못한다(2026-07-11 실증).
-# panic 으로 승격되면 kmsg_dump 가 돌고 efi_pstore 가 마지막 커널 로그를 NVRAM 에 남긴다.
-kernel.hung_task_panic=1
-kernel.hung_task_timeout_secs=60
-kernel.softlockup_panic=1
-kernel.panic=10
-";
 pub const GRUB_DROPIN: &str = "/etc/default/grub.d/zz-easy-vllm-blackbox.cfg";
 /// The GRUB drop-in L3 writes: no kernel parameter at all, kept as a marker that it was emptied on purpose.
 pub const GRUB_DROPIN_BODY: &str = "\

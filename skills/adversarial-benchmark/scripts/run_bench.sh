@@ -426,6 +426,24 @@ bench_with_guidellm(){
   #   추측하지 않고 멈춘다(nas 폐백 금지 — 경로가 틀리면 벤치가 아니라 배선이 틀린 것).
   local QUANT
   QUANT="$(sed -n 's/^[[:space:]]*quant_model_path:[[:space:]]*"\{0,1\}\([^"#]*\)"\{0,1\}.*/\1/p'           "$REPO/output/$TOPO/manifest.yaml" 2>/dev/null | head -1 | sed 's/[[:space:]]*$//')"
+  local CUSTOM_ROOT=""
+# CUSTOM roots come from the shared ledger, including offline verdicts.
+if [[ -f "$REPO/output/$TOPO/manifest.yaml" ]] && grep -Eq "^model_source:[[:space:]]*['\"]?custom" "$REPO/output/$TOPO/manifest.yaml"; then
+  CUSTOM_ROOT="$(bash "$REPO/skills/upstream-version-watch/scripts/check_smoke_model.sh" --custom-mount-root "$REPO/output/$TOPO")" || exit 2
+  [[ "$CUSTOM_ROOT" == /* ]] || exit 2
+fi
+  # The running single-node container is authoritative for CUSTOM mounts too.
+  # Require exactly one bind mount for each destination; never guess a root.
+  if [ "$SERVE_PLANE" = docker ] && [ "$TOPO" = single ]; then
+    local _mounts _root
+    _mounts="$(docker inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{.Destination}}{{"\t"}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$CTR")" || return 2
+    _root="$(printf '%s\n' "$_mounts" | awk -F '\t' '$1 == "/app/models" {n++; v=$2} END {if (n == 1) print v}')"
+    [ -n "$_root" ] || { echo '[run_bench] ERROR /app/models bind mount missing or ambiguous' >&2; return 2; }
+    [[ -z "$CUSTOM_ROOT" || "$_root" == "$CUSTOM_ROOT" ]] || { echo "CUSTOM mount differs from ledger" >&2; return 2; }
+    NAS="$_root"
+    _root="$(printf '%s\n' "$_mounts" | awk -F '\t' '$1 == "/app/quant_models" {n++; v=$2} END {if (n == 1) print v}')"
+    QUANT="$_root"
+  fi
   case "$MODEL_PATH" in
     /app/models/*) HOSTTOK="${NAS%/}/${MODEL_PATH#/app/models/}" ;;
     /app/quant_models/*)

@@ -53,6 +53,8 @@ pub fn spec() -> Spec {
             opt(&["--tp"], "tp", Kind::Int, None),
             opt(&["--kv-mib"], "kv_mib", Kind::Int, None),
             opt(&["--overhead-mib"], "overhead_mib", Kind::Int, None),
+            opt(&["--host-resident-mib"], "host_resident_mib", Kind::Int, Some("discrete 노드의 전체 호스트 RAM 상주 예산(모든 호스트 사용 포함; GPU VRAM과 별도)")),
+            opt(&["--host-resident-source"], "host_resident_source", Kind::Utf8, Some("호스트 상주 예산의 출처 식별자")),
             opt(&["--bench-budget-mib"], "bench_budget_mib", Kind::Int, None),
             opt(
                 &["--floor-mib"],
@@ -94,7 +96,7 @@ pub fn spec() -> Spec {
 /// The node floor the watchdog's absolute band is (manifest `host_safety.mem_floor_mib`, plan_26120817 D12 · no default)
 /// and its source: the `--manifest` given, else the one `output/*/manifest.yaml` of the repository (the checkout's
 /// topology output; none or several is an error — never a number).
-pub fn band(repo: &Path, manifest: Option<&str>) -> Result<(i64, String), String> {
+pub fn band(repo: &Path, manifest: Option<&str>) -> Result<(i64, String, Option<u64>), String> {
     let path = match manifest.filter(|m| !m.is_empty()) {
         Some(m) => PathBuf::from(m),
         None => {
@@ -121,18 +123,34 @@ pub fn band(repo: &Path, manifest: Option<&str>) -> Result<(i64, String), String
             }
         }
     };
-    let fail = |why: String| format!("[budget-preflight] FAIL: 절대밴드를 manifest 에서 읽지 못했다({}): {why}", path.display());
+    let fail = |why: String| {
+        format!(
+            "[budget-preflight] FAIL: 절대밴드를 manifest 에서 읽지 못했다({}): {why}",
+            path.display()
+        )
+    };
     let text = std::fs::read(&path).map_err(|e| fail(e.to_string()))?;
     let doc = agent_runtime_support::yaml::from_slice(&text).map_err(|e| fail(e.to_string()))?;
     let (mib, source) = role_contract::host_safety_floor::read_mem_floor_mib(&doc).map_err(fail)?;
     let mib = i64::try_from(mib).map_err(|_| fail(format!("범위 밖 {mib}")))?;
-    Ok((mib, format!("manifest:host_safety.mem_floor_mib({source})")))
+    let hard = role_contract::host_safety_floor::read_hard_floor_mib(&doc)
+        .map_err(fail)?
+        .map(|(v, _)| v);
+    Ok((
+        mib,
+        format!("manifest:host_safety.mem_floor_mib({source})"),
+        hard,
+    ))
 }
 
 /// `(decl_margin_mib, decl_min_ceiling_mib, abs_band_mib)`: the declaration constants of the owner's table with the node
 /// band `band_mib` (the owner refuses parameters without it), or the `SystemExit` text of the original when the table
 /// cannot be read.
-pub fn constants(repo: &Path, band_mib: i64) -> Result<(i64, i64, i64), String> {
+pub fn constants(
+    repo: &Path,
+    band_mib: i64,
+    hard_floor: Option<u64>,
+) -> Result<(i64, i64, i64), String> {
     // the blackbox placements (role_contract::repo_input · plan_26120905 X5): the owner copy on the main, the installed copy on a sub
     let candidates = role_contract::repo_input::node_blackbox_dirs(repo);
     let listing = candidates
@@ -153,12 +171,31 @@ pub fn constants(repo: &Path, band_mib: i64) -> Result<(i64, i64, i64), String> 
         .map(|d| d.join("blackbox_eta.sh"))
         .find(|p| p.is_file())
         .ok_or_else(|| fail("No module named 'blackbox_eta'"))?;
-    constants_from_launcher(&sh, band_mib).map_err(|why| fail(&why))
+    constants_from_launcher(&sh, band_mib, hard_floor).map_err(|why| fail(&why))
+}
+
+#[cfg(test)]
+mod node_floor_tests {
+    use super::*;
+    #[test]
+    fn approved_node_hard_floor_is_forwarded_to_parameter_owner() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(4)
+            .unwrap();
+        let (margin, minimum, band) = constants(&repo, 4096, Some(3072)).unwrap();
+        assert_eq!((margin, minimum, band), (3072, 8192, 4096));
+        assert!(constants(&repo, 4096, None).is_err());
+    }
 }
 
 /// The declaration constants from `bash <launcher> --emit-params <tmp> --mem-total-mib 1 --set abs_band_mib=<band>`
 /// (DEFAULTS plus the node band, which the owner then validates against its hard floor and writes back unchanged).
-fn constants_from_launcher(sh: &Path, band_mib: i64) -> Result<(i64, i64, i64), String> {
+fn constants_from_launcher(
+    sh: &Path,
+    band_mib: i64,
+    hard_floor: Option<u64>,
+) -> Result<(i64, i64, i64), String> {
     let dir = std::env::temp_dir().join(format!(
         "budget-preflight-{}-{}",
         std::process::id(),
@@ -169,12 +206,16 @@ fn constants_from_launcher(sh: &Path, band_mib: i64) -> Result<(i64, i64, i64), 
     ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let out = dir.join("eta_params.env");
-    let st = std::process::Command::new("bash")
-        .arg(sh)
+    let mut cmd = std::process::Command::new("bash");
+    cmd.arg(sh)
         .arg("--emit-params")
         .arg(&out)
         .args(["--mem-total-mib", "1", "--set"])
-        .arg(format!("abs_band_mib={band_mib}"))
+        .arg(format!("abs_band_mib={band_mib}"));
+    if let Some(hard) = hard_floor {
+        cmd.arg("--set").arg(format!("hard_floor_mib={hard}"));
+    }
+    let st = cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -619,7 +660,7 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
     let repo = normpath(&repo_of(&scripts));
     let manifest = gate_cli::text(&values, "manifest");
     let resolved = band(&repo, manifest.as_deref())
-        .and_then(|(mib, source)| constants(&repo, mib).map(|c| (c, source)));
+        .and_then(|(mib, source, hard)| constants(&repo, mib, hard).map(|c| (c, source)));
     let (consts, band_source) = match resolved {
         Ok(c) => c,
         Err(message) => {
@@ -629,6 +670,20 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
     };
     let as_json = gate_cli::flag(&values, "json");
     let bench_budget = int("bench_budget_mib").unwrap_or(0);
+    if int("host_resident_mib").is_none()
+        && gate_cli::text(&values, "host_resident_source").is_some()
+    {
+        gate_cli::write_err(
+            "[budget-preflight] FAIL: host-resident-source requires host-resident-mib\n",
+        );
+        return 2;
+    }
+    if int("floor_mib").is_some() && int("host_resident_mib").is_some() {
+        gate_cli::write_err(
+            "[budget-preflight] FAIL: floor-mib and host-resident-mib are mutually exclusive\n",
+        );
+        return 2;
+    }
     if let Some(floor) = int("floor_mib") {
         let r = preflight(consts, 0, 0, 0, 0, bench_budget, Some(floor));
         let mut out = report_dict(&r, &band_source);
@@ -641,6 +696,65 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
         }
         emit_text(&out, as_json);
         return if r.bench_ok != Some(false) { 0 } else { 5 };
+    }
+    if let Some(host_resident) = int("host_resident_mib") {
+        let Some(host_source) =
+            gate_cli::text(&values, "host_resident_source").filter(|s| !s.trim().is_empty())
+        else {
+            gate_cli::write_err("[budget-preflight] FAIL: host-resident-source required\n");
+            return 2;
+        };
+        if host_resident <= 0
+            || int("weights_mib").is_some()
+            || int("ckpt_mib").is_some()
+            || int("kv_mib").is_some()
+            || int("overhead_mib").is_some()
+        {
+            gate_cli::write_err("[budget-preflight] FAIL: host-resident-mib must be positive and cannot be combined with component inputs\n");
+            return 2;
+        }
+        let Some(manifest_path) = manifest.as_deref() else {
+            gate_cli::write_err(
+                "[budget-preflight] FAIL: host-resident-mib requires a discrete manifest\n",
+            );
+            return 2;
+        };
+        let model = std::fs::read(manifest_path)
+            .ok()
+            .and_then(|b| agent_runtime_support::yaml::from_slice(&b).ok())
+            .and_then(|v: agent_runtime_support::serde_json::Value| {
+                role_contract::host_safety_floor::read_gpu_memory_model(&v).ok()
+            });
+        if model != Some(role_contract::host_safety_floor::GpuMemoryModel::Discrete) {
+            gate_cli::write_err(
+                "[budget-preflight] FAIL: host-resident-mib requires discrete GPU memory\n",
+            );
+            return 2;
+        }
+        let Some(total) = int("mem_total_mib") else {
+            gate_cli::write_err("[budget-preflight] FAIL: mem-total-mib required\n");
+            return 2;
+        };
+        let r = preflight(consts, total, 0, 0, host_resident, bench_budget, None);
+        let mut out = report_dict(&r, &band_source);
+        out.set("accounting", s("discrete-host-aggregate"));
+        out.set("host_resident_mib", integer(host_resident));
+        out.set("host_resident_source", s(&host_source));
+        out.set("weights_mib", Record::Null);
+        out.set("ple_applied_mib", Record::Null);
+        if let Some(g) = declared_gmu {
+            let mut row = declared_gmu_row(g, None, None, None);
+            row.set("gmu_source", s(&gmu_source));
+            out.set("declared_gmu_row", row);
+        }
+        emit_text(&out, as_json);
+        return if !r.declare_ok {
+            4
+        } else if r.bench_ok == Some(false) {
+            5
+        } else {
+            0
+        };
     }
     for (name, key) in [
         ("mem-total-mib", "mem_total_mib"),
@@ -709,13 +823,15 @@ fn self_test(script: Option<&std::ffi::OsStr>) -> i32 {
     let repo = normpath(&repo_of(&scripts));
     // The node band the field cases were measured under: the GB10 field-verified floor of the role-contract emitter (the
     // single owner of that value), written into a fixture manifest and read back through the same reader as a run.
-    let Some(gb10_floor) = role_contract::host_safety_floor::derive(Some("unified"), Some("NVIDIA GB10"), None, None)
-        .mem_floor_mib
+    let Some(gb10_floor) =
+        role_contract::host_safety_floor::derive(Some("unified"), Some("NVIDIA GB10"), None, None)
+            .mem_floor_mib
     else {
         gate_cli::write_err("[budget-preflight] FAIL: GB10 field-verified floor row missing\n");
         return 1;
     };
-    let fixture_dir = std::env::temp_dir().join(format!("budget-preflight-selftest-{}", std::process::id()));
+    let fixture_dir =
+        std::env::temp_dir().join(format!("budget-preflight-selftest-{}", std::process::id()));
     let fixture = fixture_dir.join("manifest.yaml");
     let required = fixture_dir.join("required.yaml");
     let written = std::fs::create_dir_all(&fixture_dir)
@@ -730,7 +846,7 @@ fn self_test(script: Option<&std::ffi::OsStr>) -> i32 {
     let resolved = written
         .map_err(|e| e.to_string())
         .and_then(|()| band(&repo, Some(&fixture_arg)))
-        .and_then(|(mib, source)| constants(&repo, mib).map(|c| (c, source)));
+        .and_then(|(mib, source, hard)| constants(&repo, mib, hard).map(|c| (c, source)));
     let (consts, band_source) = match resolved {
         Ok(c) => c,
         Err(m) => {
@@ -747,7 +863,11 @@ fn self_test(script: Option<&std::ffi::OsStr>) -> i32 {
     );
     ck(
         "★D12 manifest 하한이 없거나 __REQUIRED__ 면 거부(기본값 없음)",
-        band(&repo, Some(&fixture_dir.join("absent.yaml").display().to_string())).is_err()
+        band(
+            &repo,
+            Some(&fixture_dir.join("absent.yaml").display().to_string()),
+        )
+        .is_err()
             && band(&repo, Some(&required.display().to_string())).is_err(),
         "",
     );
@@ -1201,7 +1321,8 @@ fn self_test(script: Option<&std::ffi::OsStr>) -> i32 {
         };
         ck(
             &anchor,
-            tokens.iter().all(|t| body.contains(t)) && (body.contains("declared_gmu_row") || body.contains("--render")),
+            tokens.iter().all(|t| body.contains(t))
+                && (body.contains("declared_gmu_row") || body.contains("--render")),
             "",
         );
         ck(

@@ -61,7 +61,16 @@ struct Tally {
     fail: u32,
     pend: u32,
     results: Vec<(String, &'static str)>,
+    /// The capture platform the L3 section judged: `efi`, or `no-efi-plane` where efi_pstore cannot exist.
+    capture_platform: Option<&'static str>,
 }
+
+/// The EFI variable plane efi_pstore writes to. Without it (WSL2, a BIOS boot) there is no L3 capture path.
+const EFI_PLANE: &str = "/sys/firmware/efi";
+
+/// What `/sys/module/pstore/parameters/backend` reads when no backend is registered. WSL2 prints the kernel's NULL as
+/// `(null)`; that is no capture path, and the crash test must not panic a node on it.
+const NO_PSTORE_BACKEND: [&str; 4] = ["", "(none)", "null", "(null)"];
 
 impl Tally {
     fn ok(&mut self, msg: impl AsRef<str>, id: impl Into<String>) {
@@ -202,7 +211,8 @@ pub fn run(a: Args) -> i32 {
         post_crash(&host, &node_dir, &mut t);
     }
     record(&host, &node_dir, &node_id, a.mode, a.now.as_deref(), &t);
-    if t.pend > 0 && t.fail == 0 {
+    // The crash-test advice is for a platform that can capture; where it cannot, a forced crash only kills the node.
+    if t.pend > 0 && t.fail == 0 && t.capture_platform == Some("efi") {
         println!();
         say("보류 항목이 남았다. 사후 포착(efi_pstore)은 **강제 크래시 없이는 증명 불가**다:");
         say(format!(
@@ -264,7 +274,7 @@ fn crash_test(host: &Host, node_dir: &str, confirm: Option<&str>, token: &str) -
     let psb = host
         .read_trim("/sys/module/pstore/parameters/backend")
         .unwrap_or_default();
-    let psb_ok = !matches!(psb.as_str(), "" | "(none)" | "null");
+    let psb_ok = !NO_PSTORE_BACKEND.contains(&psb.as_str());
     let kdump_loaded = cks.parse::<i64>().unwrap_or(0) > 0 && ckl == "1";
     let psb_shown = if psb.is_empty() {
         "none".to_string()
@@ -389,11 +399,18 @@ fn engines(host: &Host, assets: &Assets, t: &mut Tally) {
                 .filter(|p| p.is_file())
                 .map(|p| p.display().to_string())
                 .collect();
-            if found.len() == 1 { found[0].clone() } else { "<output/<topology>/manifest.yaml>".to_string() }
+            if found.len() == 1 {
+                found[0].clone()
+            } else {
+                "<output/<topology>/manifest.yaml>".to_string()
+            }
         }
         None => "<output/<topology>/manifest.yaml>".to_string(),
     };
-    let installer = format!("{} --manifest {manifest}", assets.nb_launcher("install_node_blackbox.sh"));
+    let installer = format!(
+        "{} --manifest {manifest}",
+        assets.nb_launcher("install_node_blackbox.sh")
+    );
     for (name, src) in units::BLACKBOX_ASSETS {
         if name == "vllm-drop-caches" {
             continue;
@@ -554,6 +571,7 @@ fn l1_runtime(host: &Host, assets: &Assets, node_dir: &str, now: Option<&str>, t
                 // abs_band has no default (plan_26120817 D12): forward the installed value instead of
                 // asking blackbox_eta to judge without it. An absent value stays empty and is refused.
                 format!("abs_band_mib={}", get(&kv, "BB_ABS_BAND_MIB", "")),
+                format!("hard_floor_mib={}", get(&kv, "BB_HARD_FLOOR_MIB", "")),
             ];
             let mem_total = get(&kv, "BB_MEM_TOTAL_MIB", "");
             let o = host.run(&[
@@ -567,6 +585,8 @@ fn l1_runtime(host: &Host, assets: &Assets, node_dir: &str, now: Option<&str>, t
                 &sets[2],
                 "--set",
                 &sets[3],
+                "--set",
+                &sets[4],
                 "--mem-total-mib",
                 &mem_total,
                 "--explain",
@@ -612,7 +632,10 @@ fn l1_runtime(host: &Host, assets: &Assets, node_dir: &str, now: Option<&str>, t
                 .unwrap_or(dw_default);
             let sets = [
                 format!("gpu_pwr_w={}", dw / 10),
-                format!("gpu_sustain_s={}", fallback("BB_TP_GPU_SUSTAIN_S", "gpu_sustain_s")),
+                format!(
+                    "gpu_sustain_s={}",
+                    fallback("BB_TP_GPU_SUSTAIN_S", "gpu_sustain_s")
+                ),
                 format!("soc_warn_c={}", fallback("BB_TP_SOC_WARN_C", "soc_warn_c")),
                 format!("soc_hard_c={}", fallback("BB_TP_SOC_HARD_C", "soc_hard_c")),
             ];
@@ -708,6 +731,7 @@ fn l1_runtime(host: &Host, assets: &Assets, node_dir: &str, now: Option<&str>, t
             }
         }
     }
+    gpu_axis(host, &today, t);
     // A zombie is a narrow watchdog with nothing left to guard (living ones are a required defence layer, C1).
     let (mut total, mut orphan, mut guarding, mut detail) = (0, 0, 0, String::new());
     for (_, argv) in units::narrow_memwatch_pids(&host.p("/proc")) {
@@ -904,25 +928,61 @@ fn offbox(host: &Host, repo: &Option<PathBuf>, peer: Option<&str>, t: &mut Tally
     }
 }
 
+/// How many of the newest sample rows the GPU-axis check reads.
+const GPU_AXIS_ROWS: usize = 5;
+
+/// The GPU axis is judged by its outcome, not by the unit text: on a host with nvidia-smi (`common::nvidia_smi_path`), at
+/// least one of today's newest rows must carry `gpu_temp`. All empty means the collector does not reach nvidia-smi — the
+/// thermal watchdog then reads an empty GPU column too (2026-12-14: a WSL2 unit PATH without the driver store).
+fn gpu_axis(host: &Host, today: &str, t: &mut Tally) {
+    let Some(smi) = common::nvidia_smi_path(host) else {
+        t.na("GPU 도구 없음(nvidia-smi 부재) — GPU 축 비대상", "gpu_axis");
+        return;
+    };
+    let body = host.read(today).unwrap_or_default();
+    let mut lines = body.lines();
+    let col = lines
+        .next()
+        .and_then(|h| h.split(',').position(|c| c == "gpu_temp"));
+    let rows: Vec<&str> = lines.collect();
+    let seen = col.is_some_and(|i| {
+        rows.iter()
+            .rev()
+            .take(GPU_AXIS_ROWS)
+            .any(|r| r.split(',').nth(i).is_some_and(|v| !v.is_empty()))
+    });
+    if seen {
+        t.ok(format!("GPU 축 기록 중(gpu_temp · {smi})"), "gpu_axis");
+    } else {
+        t.bad(format!("GPU 축 공백 — {smi} 가 있는데 최근 샘플의 gpu_temp 가 비었다(수집기 유닛 PATH 누락 의심 · install_node_blackbox.sh 재설치)"), "gpu_axis");
+    }
+}
+
 /// D. L3 readiness (efi_pstore): kdump disarmed, no ramoops parameter, the efi_pstore backend, pstore mounted,
 /// systemd-pstore archiving, earlier records, hang→panic promotion.
 fn l3(host: &Host, t: &mut Tally) {
     println!();
     say("D. L3 사후 포착 준비상태 (efi_pstore)");
-    let cks = host
-        .read_trim("/sys/kernel/kexec_crash_size")
-        .unwrap_or_else(|| "0".into());
-    let ckl = host
-        .read_trim("/sys/kernel/kexec_crash_loaded")
-        .unwrap_or_else(|| "0".into());
-    if cks.parse::<i64>().map(|v| v == 0).unwrap_or(false) && ckl != "1" {
-        t.ok(
+    let cks = host.read_trim("/sys/kernel/kexec_crash_size");
+    let ckl = host.read_trim("/sys/kernel/kexec_crash_loaded");
+    match (cks, ckl) {
+        _ if common::kexec_plane_absent(host) => t.ok(
+            "kexec 평면 부재(커널에 kexec/crash dump 미구성 — WSL2 등) — kdump 가 무장될 수 없다",
+            "kdump_disarmed",
+        ),
+        (Some(cks), Some(ckl)) if cks.parse::<i64>() == Ok(0) && ckl != "1" => t.ok(
             "crashkernel 미예약 · kexec 미적재 — pstore 경로 확보(+약 2.25 GiB 가용)",
             "kdump_disarmed",
-        );
-    } else {
-        t.bad(format!("kdump 무장 중(size={cks} loaded={ckl}) — kexec 가 kmsg_dump 를 선점해 pstore 가 원천 차단된다"), "kdump_disarmed");
-        say("     → install_node_blackbox.sh --apply --level=L3 후 재부팅");
+        ),
+        (Some(cks), Some(ckl)) => {
+            t.bad(format!("kdump 무장 중(size={cks} loaded={ckl}) — kexec 가 kmsg_dump 를 선점해 pstore 가 원천 차단된다"), "kdump_disarmed");
+            say("     → install_node_blackbox.sh --apply --level=L3 후 재부팅");
+        }
+        // An unreadable fact is not a reservation of 0 (it was read that way before 2026-12-14).
+        _ => t.bad(
+            "kexec_crash_size·kexec_crash_loaded 를 읽지 못했다 — kdump 무장 여부를 **판정할 수 없다**",
+            "kdump_disarmed",
+        ),
     }
     say("   ⚠ /proc/iomem grep 으로 예약을 판정하지 말 것 — kptr_restrict=1 에서 전 항목이");
     say(
@@ -937,6 +997,25 @@ fn l3(host: &Host, t: &mut Tally) {
             "ramoops_absent",
         );
     }
+    if !host.is_dir(EFI_PLANE) {
+        t.capture_platform = Some("no-efi-plane");
+        for id in [
+            "pstore_backend",
+            "pstore_mount",
+            "pstore_archive",
+            "pstore_records",
+            "panic_promote",
+        ] {
+            t.na(
+                format!(
+                    "{id}: EFI 평면 부재({EFI_PLANE} 없음 — WSL2 등) → efi_pstore 사후 포착 불가"
+                ),
+                id,
+            );
+        }
+        return;
+    }
+    t.capture_platform = Some("efi");
     let be = host
         .read_trim("/sys/module/pstore/parameters/backend")
         .unwrap_or_default();
@@ -949,7 +1028,7 @@ fn l3(host: &Host, t: &mut Tally) {
             "백엔드가 ramoops — 이 플랫폼에서는 리셋 때 내용이 소멸한다",
             "pstore_backend",
         ),
-        "" | "(none)" => t.bad(
+        s if NO_PSTORE_BACKEND.contains(&s) => t.bad(
             "pstore 백엔드 미등록 — 사후 포착 수단이 없다",
             "pstore_backend",
         ),
@@ -1161,8 +1240,12 @@ fn record(host: &Host, node_dir: &str, node_id: &str, mode: Mode, now: Option<&s
         .iter()
         .map(|(c, v)| format!("{{\"check\":\"{c}\",\"verdict\":\"{v}\"}}"))
         .collect();
+    // The platform is written in both cases (null only when the L3 section did not judge it), never left out.
+    let platform = t
+        .capture_platform
+        .map_or_else(|| "null".to_string(), |p| format!("\"{p}\""));
     let body = format!(
-        "{{\n  \"schema_version\": 2,\n  \"node_id\": \"{node_id}\",\n  \"mode\": \"{}\",\n  \"checked_utc\": \"{now}\",\n  \"capture_proven\": {proven},\n  \"pass\": {}, \"fail\": {}, \"pending\": {},\n  \"checks\": [{}]\n}}\n",
+        "{{\n  \"schema_version\": 2,\n  \"node_id\": \"{node_id}\",\n  \"mode\": \"{}\",\n  \"checked_utc\": \"{now}\",\n  \"capture_proven\": {proven},\n  \"capture_platform\": {platform},\n  \"pass\": {}, \"fail\": {}, \"pending\": {},\n  \"checks\": [{}]\n}}\n",
         mode.name(),
         t.pass,
         t.fail,
@@ -1173,7 +1256,9 @@ fn record(host: &Host, node_dir: &str, node_id: &str, mode: Mode, now: Option<&s
         Ok(()) => say(format!("기록: {}", out.display())),
         Err(e) => say(format!("기록 실패: {} ({e})", out.display())),
     }
-    if proven == "null" {
+    if proven == "null" && t.capture_platform == Some("no-efi-plane") {
+        say("★ capture_proven = null — 이 플랫폼에서는 사후 포착을 증명할 수 없다(EFI 평면 부재 · L3 불가 · --crash-test 금지).");
+    } else if proven == "null" {
         say("★ capture_proven = null — 포착이 아직 증명되지 않았다(--crash-test → --post-crash 필요).");
     } else if mode != Mode::Post {
         say("   capture_proven 은 이전 --post-crash 결과를 이월했다(이번 실행은 증명이 아니다).");

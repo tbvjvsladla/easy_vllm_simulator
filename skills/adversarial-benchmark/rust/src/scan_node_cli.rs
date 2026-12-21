@@ -1137,6 +1137,13 @@ fn build_local_scan_result(
             .into_iter()
             .chain(memory.report_fields()),
     );
+    if let Some(profile) = memory.host_profile() {
+        out.set_record("host_env_profile", ScanReport::literal(profile));
+        out.set_record(
+            "host_env_profile_source",
+            ScanReport::literal(role_contract::host_safety_floor::PROFILE_SOURCE),
+        );
+    }
     let validation = files::validate_nccl(ic, &args.compose, Some(env_interconnect), files)?;
     let interconnect_present = ic.present();
     let (public, detail) = ic.report::<ScanReport>(args.bandwidth);

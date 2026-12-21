@@ -611,3 +611,6 @@ terraforming_node	verdict	verdict	allow	scoped_rm 판정: delete 칸 공간 하�
 exec	exit	space_gate	1	입력·사용법 오류 — 비차단 hook 오류(정적 규칙이 결정). 2 를 쓰지 않는다: Claude Code 의 차단 신호라 깨진 설치가 재빌드 Bash 까지 막는다 · 미빌드는 drift not_built 가 fail-closed 로 잡는다 (plan_26121214)	fixed	-	skills/terraforming_node/rust/src/space_gate.rs	-
 terraforming_node	status	event	external_unregistered_touch	relay 원장 사건: 서브가 등록 외부 공간 원장 밖 경로를 썼다고 보고했다 — 셀 보류, 사람이 원장 조정 후 교훈 처분 기록(plan_26121209 R4)	fixed	-	skills/terraforming_node/rust-main/src/relay/core.rs	-
 terraforming_node	status	event	level_exceeded	relay 원장 사건: 서브의 보고 연산이 덮는 등록 공간의 칸을 넘었다(또는 미지의 op) — 셀 보류, 사람이 원장 조정 후 교훈 처분 기록(plan_26121209 R4)	fixed	-	skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	state	ERROR	AGY 도구 실행 단계 오류	fixed	-	skills/terraforming_node/rust-main/src/native_probes.rs	-
+terraforming_node	status	status	SUCCESS	AGY 결과 이벤트의 정상 종료	fixed	-	skills/terraforming_node/rust-main/src/provider_agy.rs	-
+terraforming_node	verdict	verdict	n/a	해당 호스트에 관측 평면이 없어 적용하지 않음	fixed	-	skills/terraforming_node/rust/checks/host_safety_contract.rs	-

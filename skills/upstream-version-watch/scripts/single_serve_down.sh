@@ -119,6 +119,12 @@ run(){   # $1=설명 · 나머지=명령. DRY 면 찍기만 한다.
   "$@"
 }
 
+# The strict guard reaps itself once Docker loses this exact ID. Never signal by name.
+GUARD_ID=""
+if [[ "$DRY" != 1 ]]; then
+  GUARD_ID="$(docker inspect --format '{{.Id}}' "$CNAME" 2>/dev/null || true)"
+fi
+
 # ── 1/5 컨테이너 down ───────────────────────────────────────────────────────────────
 if [ "$DRY" = "1" ]; then
   echo "$TAG 1/5 컨테이너 down : (dry-run) docker compose -f $COMPOSE ${ENVFILES[*]} --profile serve down"
@@ -126,6 +132,16 @@ elif docker compose -f "$COMPOSE" "${ENVFILES[@]}" --profile serve down >/dev/nu
   echo "$TAG 1/5 컨테이너 down : DONE"
 else
   echo "$TAG 1/5 컨테이너 down : FAIL — compose down 비정상 종료(수동 확인 필요)" >&2; FAILED=1
+fi
+
+if [[ "$GUARD_ID" =~ ^[a-f0-9]{64}$ ]]; then
+  for _poll in {1..10}; do
+    pgrep -f -- "[v]ram_watchdog.sh .*--container-id $GUARD_ID( |$)" >/dev/null || break
+    sleep 1
+  done
+  if pgrep -f -- "[v]ram_watchdog.sh .*--container-id $GUARD_ID( |$)" >/dev/null; then
+    echo "$TAG FAIL: VRAM guard still running for $GUARD_ID" >&2; FAILED=1
+  fi
 fi
 
 # ── 2/5 상주 사이드카 회수 (협역 워치독 · 예산갱신 루프) ──────────────────────────────

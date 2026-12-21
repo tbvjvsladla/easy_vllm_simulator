@@ -101,8 +101,9 @@ pub fn placed(root: &Path, rel: &str) -> Option<PathBuf> {
     [root.join(rel), root.join(sub_placement(rel).as_ref())].into_iter().find(|p| p.is_file())
 }
 /// The blackbox files the render installs and their modes.
-pub const BLACKBOX_FILES: [(&str, u32); 17] = [
+pub const BLACKBOX_FILES: [(&str, u32); 18] = [
     ("mem_watchdog_eta.sh", 0o755),
+    ("vram_watchdog.sh", 0o755),
     ("blackbox_collect.sh", 0o755),
     ("blackbox_events.sh", 0o755),
     ("blackbox_eta.sh", 0o755),

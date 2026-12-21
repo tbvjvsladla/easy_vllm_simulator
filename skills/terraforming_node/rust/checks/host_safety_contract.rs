@@ -128,6 +128,8 @@ fn fx(tag: &str) -> Fx {
         repo.join(".claude"),
         repo.join("docs/logs"),
         root.join("run/systemd/system"),
+        // An EFI host (the platform L3 was built on); a test models WSL2 by removing it.
+        root.join("sys/firmware/efi"),
         answers.clone(),
         s.0.join("tmp"),
     ] {
@@ -498,7 +500,7 @@ fn install_l1_apply_places_copies_units_and_one_sudoers_line() {
     let earlyoom = std::fs::read_to_string(f.at("/etc/default/earlyoom")).unwrap();
     assert!(
         earlyoom
-            .contains("--avoid '(systemd|sshd|dockerd|containerd|journald|earlyoom|easy-vllm)'"),
+            .contains("--avoid '(systemd|sshd|dockerd|containerd|journald|earlyoom|easy-vllm|tailscaled|NetworkManager)'") && earlyoom.contains("-s 100,100"),
         "{earlyoom}"
     );
     assert!(!calls.iter().any(|c| c.contains("reboot")), "{calls:?}");
@@ -546,6 +548,25 @@ fn install_reads_the_band_from_the_manifest_or_refuses() {
     assert!(text(&o.stderr).contains("mem_floor_mib"), "{}", both(&o));
     assert_eq!(f.tree(), before);
     assert_eq!(f.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn install_forwards_explicit_floor_and_rejects_invalid_before_changes() {
+    let f = fx("explicit-hard-floor");
+    healthy(&f);
+    let manifest = f._s.0.join("explicit.yaml");
+    write(&manifest, "gpu_memory_model: discrete\nhost_safety:\n  mem_floor_mib: 4096\n  mem_floor_source: approved\n  hard_floor_mib: 3072\n  hard_floor_source: approved\n  vram_margin_mib: 1024\n  vram_margin_source: approved\n");
+    let o = f.run(NB, "install", &["--apply", "--level", "L1", "--node-id", NODE, "--now", NOW, "--manifest", manifest.to_str().unwrap()]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert!(f.calls().iter().any(|c| c.starts_with("blackbox_eta.sh ") && c.contains("--set hard_floor_mib=3072")), "{:?}", f.calls());
+    let f = fx("invalid-hard-floor");
+    let manifest = f._s.0.join("invalid.yaml");
+    write(&manifest, "host_safety:\n  mem_floor_mib: 4096\n  mem_floor_source: approved\n  hard_floor_mib: 4096\n  hard_floor_source: approved\n");
+    let before = f.tree();
+    let o = f.run(NB, "install", &["--apply", "--node-id", NODE, "--manifest", manifest.to_str().unwrap()]);
+    assert_eq!(code(&o), 1, "{}", both(&o));
+    assert_eq!(f.tree(), before);
+    assert!(f.calls().is_empty());
 }
 
 // Linux clears setgid on an executable regular file on chown, even when an unprivileged owner keeps the same ids.
@@ -882,9 +903,147 @@ fn a_remaining_reservation_fails_the_install() {
     let f = fx("cks");
     healthy(&f);
     f.put("/sys/kernel/kexec_crash_size", "2415919104\n");
-    let o = f.run(NB, "install", &["--apply", "--node-id", NODE, "--now", NOW]);
+    let o = f.run(NB, "install", &["--apply", "--level", "L3", "--node-id", NODE, "--now", NOW]);
     assert_eq!(code(&o), 1, "{}", both(&o));
     assert!(text(&o.stdout).contains("kdump 예약 잔존"), "{}", both(&o));
+}
+
+/// A kernel without the kexec plane (WSL2: neither kexec_crash_size nor kexec_crash_loaded exists) cannot hold a
+/// crash-kernel reservation, so the reservation check holds and says why; it is not "unreadable".
+#[test]
+fn an_l1_install_on_a_kernel_without_kexec_passes() {
+    let f = fx("nokexec");
+    healthy(&f);
+    for p in [
+        "/sys/kernel/kexec_crash_size",
+        "/sys/kernel/kexec_crash_loaded",
+    ] {
+        std::fs::remove_file(f.at(p)).unwrap();
+    }
+    let o = f.run(
+        NB,
+        "install",
+        &["--apply", "--level", "L1", "--node-id", NODE, "--now", NOW],
+    );
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let out = text(&o.stdout);
+    assert!(
+        out.contains("kexec 평면 부재") && out.contains("INSTALL PASS (L1)"),
+        "{out}"
+    );
+    assert!(!out.contains("판정할 수 없다"), "{out}");
+}
+
+/// WSL2 keeps nvidia-smi in its driver store `/usr/lib/wsl/lib`, which is on neither systemd's nor sudo's PATH. The
+/// collector then sampled no GPU at all and the thermal watchdog read an empty GPU column (2026-12-14 live finding).
+const WSL_SMI: &str = "/usr/lib/wsl/lib/nvidia-smi";
+const WSL_UNIT_PATH: &str =
+    "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/wsl/lib";
+
+/// A distinct stub for the driver-store nvidia-smi, so its calls are told apart from the PATH stub's.
+fn wsl_smi(f: &Fx) {
+    write_exec(
+        &f.at(WSL_SMI),
+        "#!/bin/sh\nprintf 'wsl-nvidia-smi %s\\n' \"$*\" >> \"$BB_STUB_LOG\"\necho 'NVIDIA GeForce RTX 5090'\n",
+    );
+}
+
+#[test]
+fn blackbox_units_find_nvidia_smi_in_the_wsl_driver_store() {
+    let f = fx("wslgpu");
+    healthy(&f);
+    wsl_smi(&f);
+    let o = f.run(
+        NB,
+        "install",
+        &["--apply", "--level", "L1", "--node-id", NODE, "--now", NOW],
+    );
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    for u in [
+        "easy-vllm-blackbox-collect.service",
+        "easy-vllm-blackbox-watchdog.service",
+        "easy-vllm-blackbox-thermal.service",
+    ] {
+        let t = std::fs::read_to_string(f.at(&format!("/etc/systemd/system/{u}"))).unwrap();
+        assert!(t.lines().any(|l| l == WSL_UNIT_PATH), "{u}: {t}");
+    }
+    // the installer's own GPU-name probe ran the driver-store nvidia-smi, not whatever sudo's PATH holds
+    assert!(
+        f.calls()
+            .iter()
+            .any(|c| c.starts_with("wsl-nvidia-smi --query-gpu=name")),
+        "{:?}",
+        f.calls()
+    );
+    // a host without that directory keeps its units byte for byte (no PATH line)
+    let g = fx("nowslgpu");
+    healthy(&g);
+    let o = g.run(
+        NB,
+        "install",
+        &["--apply", "--level", "L1", "--node-id", NODE, "--now", NOW],
+    );
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let t = std::fs::read_to_string(g.at("/etc/systemd/system/easy-vllm-blackbox-collect.service"))
+        .unwrap();
+    assert!(!t.contains("Environment=PATH="), "{t}");
+}
+
+#[test]
+fn the_memwatch_unit_finds_nvidia_smi_in_the_wsl_driver_store() {
+    let f = fx("hswsl");
+    wsl_smi(&f);
+    let o = f.run(HS, "host-safety", &["--apply", "--manifest", FX_MANIFEST]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let unit =
+        std::fs::read_to_string(f.at("/etc/systemd/system/easy-vllm-memwatch.service")).unwrap();
+    assert!(unit.lines().any(|l| l == WSL_UNIT_PATH), "{unit}");
+}
+
+/// The verifier judges the GPU axis by its outcome: on a host with nvidia-smi, recent samples must carry gpu_temp.
+#[test]
+fn verify_fails_an_empty_gpu_axis_on_a_gpu_host() {
+    let samples = |f: &Fx, row: &str| {
+        write(
+            &f.node_dir().join(format!("samples/{DAY}.csv")),
+            &format!("ts,mem_avail,mem_rate,gpu_temp,gpu_pwr,gpu_sm,gpu_util,gpu_mem,load1,ctr_n,soc_temp,soc_zone\n{row}\n{row}\n"),
+        );
+    };
+    for (gpu, row, want) in [
+        (true, "1,50000,,,,,,,0.4,0,,", "fail"),
+        (true, "1,50000,,45,87.25,2400,50,1234,0.4,0,,", "pass"),
+        (false, "1,50000,,,,,,,0.4,0,,", "n/a"),
+    ] {
+        let f = fx("gpuaxis");
+        std::fs::create_dir_all(f.node_dir()).unwrap();
+        if gpu {
+            wsl_smi(&f);
+        }
+        samples(&f, row);
+        let o = f.run(VB, "verify", &["--check", "--node-id", NODE, "--now", NOW]);
+        assert!(
+            record(&f).contains(&format!(
+                "{{\"check\":\"gpu_axis\",\"verdict\":\"{want}\"}}"
+            )),
+            "{gpu} {row}: {}",
+            both(&o)
+        );
+    }
+}
+
+/// Only the whole plane being absent counts: a missing size beside a present loaded flag is still undecidable.
+#[test]
+fn a_missing_kexec_size_beside_the_loaded_flag_still_fails() {
+    let f = fx("halfkexec");
+    healthy(&f);
+    std::fs::remove_file(f.at("/sys/kernel/kexec_crash_size")).unwrap();
+    let o = f.run(
+        NB,
+        "install",
+        &["--apply", "--level", "L1", "--node-id", NODE, "--now", NOW],
+    );
+    assert_eq!(code(&o), 1, "{}", both(&o));
+    assert!(text(&o.stdout).contains("판정할 수 없다"), "{}", both(&o));
 }
 
 #[test]
@@ -1359,6 +1518,81 @@ fn check_carries_a_previous_proof_and_never_creates_one() {
             && c.contains("--explain 10000 100")),
         "the ETA guard needs the installed required band and MemTotal: {calls:?}"
     );
+}
+
+/// A host without the EFI variable plane (WSL2) has no efi_pstore: the L3 readiness checks are not applicable, the
+/// record names the platform, and the closing line says the proof is impossible here rather than merely pending.
+#[test]
+fn verify_on_a_host_without_efi_marks_l3_not_applicable() {
+    let f = fx("noefi");
+    std::fs::create_dir_all(f.node_dir()).unwrap();
+    std::fs::remove_dir(f.at("/sys/firmware/efi")).unwrap();
+    f.put("/sys/module/pstore/parameters/backend", "(null)\n");
+    let o = f.run(VB, "verify", &["--check", "--node-id", NODE, "--now", NOW]);
+    let out = text(&o.stdout);
+    let r = record(&f);
+    for check in [
+        "pstore_backend",
+        "pstore_mount",
+        "pstore_archive",
+        "pstore_records",
+        "panic_promote",
+    ] {
+        assert!(
+            r.contains(&format!("{{\"check\":\"{check}\",\"verdict\":\"n/a\"}}")),
+            "{check}: {r}"
+        );
+    }
+    assert!(
+        r.contains("{\"check\":\"kdump_disarmed\",\"verdict\":\"pass\"}"),
+        "{r}"
+    );
+    assert!(r.contains("\"capture_platform\": \"no-efi-plane\","), "{r}");
+    assert!(
+        out.contains("EFI 평면 부재") && out.contains("이 플랫폼에서는 사후 포착을 증명할 수 없다"),
+        "{out}"
+    );
+    // An EFI host records its platform too, so the field is never silently absent.
+    let g = fx("efi");
+    std::fs::create_dir_all(g.node_dir()).unwrap();
+    g.run(VB, "verify", &["--check", "--node-id", NODE, "--now", NOW]);
+    assert!(record(&g).contains("\"capture_platform\": \"efi\","));
+}
+
+/// The verifier no longer reads an unreadable kexec size as a reservation of 0.
+#[test]
+fn verify_reads_a_half_present_kexec_plane_as_undecidable() {
+    let f = fx("vhalf");
+    std::fs::create_dir_all(f.node_dir()).unwrap();
+    f.put("/sys/kernel/kexec_crash_loaded", "0\n");
+    let o = f.run(VB, "verify", &["--check", "--node-id", NODE, "--now", NOW]);
+    assert!(
+        record(&f).contains("{\"check\":\"kdump_disarmed\",\"verdict\":\"fail\"}"),
+        "{}",
+        both(&o)
+    );
+    assert!(text(&o.stdout).contains("판정할 수 없다"), "{}", both(&o));
+}
+
+/// WSL2 reports its pstore backend as "(null)": that is no capture path, so the crash test must not panic the VM.
+#[test]
+fn the_crash_test_refuses_a_null_pstore_backend() {
+    let f = fx("crashnull");
+    let sysrq = sysrq_armed(&f);
+    f.put("/sys/module/pstore/parameters/backend", "(null)\n");
+    let o = f.run(
+        VB,
+        "verify",
+        &[
+            "--crash-test",
+            "--node-id",
+            NODE,
+            "--confirm=CRASH-anything",
+        ],
+    );
+    assert_eq!(code(&o), 3, "{}", both(&o));
+    assert!(text(&o.stdout).contains("포착 수단 부재"), "{}", both(&o));
+    untouched(&f, &sysrq);
 }
 
 #[test]
@@ -1844,6 +2078,97 @@ fn an_unreadable_grub_cfg_is_undecidable() {
     );
 }
 
+/// A host with no bootloader plane (WSL2: empty `/boot`, no GRUB tools) has no grub.cfg to back up, regenerate or judge.
+/// That is not applicable, not undecidable: the purge passes and says so, and never runs a GRUB tool.
+#[test]
+fn a_host_without_a_bootloader_purges_cleanly() {
+    let f = fx("pnoboot");
+    purgeable(&f);
+    std::fs::remove_file(f.at("/boot/grub/grub.cfg")).unwrap();
+    for tool in ["update-grub", "grub-mkconfig"] {
+        std::fs::remove_file(f.bin.join(tool)).unwrap();
+    }
+    let o = f.run(
+        PG,
+        "purge",
+        &["--apply", "--node-id", NODE, "--no-require-seed"],
+    );
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let out = text(&o.stdout);
+    assert!(
+        out.contains("부트로더 평면 부재") && out.contains("PURGE PASS — 잔재 0"),
+        "{out}"
+    );
+    assert!(!out.contains("판정할 수 없다"), "{out}");
+    assert!(
+        !f.calls()
+            .iter()
+            .any(|c| c.starts_with("update-grub") || c.starts_with("grub-mkconfig")),
+        "{:?}",
+        f.calls()
+    );
+    assert!(!f.at("/boot/grub/grub.cfg.easy-vllm-purge-backup").exists());
+}
+
+/// A grub.cfg that is missing while GRUB tools exist is still a bootloader host: the absence is not taken as N/A.
+#[test]
+fn a_missing_grub_cfg_with_grub_tools_is_not_waved_through() {
+    let f = fx("pnocfg");
+    purgeable(&f);
+    std::fs::remove_file(f.at("/boot/grub/grub.cfg")).unwrap();
+    let o = f.run(
+        PG,
+        "purge",
+        &["--apply", "--node-id", NODE, "--no-require-seed"],
+    );
+    let out = text(&o.stdout);
+    assert!(!out.contains("부트로더 평면 부재"), "{out}");
+    assert_eq!(code(&o), 1, "{}", both(&o));
+}
+
+/// The run-time hang-timeout revert undoes only the value the L3 promotion set. Any other running value (WSL2's 0 =
+/// detector off) was not ours, and the purge leaves it alone instead of switching the detector on.
+#[test]
+fn purge_reverts_only_the_promoted_hung_task_timeout() {
+    let f = fx("ptimeout");
+    purgeable(&f);
+    f.answer("sysctl.-n.kernel.hung_task_timeout_secs", Some("0"), None);
+    let o = f.run(
+        PG,
+        "purge",
+        &["--apply", "--node-id", NODE, "--no-require-seed"],
+    );
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert!(
+        !f.calls()
+            .iter()
+            .any(|c| c.starts_with("sysctl -w kernel.hung_task_timeout_secs")),
+        "{:?}",
+        f.calls()
+    );
+    assert!(
+        text(&o.stdout)
+            .contains("kernel.hung_task_timeout_secs=0 — 승격값(60) 아님, 건드리지 않음"),
+        "{}",
+        both(&o)
+    );
+
+    let g = fx("ptimeout60");
+    purgeable(&g);
+    g.answer("sysctl.-n.kernel.hung_task_timeout_secs", Some("60"), None);
+    g.run(
+        PG,
+        "purge",
+        &["--apply", "--node-id", NODE, "--no-require-seed"],
+    );
+    assert!(
+        g.calls()
+            .contains(&"sysctl -w kernel.hung_task_timeout_secs=120".to_string()),
+        "{:?}",
+        g.calls()
+    );
+}
+
 #[test]
 fn purge_ends_narrow_watchdogs_by_argv_anchor_and_spares_a_decoy() {
     let f = fx("pwd");
@@ -1939,4 +2264,15 @@ fn a_discrete_node_gets_the_vram_watchdog_copy() {
         "{:?}",
         f.calls()
     );
+}
+
+#[test]
+fn l1_does_not_require_disabling_kdump() {
+    let f = fx("l1-kdump");
+    healthy(&f);
+    f.put("/sys/kernel/kexec_crash_size", "536870912\n");
+    let o = f.run(NB, "install", &["--apply", "--level", "L1", "--node-id", NODE, "--now", NOW]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert!(text(&o.stdout).contains("INSTALL PASS (L1)"), "{}", both(&o));
+    assert!(!f.calls().iter().any(|c| c.contains("kdump-config") || c.contains("disable --now kdump")));
 }

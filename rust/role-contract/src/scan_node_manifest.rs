@@ -3,9 +3,8 @@
 //! original reads it (`scanned_at or datetime.now()...`; `emit_manifest_block` always).
 
 use crate::scan_node::{
-    as_str, dict_get, dict_get_or, equals_text, is_none, or,
-    platform_preset, raise, scalar_text, shown, subscript, yaml_text, Failure, Res,
-    ScanTopology,
+    as_str, dict_get, dict_get_or, equals_text, is_none, or, platform_preset, raise, scalar_text,
+    shown, subscript, yaml_text, Failure, Res, ScanTopology,
 };
 use crate::scan_node_fixture::{FixtureFields, FixtureValue};
 use agent_runtime_support::decimal::is_decimal;
@@ -412,6 +411,7 @@ struct ManifestBlock {
     gpus: Text<'static>,
     gpu_model: Text<'static>,
     driver: Text<'static>,
+    profile: Option<&'static str>,
     memory_model: Text<'static>,
     vram: Text<'static>,
     compute: Text<'static>,
@@ -519,6 +519,7 @@ fn render_observed(scan: &ManifestScan<'_>, scanned_at: Text<'static>) -> Text<'
         gpus: scalar(hw.gpus_per_node.as_ref().map(|count| count.as_decimal())),
         gpu_model: yaml_utf8(hw.gpu_model.as_deref()),
         driver: yaml_utf8(hw.driver.as_deref()),
+        profile: crate::host_safety_floor::local_profile(scan.memory.model),
         memory_model: yaml_utf8(scan.memory.model),
         vram: scalar(scan.memory.vram_mib.as_ref().map(|vram| vram.as_decimal())),
         compute: yaml_utf8(scan.memory.compute_capability.as_deref()),
@@ -708,6 +709,7 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<Text
         gpus,
         gpu_model,
         driver,
+        profile: None,
         memory_model,
         vram,
         compute,
@@ -738,6 +740,7 @@ fn render_manifest(block: ManifestBlock) -> Text<'static> {
         gpus,
         gpu_model,
         driver,
+        profile,
         memory_model,
         vram,
         compute,
@@ -779,6 +782,13 @@ fn render_manifest(block: ManifestBlock) -> Text<'static> {
     line!("gpu_model: "; &gpu_model);
     line!("driver_version: "; &driver);
     line!("gpu_memory_model: "; &memory_model, "   # unified(GB10 류 · memory.total [N/A]) | discrete");
+    if let Some(profile) = profile {
+        line!("host_env_profile: ", profile);
+        line!(
+            "host_env_profile_source: ",
+            crate::host_safety_floor::PROFILE_SOURCE
+        );
+    }
     line!("gpu_vram_mib: "; &vram);
     line!("compute_capability: "; &compute, "   # nvidia-smi compute_cap → resolve_build_track");
     if let Some(source) = model_source {
@@ -861,6 +871,10 @@ fn render_manifest(block: ManifestBlock) -> Text<'static> {
     );
     if let Some(host_safety) = host_safety {
         out.push_str(&host_safety.yaml_lines());
+        if profile == Some("wsl_discrete") {
+            line!("  vram_device_headroom_mib: __REQUIRED__");
+            line!("  vram_device_headroom_source: __REQUIRED__");
+        }
     }
     line!("# ⚠ `__REQUIRED__` 가 남아 있으면 그 manifest 는 아직 불완전하다 — 하류(manifest_contract·render_sub_env)가");
     line!("#   그 자리에서 fail-closed 한다. 값을 채우거나 해당 스캔 플래그(--model-source·--peer-ssh·--sub-work-dir)를 주고 재스캔한다.");

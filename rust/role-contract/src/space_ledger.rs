@@ -366,6 +366,39 @@ pub fn model_mount_root(manifest: &Value) -> Result<(String, &'static str), Stri
     Ok((root, "registered_external_spaces model-root"))
 }
 
+pub fn custom_mount_root(base: &Path) -> Result<Option<String>, String> {
+    let manifest = base.join("manifest.yaml");
+    let doc = read_manifest(&manifest)?;
+    if doc.get("model_source").and_then(|v| v.as_str()) != Some("custom") {
+        return Ok(None);
+    }
+    let merged = read_manifest_with_common(&manifest)?;
+    model_mount_root(&merged).map(|(root, _)| Some(root))
+}
+
+#[cfg(test)]
+mod custom_root_tests {
+    use super::*;
+    #[test]
+    fn custom_uses_common_ledger_and_missing_ledger_fails() {
+        let dir = std::env::temp_dir().join(format!("evs-smoke-ledger-{}", std::process::id()));
+        let base = dir.join("output/single");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(
+            base.join("manifest.yaml"),
+            "model_source: custom\nregistered_external_spaces: {}\n",
+        )
+        .unwrap();
+        assert!(custom_mount_root(&base).is_err());
+        std::fs::write(dir.join("output/registered_external_spaces.yaml"), "registered_external_spaces:\n  main:\n    - {path: /data/models, level: insert, purpose: model-root, source: user, reason: approved}\n").unwrap();
+        assert_eq!(
+            custom_mount_root(&base).unwrap().as_deref(),
+            Some("/data/models")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 // ── the delete gate ───────────────────────────────────────────────────────────────────────────────
 
 /// Why a delete is held for a human (a HITL, then a `delete` grant, then a reissue).

@@ -843,7 +843,14 @@ fn render_shared(
 fn load_manifest(path: &Path) -> Result<Value, Raised> {
     let bytes = std::fs::read(path).map_err(|e| os_error("open", &e, path))?;
     match yaml::from_slice(&bytes) {
-        Ok(v) => Ok(v),
+        Ok(mut v) => {
+            if let Some(ws) = role_contract::space_ledger::workspace_of(path) {
+                role_contract::space_ledger::overlay_common(&mut v, &ws).map_err(|message| Raised { kind: ErrorKind::Value, message })?;
+            } else if v.get("model_source").and_then(Value::as_str) == Some("custom") {
+                return Err(Raised { kind: ErrorKind::Value, message: "CUSTOM manifest must be under output/<topology> to resolve the common ledger".into() });
+            }
+            Ok(v)
+        },
         Err(error) => Err(Raised {
             kind: ErrorKind::Yaml,
             message: error.to_string(),
@@ -1131,6 +1138,19 @@ pub fn ray_requirement(resolved: &V, ledger: &SourceBuildLedger) -> Result<Strin
 #[cfg(test)]
 mod derived_input_tests {
     use super::*;
+
+    #[test]
+    fn custom_manifest_uses_common_ledger_not_stale_inline_copy() {
+        let dir = std::env::temp_dir().join(format!("evs-render-ledger-{}", std::process::id()));
+        let sub = dir.join("output/single");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("manifest.yaml");
+        std::fs::write(&file, "model_source: custom\nregistered_external_spaces: {}\n").unwrap();
+        std::fs::write(dir.join("output/registered_external_spaces.yaml"), "registered_external_spaces:\n  main:\n    - {path: /data/models, level: insert, purpose: model-root, source: user, reason: approved}\n").unwrap();
+        let m = load_manifest(&file).unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(role_contract::space_ledger::model_mount_root(&m).unwrap().0, "/data/models");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn dict(items: Vec<(&str, V)>) -> V {
         V::Dict(items.into_iter().map(|(k, v)| (k.to_string(), v)).collect())

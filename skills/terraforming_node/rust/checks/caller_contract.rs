@@ -1112,6 +1112,43 @@ fn blackbox_samples_csv_rows_the_watchdog_reads() {
     assert_eq!((ts.to_string(), pwr_dw), (last[0].clone(), 873));
 }
 
+/// Without nvidia-smi on its PATH the collector still samples memory, but it says out loud that the GPU axis is off and
+/// why: the silent version left a WSL2 node's thermal watchdog reading an empty GPU column (2026-12-14 live finding).
+#[test]
+fn the_collector_says_when_the_gpu_axis_is_off() {
+    let s = scratch("nogpu");
+    let tools = s.0.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    for name in ["date", "sleep"] {
+        std::os::unix::fs::symlink(on_path(name), tools.join(name)).unwrap();
+    }
+    let node = s.0.join("node");
+    std::fs::create_dir_all(&node).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_blackbox_collect"))
+        .args([
+            "--node-dir",
+            node.to_str().unwrap(),
+            "--interval",
+            "1",
+            "--max-samples",
+            "1",
+            "--no-kmsg",
+        ])
+        .current_dir("/")
+        .env_remove("TERRAFORMING_OWNER_PATH")
+        .env_remove("TERRAFORMING_BIN_DIR")
+        .env("PATH", &tools)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("[collect] GPU 축 비활성") && err.contains(tools.to_str().unwrap()),
+        "{err}"
+    );
+}
+
 /// The launchers (relative to `scripts/`); each starts `$TERRAFORMING_BIN_DIR/<file stem>`. The shells, hooks and the
 /// policy-distribution loop start the bins only through these.
 const LAUNCHERS: [&str; 12] = [

@@ -158,6 +158,11 @@ _SPEC_ROW="$(bash "$SDIR/verdict_rule.sh" spec-row --index "$INDEX" --measured "
 IFS=$'\x1f' read -r SPEC_DECLARED AL_VALUE AL_SOURCE AL_EVIDENCE <<< "$_SPEC_ROW"
 NAS_ROOT="$(sed -n 's/^[[:space:]]*nas_model_path:[[:space:]]*"\{0,1\}\([^"#]*\)"\{0,1\}.*/\1/p' \
              "$MANIFEST" 2>/dev/null | head -1 | sed 's/[[:space:]]*$//')"
+# CUSTOM roots come from the shared ledger, including offline verdicts.
+if [[ -f "$REPO/output/$TOPO/manifest.yaml" ]] && grep -Eq "^model_source:[[:space:]]*['\"]?custom" "$REPO/output/$TOPO/manifest.yaml"; then
+  NAS_ROOT="$(bash "$REPO/skills/upstream-version-watch/scripts/check_smoke_model.sh" --custom-mount-root "$REPO/output/$TOPO")" || exit 2
+  [[ "$NAS_ROOT" == /* ]] || exit 2
+fi
 # quant 루트도 같은 문법으로(2026-09-10 · camp-26090918 — /app/quant_models 매핑의 호스트 루트)
 QUANT_ROOT="$(sed -n 's/^[[:space:]]*quant_model_path:[[:space:]]*"\{0,1\}\([^"#]*\)"\{0,1\}.*/\1/p' \
              "$MANIFEST" 2>/dev/null | head -1 | sed 's/[[:space:]]*$//')"

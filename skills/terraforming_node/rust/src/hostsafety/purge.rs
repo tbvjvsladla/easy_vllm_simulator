@@ -103,6 +103,55 @@ fn verify_sysctl(ctx: &mut Ctx, key: &str, want: &str) {
     }
 }
 
+/// The GRUB tools a bootloader host regenerates grub.cfg with; the regeneration step tries them in this order.
+const GRUB_TOOLS: [&str; 3] = ["update-grub", "update-grub2", "grub-mkconfig"];
+
+/// No bootloader plane: grub.cfg is not there at all (not merely unreadable) and no GRUB tool is on PATH, as on WSL2
+/// with its empty `/boot`. A missing grub.cfg beside a GRUB tool is still a bootloader host and is judged as before.
+fn bootloader_absent(host: &Host) -> bool {
+    matches!(std::fs::symlink_metadata(host.p(GRUB_CFG)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        && GRUB_TOOLS.iter().all(|t| host.which(t).is_none())
+}
+
+/// The distribution default the timeout returns to when the running value is the promoted one.
+const HANG_TIMEOUT_DEFAULT: &str = "120";
+
+/// The run-time hang-timeout revert undoes only the value the L3 promotion set (`common::PANIC_PROMOTE_BODY`). Any
+/// other running value was not ours (WSL2 runs with 0, detector off), and writing the default would switch it on.
+fn revert_hang_timeout(ctx: &mut Ctx) {
+    let key = "kernel.hung_task_timeout_secs";
+    let Some(promoted) = common::promoted_value(key) else {
+        ctx.say(format!(
+            "   ✗ 승격 설정에 {key} 가 없다 — 되돌림 기준을 정할 수 없다"
+        ));
+        ctx.fail = true;
+        return;
+    };
+    if !ctx.apply {
+        println!("            (dry-run) sysctl -w {key}={HANG_TIMEOUT_DEFAULT}   # 현재값이 승격값({promoted})일 때만");
+        return;
+    }
+    let o = ctx.host.run(&["sysctl", "-n", key]);
+    let cur = if o.ok() {
+        o.stdout.trim().to_string()
+    } else {
+        String::new()
+    };
+    if cur.is_empty() {
+        ctx.say(format!(
+            "   ✗ {key} 을 읽지 못했다 — 되돌림 여부를 **판정할 수 없다**"
+        ));
+        ctx.fail = true;
+    } else if cur == promoted {
+        ctx.cmd(&["sysctl", "-w", &format!("{key}={HANG_TIMEOUT_DEFAULT}")]);
+        verify_sysctl(ctx, key, HANG_TIMEOUT_DEFAULT);
+    } else {
+        ctx.say(format!(
+            "   ⊘ {key}={cur} — 승격값({promoted}) 아님, 건드리지 않음"
+        ));
+    }
+}
+
 fn purge_package(ctx: &mut Ctx, pkg: &str) {
     let what = format!("env DEBIAN_FRONTEND=noninteractive apt-get purge -y {pkg}");
     ctx.step(&what, |_| {
@@ -278,6 +327,10 @@ pub fn run(a: Args) -> i32 {
     // ④ kdump: GRUB drop-ins + sysctl. The backup counts only if it is THIS run's copy (a stale file left by an earlier
     // run is kept for a human restore but not accepted by the gate).
     ctx.say("④ kdump: 우리 GRUB drop-in + sysctl trigger");
+    let no_bootloader = bootloader_absent(&ctx.host);
+    if no_bootloader {
+        ctx.say("   ⊘ 부트로더 평면 부재(grub.cfg·GRUB 도구 없음 — WSL2 등): GRUB 백업·재생성·crashkernel 판정 N/A");
+    }
     let mut grub_ok = true;
     if ctx.host.is_file(GRUB_CFG) {
         if ctx.apply {
@@ -326,8 +379,7 @@ pub fn run(a: Args) -> i32 {
         ctx.cmd(&["sysctl", "-w", &format!("{k}=0")]);
         verify_sysctl(&mut ctx, k, "0");
     }
-    ctx.cmd(&["sysctl", "-w", "kernel.hung_task_timeout_secs=120"]);
-    verify_sysctl(&mut ctx, "kernel.hung_task_timeout_secs", "120");
+    revert_hang_timeout(&mut ctx);
 
     // ④b SBSA hardware watchdog: kept by default (the reinstall path after a purge does not put it back).
     let wd_dropin = super::host_safety::WD_DROPIN;
@@ -433,7 +485,9 @@ pub fn run(a: Args) -> i32 {
 
     // GRUB regeneration, only behind a verified backup.
     ctx.say("GRUB 재생성 (crashkernel 제거 반영 — **재부팅 전 확인 필수**)");
-    if !grub_ok {
+    if no_bootloader {
+        ctx.say("   ⊘ GRUB 재생성 N/A — 부트로더 평면 부재");
+    } else if !grub_ok {
         ctx.say("   ⊘ GRUB 재생성 건너뜀(백업 미확보) — 백업을 확보한 뒤 재실행하라");
     } else {
         let cfg = ctx.host.p(GRUB_CFG).display().to_string();
@@ -513,8 +567,12 @@ pub fn run(a: Args) -> i32 {
         ctx.say(format!("  ✗ 협역 워치독 프로세스 잔존: {}", left.join(" ")));
         ctx.fail = true;
     }
-    // Unreadable is not absent (2026-07-31: a Permission denied read as "removed").
+    // Unreadable is not absent (2026-07-31: a Permission denied read as "removed"). Absent with no GRUB tool at all is
+    // the no-bootloader plane judged at ④, where there is no crashkernel to judge.
     match std::fs::read(ctx.host.p(GRUB_CFG)) {
+        Err(_) if no_bootloader => {
+            ctx.say("  ⊘ grub.cfg crashkernel 판정 N/A — 부트로더 평면 부재");
+        }
         Err(_) => {
             ctx.say(format!("  ✗ {GRUB_CFG} 를 읽을 수 없다 — crashkernel 잔재를 **판정할 수 없다**(sudo 로 재실행)"));
             ctx.fail = true;
@@ -542,16 +600,22 @@ pub fn run(a: Args) -> i32 {
     }
     println!();
     ctx.say("═══ 요약 ═══");
-    ctx.say(format!(
-        "재부팅 **전** 필수 확인:  sudo grep -o 'crashkernel=[^ ]*' {GRUB_CFG}   # sudo 없이 금지"
-    ));
-    ctx.say(format!("백업:                    {GRUB_BAK}"));
-    ctx.say(format!(
-        "현재 커널의 예약(재부팅 전까지는 살아있음): {} bytes",
-        ctx.host
-            .read_trim("/sys/kernel/kexec_crash_size")
-            .unwrap_or_default()
-    ));
+    if !no_bootloader {
+        ctx.say(format!(
+            "재부팅 **전** 필수 확인:  sudo grep -o 'crashkernel=[^ ]*' {GRUB_CFG}   # sudo 없이 금지"
+        ));
+        ctx.say(format!("백업:                    {GRUB_BAK}"));
+    }
+    if common::kexec_plane_absent(&ctx.host) {
+        ctx.say("현재 커널의 예약: N/A — kexec 평면 부재(커널에 kexec/crash dump 미구성)");
+    } else {
+        ctx.say(format!(
+            "현재 커널의 예약(재부팅 전까지는 살아있음): {} bytes",
+            ctx.host
+                .read_trim("/sys/kernel/kexec_crash_size")
+                .unwrap_or_else(|| "판독 불가".into())
+        ));
+    }
     if ctx.fail {
         ctx.say("PURGE FAIL — 위 ✗ 항목 확인");
         1

@@ -221,8 +221,12 @@ pub fn run(a: Args) -> i32 {
         );
         let unit = format!("{UNIT_DIR}/{MEMWATCH_UNIT}");
         ctx.step(&format!("install -m 0644 <memwatch unit> {unit}"), |h| {
-            h.write(&unit, &units::memwatch_service(node.mem_floor_mib), 0o644)
-                .map_err(|e| e.to_string())
+            h.write(
+                &unit,
+                &units::memwatch_service(node.mem_floor_mib, &common::unit_path_env(h)),
+                0o644,
+            )
+            .map_err(|e| e.to_string())
         });
         ctx.host.run(&["systemctl", "daemon-reload"]);
         ctx.host

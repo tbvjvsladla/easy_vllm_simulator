@@ -228,6 +228,7 @@ mod tests {
     #[test]
     fn unmeasured_is_unknown_and_measured_wins() {
         let p = derive(&Value::Null).unwrap();
+        assert_eq!(p["capabilities"]["agy"]["rm_denial_enforced"]["state"], "unknown");
         assert_eq!(p["capabilities"]["codex_cli"]["rm_denial_enforced"]["state"], "unknown");
         assert_eq!(p["capabilities"]["claude_code"]["launch_detached"]["source"], NO_EVIDENCE);
         let m = json!({"open_request": "request_26121208_x", "rows": [

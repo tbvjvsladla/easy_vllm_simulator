@@ -143,7 +143,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C5() -> R {
     // The threshold is the node's manifest host_safety.mem_floor_mib, rendered by the installer (plan_26120817 D6').
     req(
         units.contains("ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm {thresh_mib} 1")
-            && ihs.contains("units::memwatch_service(node.mem_floor_mib)"),
+            && ihs.contains("units::memwatch_service(node.mem_floor_mib, "),
         "the persistent unit runs the installed copy with the wide filter and the manifest floor",
     )?;
     hs_cases(&["host_safety_apply_enables_the_memwatch_unit_and_arms_the_watchdog"])?;
@@ -302,8 +302,14 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C7() -> R {
         nb.contains("[\"systemctl\", \"enable\", \"systemd-pstore\"]"),
         "systemd-pstore archival required (else EFI NVRAM fills and capture fails)",
     )?;
+    // The promotion body lives in common.rs so the purger can derive its revert from it; L3 still writes it.
+    let common = hs_rs("common.rs")?;
+    let start = index(&common, "pub const PANIC_PROMOTE_BODY: &str = \"")?;
+    let promotion = &common[start..index_from(&common, "\";\n", start)?];
     req(
-        nb.contains("kernel.hung_task_panic=1") && nb.contains("kernel.softlockup_panic=1"),
+        promotion.contains("kernel.hung_task_panic=1")
+            && promotion.contains("kernel.softlockup_panic=1")
+            && nb.contains("ctx.host.write(PANIC_PROMOTE, PANIC_PROMOTE_BODY, 0o644)"),
         "hang->panic promotion retained so silent hangs reach kmsg_dump",
     )?;
     req(

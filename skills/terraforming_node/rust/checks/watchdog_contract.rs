@@ -1811,6 +1811,175 @@ fn vram_watchdog_refuses_to_arm_without_its_manifest_inputs() {
     );
 }
 
+/// Rule (d) end to end on a WDDM-shaped host (WSL2, 2026-12-14): nvidia-smi answers every compute process `[N/A]`, so the
+/// watchdog arms on the device total, kills the `@vllm` container after the debounce streak at the ceiling, leaves a
+/// serving under the ceiling alone, and refuses to arm without `vram_device_headroom_mib`.
+#[test]
+fn vram_watchdog_arms_device_level_where_per_process_memory_is_na() {
+    use std::os::unix::fs::PermissionsExt;
+    let run = |tag: &str, used_mib: u64, manifest: &str, watch_s: u64| {
+        let s = scratch();
+        let bin = s.0.join(format!("bin-{tag}"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = s.0.join("docker.log");
+        let stub = |name: &str, body: String| {
+            let p = bin.join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stub(
+            "nvidia-smi",
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *query-gpu*) echo '0, GPU-aaaa, {used_mib}, 32607' ;; *query-compute-apps*) echo '175, GPU-aaaa, [N/A]' ;; esac\n"
+            ),
+        );
+        stub(
+            "docker",
+            format!(
+                "#!/bin/sh\ncase \"$1\" in ps) echo 'abc123|easy-vllm:0.34.0-cu134-x86_64-source|q8b-gmu070-serving-container' ;; kill) shift; echo \"kill $*\" >> '{}'; echo \"$*\" ;; esac\n",
+                log.display()
+            ),
+        );
+        let m = s.0.join("manifest.yaml");
+        std::fs::write(&m, manifest).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_blackbox_watchdog"))
+            .args([
+                "vram",
+                "--manifest",
+                m.to_str().unwrap(),
+                "--gmu",
+                "0.9",
+                "--budget-source",
+                "fixture",
+                "--interval-s",
+                "1",
+                "@vllm",
+            ])
+            .env("PATH", &bin)
+            .env("VRAMWATCH_HEARTBEAT_SEC", "1")
+            .env("VRAMWATCH_WDDM_NODE", "/nonexistent-wddm-node")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(watch_s);
+        let mut exited = None;
+        while std::time::Instant::now() < end {
+            if let Some(st) = child.try_wait().unwrap() {
+                exited = st.code();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if exited.is_none() {
+            child.kill().unwrap();
+        }
+        let o = child.wait_with_output().unwrap();
+        let kills = std::fs::read_to_string(&log).unwrap_or_default();
+        (
+            exited,
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+            kills,
+        )
+    };
+    let with_headroom = "gpu_memory_model: discrete\nhost_safety:\n  vram_margin_mib: 1536\n  vram_margin_source: \"fixture\"\n  vram_device_headroom_mib: 1024\n  vram_device_headroom_source: \"fixture\"\n";
+    // at the ceiling (32607 − 1024 = 31583): armed device-level, killed after the streak
+    let (code, out, err, kills) = run("over", 31_600, with_headroom, 8);
+    assert_eq!(code, None, "the watchdog keeps watching: {out}{err}");
+    assert!(
+        out.contains("start mode=device-level") && out.contains("attribution=device-level"),
+        "{out}{err}"
+    );
+    assert!(out.contains("TRIP device"), "{out}");
+    assert!(kills.contains("kill abc123"), "{kills}");
+    // under the ceiling: armed, heartbeats, no kill
+    let (code, out, _, kills) = run("under", 20_000, with_headroom, 5);
+    assert_eq!(code, None, "{out}");
+    assert!(out.contains("HB device") && !out.contains("TRIP"), "{out}");
+    assert!(kills.is_empty(), "{kills}");
+    // no headroom in the manifest: rule (d) cannot arm (exit 2), nothing killed
+    let no_headroom = "gpu_memory_model: discrete\nhost_safety:\n  vram_margin_mib: 1536\n  vram_margin_source: \"fixture\"\n";
+    let (code, _, err, kills) = run("nohead", 31_600, no_headroom, 5);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("vram_device_headroom_mib"), "{err}");
+    assert!(kills.is_empty(), "{kills}");
+}
+
+/// Rule (d) where the WDDM node exists but nvidia-smi lists NO compute process (WSL2, 2026-12-14 GMU ladder: cell 0.88
+/// stage 2 armed rule (b) on an empty list and read serving=0 — no protection). The node decides: device-level, trips at
+/// the ceiling; without the node the same empty list does not arm device-level.
+#[test]
+fn vram_watchdog_arms_device_level_on_a_wddm_node_even_with_an_empty_process_list() {
+    use std::os::unix::fs::PermissionsExt;
+    let run = |tag: &str, wddm_node: &Path, watch_s: u64| {
+        let s = scratch();
+        let bin = s.0.join(format!("bin-{tag}"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = s.0.join("docker.log");
+        let stub = |name: &str, body: String| {
+            let p = bin.join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stub(
+            "nvidia-smi",
+            "#!/bin/sh\ncase \"$*\" in *query-gpu*) echo '0, GPU-aaaa, 31600, 32607' ;; *query-compute-apps*) : ;; esac\n".into(),
+        );
+        stub(
+            "docker",
+            format!(
+                "#!/bin/sh\ncase \"$1\" in ps) echo 'abc123|easy-vllm:0.34.0-cu134-x86_64-source|q8b-gmu088-serving-container' ;; kill) shift; echo \"kill $*\" >> '{}'; echo \"$*\" ;; esac\n",
+                log.display()
+            ),
+        );
+        let m = s.0.join("manifest.yaml");
+        std::fs::write(&m, "gpu_memory_model: discrete\nhost_safety:\n  vram_margin_mib: 1536\n  vram_margin_source: \"fixture\"\n  vram_device_headroom_mib: 1024\n  vram_device_headroom_source: \"fixture\"\n").unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_blackbox_watchdog"))
+            .args([
+                "vram",
+                "--manifest",
+                m.to_str().unwrap(),
+                "--gmu",
+                "0.88",
+                "--budget-source",
+                "fixture",
+                "--interval-s",
+                "1",
+                "q8b-gmu",
+            ])
+            .env("PATH", &bin)
+            .env("VRAMWATCH_HEARTBEAT_SEC", "1")
+            .env("VRAMWATCH_WDDM_NODE", wddm_node)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(watch_s));
+        let _ = child.kill();
+        let o = child.wait_with_output().unwrap();
+        (
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            std::fs::read_to_string(&log).unwrap_or_default(),
+        )
+    };
+    let s = scratch();
+    let node = s.0.join("dxg");
+    std::fs::write(&node, "").unwrap();
+    let (out, kills) = run("wddm", &node, 7);
+    assert!(
+        out.contains("start mode=device-level") && out.contains("accounting_basis=wddm-node"),
+        "{out}"
+    );
+    assert!(out.contains("TRIP device"), "{out}");
+    assert!(kills.contains("kill abc123"), "{kills}");
+    // no WDDM node: an empty list is not evidence of a WDDM host, so rule (d) does not arm
+    let (out, _) = run("plain", &s.0.join("absent-node"), 3);
+    assert!(!out.contains("mode=device-level"), "{out}");
+}
+
 // ── per-model attribution replay (plan_26120919 B1·B3 · provenance=injected) ─────────────────────────────────────
 
 fn share(label: &str, container: &str, share_mib: i64, port: u16) -> terraforming_runtime::serve_shares::Share {

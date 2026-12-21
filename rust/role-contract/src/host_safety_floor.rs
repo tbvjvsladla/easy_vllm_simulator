@@ -130,9 +130,35 @@ fn read_host_safety_mib(
     Ok((mib, source.to_owned()))
 }
 
+/// `host_safety.vram_device_headroom_mib` with its source: the free VRAM the device-level VRAM watchdog rule keeps on a
+/// host without per-process GPU memory accounting (WDDM / WSL2). Read only when that rule arms. No default.
+pub fn read_vram_device_headroom_mib(manifest: &Value) -> Result<(u64, String), String> {
+    read_host_safety_mib(
+        manifest,
+        "vram_device_headroom_mib",
+        "vram_device_headroom_source",
+    )
+}
+
 /// `host_safety.mem_floor_mib` (the memory watchdog threshold) with its source. No default.
 pub fn read_mem_floor_mib(manifest: &Value) -> Result<(u64, String), String> {
     read_host_safety_mib(manifest, "mem_floor_mib", "mem_floor_source")
+}
+
+/// An explicitly approved absolute floor, when present. Older manifests retain the legacy ETA default.
+pub fn read_hard_floor_mib(manifest: &Value) -> Result<Option<(u64, String)>, String> {
+    let block = manifest.get("host_safety");
+    let has_value = block.and_then(|v| v.get("hard_floor_mib")).is_some();
+    let has_source = block.and_then(|v| v.get("hard_floor_source")).is_some();
+    if !has_value && !has_source {
+        return Ok(None);
+    }
+    let (floor, source) = read_host_safety_mib(manifest, "hard_floor_mib", "hard_floor_source")?;
+    let (band, _) = read_mem_floor_mib(manifest)?;
+    if floor >= band {
+        return Err("host_safety.hard_floor_mib must be less than mem_floor_mib".into());
+    }
+    Ok(Some((floor, source)))
 }
 
 /// What the VRAM watchdog reads from the manifest.
@@ -261,6 +287,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_hard_floor_requires_provenance_and_order() {
+        let parse = |s: &str| agent_runtime_support::yaml::from_str(s).unwrap();
+        let ok = parse("host_safety:\n  mem_floor_mib: 4096\n  mem_floor_source: approved\n  hard_floor_mib: 3072\n  hard_floor_source: approved\n");
+        assert_eq!(
+            read_hard_floor_mib(&ok).unwrap(),
+            Some((3072, "approved".into()))
+        );
+        for extra in [
+            "  hard_floor_mib: 4096\n  hard_floor_source: approved\n",
+            "  hard_floor_mib: 3072\n",
+            "  hard_floor_mib: 0\n  hard_floor_source: approved\n",
+        ] {
+            let m = parse(&format!(
+                "host_safety:\n  mem_floor_mib: 4096\n  mem_floor_source: approved\n{extra}"
+            ));
+            assert!(read_hard_floor_mib(&m).is_err());
+        }
+        let legacy = parse("host_safety:\n  mem_floor_mib: 6144\n  mem_floor_source: legacy\n");
+        assert_eq!(read_hard_floor_mib(&legacy).unwrap(), None);
+    }
+
+    #[test]
+    fn the_device_headroom_is_read_with_its_source_and_never_defaulted() {
+        let m = |t: &str| agent_runtime_support::yaml::from_str(t).unwrap();
+        assert_eq!(
+            read_vram_device_headroom_mib(&m(
+                "host_safety:\n  vram_device_headroom_mib: 1024\n  vram_device_headroom_source: \"fixture\"\n"
+            )),
+            Ok((1024, "fixture".to_owned()))
+        );
+        for bad in [
+            "host_safety:\n  vram_margin_mib: 1536\n  vram_margin_source: \"x\"\n",
+            "host_safety:\n  vram_device_headroom_mib: __REQUIRED__\n  vram_device_headroom_source: \"x\"\n",
+            "host_safety:\n  vram_device_headroom_mib: 1024\n",
+        ] {
+            assert!(read_vram_device_headroom_mib(&m(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn gb10_unified_is_the_field_verified_floor() {
         let cpus = crate::scan_node_probe::CpuCount {
             count: 20,
@@ -278,7 +344,10 @@ mod tests {
             .yaml_lines()
             .contains("host_cpu_count_source: \"probe:nproc\""));
         assert_eq!(floor.fields()["host_cpu_count"], 20);
-        assert_eq!(floor.mem_floor_source, "field-verified(GB10 unified · main audit 2026-12-11 · plan_26121117)");
+        assert_eq!(
+            floor.mem_floor_source,
+            "field-verified(GB10 unified · main audit 2026-12-11 · plan_26121117)"
+        );
         assert!(floor.yaml_lines().contains("mem_floor_mib: 6144"));
         assert!(!floor.yaml_lines().contains("installed"));
     }
@@ -378,4 +447,33 @@ mod cpu_count_tests {
         assert_eq!(parse_cpuinfo_processors(text), Some(2));
         assert_eq!(parse_cpuinfo_processors("BogoMIPS : 1\n"), None);
     }
+}
+
+pub fn host_profile(model: Option<&str>, wsl: bool) -> Option<&'static str> {
+    match model {
+        Some("unified") => Some("unified"),
+        Some("discrete") if wsl => Some("wsl_discrete"),
+        Some("discrete") => Some("linux_discrete"),
+        _ => None,
+    }
+}
+
+pub fn local_profile(model: Option<&str>) -> Option<&'static str> {
+    let wsl = std::path::Path::new("/dev/dxg").exists()
+        || std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .is_ok_and(|s| s.to_lowercase().contains("microsoft"));
+    host_profile(model, wsl)
+}
+
+pub const PROFILE_SOURCE: &str = "scan:gpu_memory_model + /dev/dxg or Microsoft kernel release";
+
+#[test]
+fn scan_host_profiles() {
+    assert_eq!(host_profile(Some("unified"), false), Some("unified"));
+    assert_eq!(host_profile(Some("discrete"), true), Some("wsl_discrete"));
+    assert_eq!(
+        host_profile(Some("discrete"), false),
+        Some("linux_discrete")
+    );
+    assert_eq!(host_profile(None, false), None);
 }

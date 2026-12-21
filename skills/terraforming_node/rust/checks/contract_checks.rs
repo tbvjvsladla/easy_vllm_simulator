@@ -1055,7 +1055,7 @@ fn blackbox_daemons_run_as_installed() {
             "bb_host install lacks the copy {exe} -> {name}"
         );
     }
-    let unit_texts = units::blackbox_units("$BIN", "$ETC", "$NODE_DIR", "$MANIFEST");
+    let unit_texts = units::blackbox_units("$BIN", "$ETC", "$NODE_DIR", "$MANIFEST", "");
     let execs: Vec<&str> = unit_texts
         .iter()
         .flat_map(|(_, u)| units::exec_starts(u))

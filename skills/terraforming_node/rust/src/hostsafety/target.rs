@@ -15,6 +15,12 @@ pub const DEFAULT_FILTER: &str = "@vllm";
 
 /// Whether a running container with this image and these names is a kill target.
 pub fn bb_target_match(image: &str, names: &str) -> bool {
+    if names
+        .trim_start_matches('/')
+        .starts_with("buildx_buildkit_")
+    {
+        return false;
+    }
     let repo = image.rsplit('/').next().unwrap_or(image).to_lowercase();
     repo.contains("vllm") || names.to_lowercase().contains("vllm")
 }
@@ -33,3 +39,9 @@ pub const TARGET_CASES: [(&str, &str, &str, bool); 8] = [
     ("measurement_tool_digest", "ghcr.io/vllm-project/guidellm@sha256:00ff", "guidellm-bench", false),
     ("unrelated_base_image", "nvcr.io/nvidia/pytorch:25.08-py3", "build-helper", false),
 ];
+
+#[test]
+fn excludes_buildx_builders() {
+    assert!(!bb_target_match("easy-vllm:dev", "buildx_buildkit_vllm0"));
+    assert!(bb_target_match("easy-vllm:dev", "server"));
+}

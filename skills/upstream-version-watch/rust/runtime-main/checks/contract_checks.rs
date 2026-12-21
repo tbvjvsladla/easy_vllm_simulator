@@ -34,7 +34,7 @@ fn skill() -> PathBuf {
 
 /// The repository root (`skills/upstream-version-watch` → three levels up).
 fn root() -> PathBuf {
-    skill().join("../../..").canonicalize().unwrap()
+    skill().join("../..").canonicalize().unwrap()
 }
 
 struct Scratch(PathBuf);

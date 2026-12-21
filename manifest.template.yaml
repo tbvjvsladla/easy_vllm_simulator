@@ -13,6 +13,8 @@ cpu_arch: "<auto: uname -m>"      # 자동탐지(aarch64 | x86_64). NGC 베이�
 cuda_version: "<auto: nvcc 또는 인터뷰>"   # 자동탐지(nvcc --version), 실패 시 인터뷰. 예: "129"
 gpus_per_node: <int>              # 노드당 GPU 수(탈-DGX 일반화 — tp 산정 입력). 예: 1
 gpu_model: "<auto: nvidia-smi --query-gpu=name>"   # 노드 GPU 모델명(서브 페르소나 정체성 bake). 예: "NVIDIA GB10". 미탐지 시 빈값 → 렌더러가 arch×count 로 폴백
+host_env_profile: "<auto: unified|wsl_discrete|linux_discrete>"
+host_env_profile_source: "<auto>"
 gpu_memory_model: "<auto: nvidia-smi memory.total>"  # unified(memory.total [N/A] · GB10 류 — 디바이스 풀 = 호스트 RAM) | discrete. 미탐지(null·unknown) = manifest 발행 차단(fail-closed · 추측 ✗ · plan_26120817 D6'')
 gpu_vram_mib: <auto: nvidia-smi memory.total>        # discrete 의 per-card 총량(MiB). unified 면 null(풀은 /proc/meminfo)
 compute_capability: "<auto: nvidia-smi compute_cap>" # 예 "12.1"(GB10) · "12.0"(RTX 5090). resolve_build_track → TORCH_CUDA_ARCH
@@ -40,6 +42,10 @@ host_safety:
   installed: <true|false>          # 세션 최종 Y/N 답변 후 기입(미답=미기입 빈 스켈레톤). 하네스 협역 워치독은 설치와 무관하게 작동.
   mem_floor_mib: <auto: 파생>       # 메모리 워치독 MemAvailable 하한(MiB) — scan 이 gpu_memory_model·gpu_model·MemTotal 로 노드별 파생(D6'). 근거 없으면 __REQUIRED__(웹 근거 + plan HITL)
   mem_floor_source: "<auto>"        # 값 옆 출처. 예 "field-verified(GB10 unified)" · "underivable(...)"
+  # vram_device_headroom_mib: <WSL approved MiB>
+  # vram_device_headroom_source: "<source>"
+  # hard_floor_mib: <operator-approved> # 최후 절대 하한; 양의 정수이며 mem_floor_mib보다 작아야 함
+  # hard_floor_source: "<approval and evidence>"
   host_ram_mib: <auto: /proc/meminfo MemTotal>
   host_cpu_count: <auto: nproc>          # 온라인 CPU 수 실측 — source-build BUILD_JOBS 렌더 입력(없으면 렌더 fail-closed)
   host_cpu_count_source: "<auto>"   # "probe:nproc" · nproc 가 수를 못 내면 "probe:/proc/cpuinfo"

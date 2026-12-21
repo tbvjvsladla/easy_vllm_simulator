@@ -113,6 +113,7 @@ Rust 설치·노드별 검증·새 프로세스 실행은 `references/install/ru
 - 설치·검증은 사람이 sudo 로 한다(에이전트 무인 sudo ✗). 절차·레벨(L1/L2/L3)·자산 표 → `references/blackbox/host_safety.md` · ### 2.6.1 노드블랙박스 설치 — `docs/request/` 수행지시서 위임도 같은 파일.
 - 자산 뿌리: `skills/terraforming_node/scripts/node_blackbox/`(현행 설치자·워치독·데이터 평면) · `skills/terraforming_node/scripts/host_safety/`(협역 워치독 `mem_watchdog.sh` 런처 — 본체 `mem_watchdog` 실행파일 · 승계된 레거시).
 - 데이터 평면 `docs/logs/<node_id>/` 의 경로·포맷·수명 → `references/blackbox/logs_plane.md`.
+- WSL2 노드에서 블랙박스가 무엇을 볼 수 있고 무엇을 볼 수 없는지(리얼 우분투와의 차이 · WSL 밖 자료 접근 금지) → `references/blackbox/wsl_scope.md`.
 
 ### `references/orchestration/`의 오케스트레이션 절차
 

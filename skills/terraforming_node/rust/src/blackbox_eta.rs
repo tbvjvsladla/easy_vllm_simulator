@@ -107,6 +107,12 @@ pub fn manifest_kill_latency_floor(manifest_path: &str) -> Result<Option<(f64, S
     Ok(Some((secs, source.to_owned())))
 }
 
+pub fn manifest_hard_floor(manifest_path: &str) -> Result<Option<(u64, String)>, String> {
+    let text = std::fs::read(manifest_path).map_err(|e| format!("{manifest_path}: {e}"))?;
+    let manifest = agent_runtime_support::yaml::from_slice(&text).map_err(|e| e.to_string())?;
+    role_contract::host_safety_floor::read_hard_floor_mib(&manifest)
+}
+
 const BAND_MISSING: &str = "abs_band_mib 미지정 — 노드 manifest host_safety.mem_floor_mib 를 --set abs_band_mib=<MiB> 로 넘겨라(기본값 없음 · plan_26120817 D12)";
 
 fn band_missing() -> Raised {

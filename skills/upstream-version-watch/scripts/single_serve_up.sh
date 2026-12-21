@@ -61,6 +61,8 @@ READY_MAX=600
 TTL_S=""            # 미지정이면 blackbox_session(단일 소유자)의 기본값을 쓴다(G-B2)
 EXPECTED_LOAD_S=""
 OVERHEAD_MIB=""
+HOST_RESIDENT_MIB=""; HOST_RESIDENT_SOURCE=""
+VRAM_GUARD_MIB=""; VRAM_GUARD_SOURCE=""
 SERVE_OPTION=""
 PREPARED_VENV=""; REPLACE_NATIVE_RUN=""; RESOURCE_REQUEST_ID=""
 CONCURRENT_CELL=""
@@ -95,6 +97,10 @@ while [ $# -gt 0 ]; do
     --ttl-s)            TTL_S="${2:-}"; shift 2 ;;
     --expected-load-s)  EXPECTED_LOAD_S="${2:-}"; shift 2 ;;
     --overhead-mib)     OVERHEAD_MIB="${2:-}"; shift 2 ;;
+    --host-resident-mib) HOST_RESIDENT_MIB="${2:-}"; shift 2 ;;
+    --host-resident-source) HOST_RESIDENT_SOURCE="${2:-}"; shift 2 ;;
+    --vram-guard-mib) VRAM_GUARD_MIB="${2:-}"; shift 2 ;;
+    --vram-guard-source) VRAM_GUARD_SOURCE="${2:-}"; shift 2 ;;
     --no-renew-loop)    RENEW=0; shift ;;
     --label)            LABEL="${2:-}"; shift 2 ;;
     --concurrent-cell)
@@ -371,21 +377,49 @@ WEIGHTS_MIB=$(( RESIDENT_CKPT_MIB / TP ))
 MEM_TOTAL_MIB="$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)"
 echo "$TAG 2/7 모델·RAM 게이트 : DONE (상주 ckpt=${RESIDENT_CKPT_MIB}MiB ÷ tp=${TP} → weights=${WEIGHTS_MIB}MiB · ${PLE_NOTE} · kv=${KV_MIB}MiB · mem_total=${MEM_TOTAL_MIB}MiB)"
 
+PROFILE="$(printf '%s\n' "$GATE_OUT" | sed -n 's/^HOST_ENV_PROFILE=//p')"
+case "$PROFILE" in
+  unified)
+    [[ -z "$HOST_RESIDENT_MIB$HOST_RESIDENT_SOURCE$VRAM_GUARD_MIB$VRAM_GUARD_SOURCE" ]] || exit 2 ;;
+  linux_discrete|wsl_discrete)
+    if [[ ! "$CONFIG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ || ! "$VRAM_GUARD_MIB" =~ ^[1-9][0-9]*$ || ! "$VRAM_GUARD_SOURCE" =~ ^[A-Za-z0-9_.-]+$ || -n "$CONCURRENT_CELL" ]]; then
+      echo "$TAG STOP: discrete serving needs --vram-guard-mib and --vram-guard-source, without a unified concurrent cell" >&2
+      exit 2
+    fi ;;
+  *) echo "$TAG STOP: missing or ambiguous scan profile" >&2; exit 2 ;;
+esac
+if [[ "$PROFILE" == linux_discrete ]]; then
+  echo "$TAG 3/7 RAM budget N/A (linux_discrete)"
+  RENEW=0
+  CLEANUP_NEEDED=1
+else
 # ── 3/7 서빙 예산 선언 (로드 개시 **전**) ───────────────────────────────────────────
-DECL_ARGS=(--node-dir "$NODE_DIR" declare-budget
-           --mem-total-mib "$MEM_TOTAL_MIB" --weights-mib "$WEIGHTS_MIB" --kv-mib "$KV_MIB"
+DECL_ARGS=(--node-dir "$NODE_DIR" declare-budget --mem-total-mib "$MEM_TOTAL_MIB"
            --ttl-s "$TTL_S" --label "${LABEL:-serve-$CONFIG}" --now "$(NOW_ISO)")
+PF_COMPONENTS=(--weights-mib "$WEIGHTS_MIB" --kv-mib "$KV_MIB" --overhead-mib "$OVERHEAD_MIB")
+if [[ "$PROFILE" == wsl_discrete ]]; then
+  if [[ ! "$HOST_RESIDENT_MIB" =~ ^[1-9][0-9]*$ || ! "$HOST_RESIDENT_SOURCE" =~ ^[A-Za-z0-9_.-]+$ || -n "$OVERHEAD_MIB" ]]; then
+    echo "$TAG STOP: WSL requires --host-resident-mib and --host-resident-source, excluding GPU weights and KV" >&2
+    exit 2
+  fi
+  DECL_ARGS+=(--host-resident-mib "$HOST_RESIDENT_MIB" --host-resident-source "$HOST_RESIDENT_SOURCE" --manifest output/single/manifest.yaml)
+  PF_COMPONENTS=(--host-resident-mib "$HOST_RESIDENT_MIB" --host-resident-source "$HOST_RESIDENT_SOURCE" --manifest output/single/manifest.yaml)
+  echo "$TAG     discrete host aggregate=${HOST_RESIDENT_MIB}MiB (${HOST_RESIDENT_SOURCE}); GPU weights/KV are not host RAM components"
+else
+  if [ -n "$VRAM_GUARD_MIB$VRAM_GUARD_SOURCE" ]; then echo "$TAG FAIL: VRAM guard options require discrete host aggregate" >&2; exit 2; fi
+  DECL_ARGS+=(--weights-mib "$WEIGHTS_MIB" --kv-mib "$KV_MIB")
+fi
 # 2026-09-05(G-B1): overhead 는 **선언 필수**다. 종전에는 안 넘기면 blackbox_session 의 기본값
 #   12288 이 조용히 쓰였고, 그 값이 실측(gpt-oss-120b/GB10 17,971)보다 작아 선언 바닥을 높이고
 #   정상 서빙을 워치독 무장 밴드에 넣었다. 여기서 죽는 편이 로드 중 사살보다 싸다.
-if [ -z "$OVERHEAD_MIB" ]; then
+if [ -z "$OVERHEAD_MIB" ] && [ -z "$HOST_RESIDENT_MIB" ]; then
   echo "$TAG 3/7 예산 선언       : FAIL — --overhead-mib 가 선언되지 않았다(기본값 없음)." >&2
   echo "$TAG     왜: 낮은 overhead 는 선언 바닥을 높여 정상 서빙을 사살 대상으로 만든다." >&2
   echo "$TAG     어떻게: --overhead-mib <n>. 모르면 로드 완료 후" >&2
   echo "$TAG     (MemTotal − MemAvailable) − weights − kv 를 재서 그 값을 쓴다." >&2
   exit 2
 fi
-DECL_ARGS+=(--overhead-mib "$OVERHEAD_MIB")
+[ -n "$HOST_RESIDENT_MIB" ] || DECL_ARGS+=(--overhead-mib "$OVERHEAD_MIB")
 [ -n "$EXPECTED_LOAD_S" ] && DECL_ARGS+=(--expected-load-s "$EXPECTED_LOAD_S")
 
 # ── 예산 선판정(2026-09-11 신설 · plan_26091108 R1) ─────────────────────────────────
@@ -398,7 +432,7 @@ DECL_ARGS+=(--overhead-mib "$OVERHEAD_MIB")
 #     경로는 위 존재 검사(`CFGYAML`)의 값을 그대로 쓴다 — 같은 경로를 두 번 손으로 적지 않는다(파일 부재는 거기서 이미 멈춘다).
 PF_OUT="$("$SDIR/budget_preflight.sh" --json --declared-gmu-yaml "$CFGYAML" \
           --mem-total-mib "$MEM_TOTAL_MIB" \
-          --weights-mib "$WEIGHTS_MIB" --kv-mib "$KV_MIB" --overhead-mib "$OVERHEAD_MIB" 2>&1)"
+          "${PF_COMPONENTS[@]}" 2>&1)"
 PF_RC=$?
 if [ "$PF_RC" != "0" ] && [ "$PF_RC" != "4" ]; then
   echo "$TAG 3/7 예산 선판정     : FAIL — 선판정을 수행하지 못했다(rc=$PF_RC) — $PF_OUT" >&2
@@ -432,24 +466,35 @@ fi
 SHARE_LABEL="$CONFIG"
 MANIFEST_SINGLE="output/single/manifest.yaml"
 if [ "$DRY" = "1" ]; then
-  echo "$TAG 3b/7 모델 몫 선언   : (dry-run) bash $SESSION_SH share declare --node-dir $NODE_DIR --label $SHARE_LABEL --container $CNAME --weights-mib $WEIGHTS_MIB --kv-mib $KV_MIB --host-side-mib <share defaults> --manifest $MANIFEST_SINGLE --port $PORT"
+  if [ -n "$HOST_RESIDENT_MIB" ]; then
+    echo "$TAG 3b/7 모델 몫 선언   : (dry-run) host aggregate $HOST_RESIDENT_MIB MiB, source $HOST_RESIDENT_SOURCE; GPU VRAM excluded"
+  else
+    echo "$TAG 3b/7 모델 몫 선언   : (dry-run) bash $SESSION_SH share declare --node-dir $NODE_DIR --label $SHARE_LABEL --container $CNAME --weights-mib $WEIGHTS_MIB --kv-mib $KV_MIB --host-side-mib <share defaults> --manifest $MANIFEST_SINGLE --port $PORT"
+  fi
 else
   _cur_share="$(bash "$SESSION_SH" share status --node-dir "$NODE_DIR" --label "$SHARE_LABEL" --now "$(NOW_ISO)" 2>/dev/null)"
   _cur_kv="$(printf '%s' "$_cur_share" | sed -n 's/.*"kv_mib": *\([0-9][0-9]*\).*/\1/p' | head -1)"
   _cur_ct_ok=0
   printf '%s' "$_cur_share" | grep -qF "\"container\": \"$CNAME\"" && _cur_ct_ok=1
-  if [ -n "$_cur_kv" ] && [ "$_cur_kv" = "$KV_MIB" ] && [ "$_cur_ct_ok" = 1 ]; then
+  if [ -z "$HOST_RESIDENT_MIB" ] && [ -n "$_cur_kv" ] && [ "$_cur_kv" = "$KV_MIB" ] && [ "$_cur_ct_ok" = 1 ]; then
     echo "$TAG 3b/7 모델 몫 선언   : DONE — 셀 선언된 몫 유지(label=$SHARE_LABEL · kv=${KV_MIB}MiB 일치 · container=$CNAME)"
   else
+    if [ -n "$HOST_RESIDENT_MIB" ]; then
+      HOST_SIDE_MIB="$HOST_RESIDENT_MIB"
+      HOST_SIDE_SRC="declared:host-aggregate-$HOST_RESIDENT_SOURCE"
+      SHARE_WEIGHTS_MIB=0; SHARE_KV_MIB=0; SHARE_WEIGHT_SOURCE="declared:host-aggregate-includes-host-weights"
+    else
     HOST_SIDE_MIB="$(bash "$SESSION_SH" share defaults --field host_side_mib 2>/dev/null || echo)"
     HOST_SIDE_SRC="$(bash "$SESSION_SH" share defaults --field host_side_source 2>/dev/null || echo)"
+      SHARE_WEIGHTS_MIB="$WEIGHTS_MIB"; SHARE_KV_MIB="$KV_MIB"; SHARE_WEIGHT_SOURCE="formula:check_smoke_model.ckpt_mib/tp"
+    fi
     case "$HOST_SIDE_MIB" in ''|*[!0-9]*)
       echo "$TAG 3b/7 모델 몫 선언   : FAIL — host_side 선언값을 blackbox_session 에서 읽지 못했다(숫자를 여기 다시 적지 않는다)." >&2
       rollback; exit 2;;
     esac
     if out="$(bash "$SESSION_SH" share declare --node-dir "$NODE_DIR" --label "$SHARE_LABEL" --container "$CNAME" \
-                --weights-mib "$WEIGHTS_MIB" --weights-source "formula:check_smoke_model.ckpt_mib/tp" \
-                --kv-mib "$KV_MIB" --host-side-mib "$HOST_SIDE_MIB" --host-side-source "$HOST_SIDE_SRC" \
+                --weights-mib "$SHARE_WEIGHTS_MIB" --weights-source "$SHARE_WEIGHT_SOURCE" \
+                --kv-mib "$SHARE_KV_MIB" --host-side-mib "$HOST_SIDE_MIB" --host-side-source "$HOST_SIDE_SRC" \
                 --mem-total-mib "$MEM_TOTAL_MIB" --manifest "$MANIFEST_SINGLE" --ttl-s "$TTL_S" \
                 --port "$PORT" --now "$(NOW_ISO)" 2>&1)"; then
       printf '%s\n' "$out" | sed "s/^/$TAG     /"
@@ -462,6 +507,8 @@ else
     fi
   fi
 fi
+
+fi # host RAM budget
 
 # ── 3c/7 serve-time gmu (plan_26120919 S5 · --concurrent-cell 일 때만 · 로드 개시 **전**) ─────────────────
 #   kv-cache-memory-bytes 가 있으면 vLLM 0.35 의 gpu-memory-utilization 은 **기동 게이트에만** 쓰인다
@@ -543,6 +590,30 @@ else
   rollback; exit 2
 fi
 
+# Keep the caller's Docker groups even if the user service manager predates group membership.
+if [[ "$PROFILE" != unified && "$DRY" == 1 ]]; then
+  echo "$TAG VRAM guard: (dry-run) exact container ID, budget=${VRAM_GUARD_MIB}MiB source=$VRAM_GUARD_SOURCE"
+elif [[ "$PROFILE" != unified ]]; then
+  CID="$(docker inspect --format '{{.Id}}' "$CNAME" 2>/dev/null)"
+  if [[ ! "$CID" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "$TAG STOP: exact container identity missing" >&2; rollback; exit 2
+  fi
+  VRAM_LOG="$(mktemp "$NODE_DIR/vram-$CID.XXXXXX")" || { rollback; exit 2; }
+  setsid nohup bash "$BB_DIR/vram_watchdog.sh" --supervise "$CID" --strict \
+    --manifest "$REPO/output/single/manifest.yaml" --budget-mib "$VRAM_GUARD_MIB" \
+    --budget-source "$VRAM_GUARD_SOURCE" "$CNAME" >"$VRAM_LOG" 2>&1 </dev/null &
+  VRAM_PID=$!
+  for _guard_wait in {1..15}; do
+    kill -0 "$VRAM_PID" 2>/dev/null || break
+    grep -qF '[vram-watchdog] start' "$VRAM_LOG" && break
+    sleep 1
+  done
+  if ! kill -0 "$VRAM_PID" 2>/dev/null || ! grep -qF '[vram-watchdog] start' "$VRAM_LOG"; then
+    echo "$TAG STOP: VRAM guard did not arm ($VRAM_LOG)" >&2; rollback; exit 2
+  fi
+  echo "$TAG VRAM guard: ARMED id=$CID pid=$VRAM_PID log=$VRAM_LOG"
+fi
+
 # ── 6/7 예산 갱신 루프 ──────────────────────────────────────────────────────────────
 if [ "$RENEW" != "1" ]; then
   echo "$TAG 6/7 갱신 루프       : SKIPPED — --no-renew-loop 로 명시 요청됨(TTL ${TTL_S}s 뒤 선언이 만료된다)"
@@ -564,6 +635,9 @@ fi
 echo "$TAG 7/7 health 대기     : http://localhost:$PORT/health (최대 ${READY_MAX}s)"
 _waited=0
 while [ "$_waited" -lt "$READY_MAX" ]; do
+  if [[ "$PROFILE" != unified ]] && ! kill -0 "$VRAM_PID" 2>/dev/null; then
+    echo "$TAG STOP: VRAM guard is no longer active" >&2; rollback; exit 2
+  fi
   if [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://localhost:$PORT/health" 2>/dev/null)" = "200" ]; then
     echo "$TAG 7/7 health 대기     : DONE (${_waited}s)"
     echo "$TAG READY container=$CNAME port=$PORT node_id=$NODE_ID session=$SESSION_ID"

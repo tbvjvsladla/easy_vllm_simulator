@@ -34,6 +34,17 @@
 //!   *victim* — vLLM documents that it does not measure "other processes sharing the GPU (including ones that allocate
 //!   after vLLM has started)" (`cache.py` l.228-233) — so killing it would punish the wrong process; it is logged.
 //!
+//! # Rule (d): device level, where no per-process accounting exists (WSL2 / WDDM · 2026-12-14)
+//!
+//! On WSL2 the driver reports every compute process as `[N/A]` and the reported pid is the container-namespace pid, so
+//! rule (b) cannot attribute anything (live P2 finding, `docs/testlog/testlog_26121407_GMU캠페인_P2_VRAM워치독_무장판정.md`).
+//! When every row of the arming read is `[N/A]` ([`Accounting::DeviceOnly`]) the watchdog arms rule (d) instead: the
+//! device-wide `memory.used ≥ memory.total − host_safety.vram_device_headroom_mib` for [`device_trip_polls`] polls in a
+//! row kills the target. A foreign process cannot be told apart there (a Windows-side app counts), so every line carries
+//! `attribution=device-level(per-process [N/A]) cause_attribution=unknown(device-level)`. The headroom is read only when
+//! rule (d) arms and has no default (exit 2 without it). A mixed answer (some rows numbers) stays a read error. The
+//! watchdog reads only what WSL exposes inside it (`/usr/lib/wsl/lib/nvidia-smi`); it never reads the Windows side.
+//!
 //! # Inputs (no defaults)
 //!
 //! `--manifest` (must say `gpu_memory_model: discrete`; `host_safety.vram_margin_mib` + `vram_margin_source` are read by
@@ -133,6 +144,80 @@ pub fn parse_apps(text: &str) -> Result<Vec<App>, String> {
     Ok(out)
 }
 
+/// How the host accounts GPU memory per process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Accounting {
+    /// Per-process `used_memory` is readable: rule (b) attributes memory to the serving.
+    PerProcess(Vec<App>),
+    /// Every compute process reads `[N/A]` (WDDM: WSL2 reports no per-process GPU memory, 2026-12-14 P2 testlog): only
+    /// the device total is observable, so only the device-level rule (d) can arm.
+    DeviceOnly,
+}
+
+/// Parses the `--query-compute-apps` answer into its accounting mode. All rows `[N/A]` = [`Accounting::DeviceOnly`]; any
+/// other shape is [`parse_apps`]'s (a mixed answer, where some rows are numbers, stays an error).
+pub fn parse_accounting(text: &str) -> Result<Accounting, String> {
+    let rows: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("No running"))
+        .collect();
+    let na = |l: &str| fields(l, 3, "query-compute-apps").is_ok_and(|f| f[2] == "[N/A]");
+    if !rows.is_empty() && rows.iter().all(|l| na(l)) {
+        return Ok(Accounting::DeviceOnly);
+    }
+    parse_apps(text).map(Accounting::PerProcess)
+}
+
+/// The WSL2 GPU paravirtualization node (WDDM): a WSL-internal fact. Its presence means per-process GPU memory is never
+/// attributable here, whatever one `--query-compute-apps` sample says. `VRAMWATCH_WDDM_NODE` overrides the path (test seam).
+pub const WDDM_NODE: &str = "/dev/dxg";
+
+/// The accounting mode from the host fact and the process list. A WDDM host is device-level even when the list is
+/// empty: WSL2 answered an empty list for a live serve (2026-12-14 GMU ladder, cell 0.88 stage 2) and rule (b) then read
+/// serving=0 for the whole run — no protection. Without the node the list decides as [`parse_accounting`] does.
+pub fn select_accounting(wddm_node: bool, apps_text: &str) -> Result<Accounting, String> {
+    if wddm_node {
+        return Ok(Accounting::DeviceOnly);
+    }
+    parse_accounting(apps_text)
+}
+
+/// The GPUs whose device-wide `memory.used` reaches `memory.total − headroom` (rule d — no attribution exists).
+pub fn device_over(gpus: &[Gpu], headroom_mib: u64) -> Vec<u32> {
+    gpus.iter()
+        .filter(|g| g.used_mib >= g.total_mib.saturating_sub(headroom_mib))
+        .map(|g| g.index)
+        .collect()
+}
+
+/// Consecutive over-ceiling polls before rule (d) trips: the blackbox debounce `debounce_polls`, derived from its single
+/// owner `blackbox_eta::DEFAULTS` (never copied).
+pub fn device_trip_polls() -> u32 {
+    crate::blackbox_eta::DEFAULTS
+        .iter()
+        .find_map(|(k, v)| match (*k, v) {
+            ("debounce_polls", crate::blackbox_eta::D::F(f)) => Some(*f as u32),
+            ("debounce_polls", crate::blackbox_eta::D::I(i)) => Some(*i as u32),
+            _ => None,
+        })
+        .expect("blackbox_eta::DEFAULTS names debounce_polls")
+}
+
+/// The over-ceiling streak of rule (d): a poll under the ceiling resets it; an unread poll leaves it (see the loop).
+#[derive(Debug, Default)]
+pub struct DeviceStreak {
+    n: u32,
+}
+
+impl DeviceStreak {
+    /// Records one judged poll; true when the streak reaches [`device_trip_polls`].
+    pub fn step(&mut self, over: bool) -> bool {
+        self.n = if over { self.n + 1 } else { 0 };
+        self.n >= device_trip_polls()
+    }
+}
+
 /// The applied budget the engine log reports.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Budget {
@@ -228,17 +313,23 @@ pub fn judge(
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cfg {
     pub filter: String,
+    pub container_id: Option<String>,
+    pub strict: bool,
     pub kind: mw::Kind,
     pub budget: Budget,
     pub budget_source: String,
     pub margin_mib: u64,
     pub margin_source: String,
+    /// Rule (d)'s `host_safety.vram_device_headroom_mib` and source; the error is kept and raised only if rule (d) arms.
+    pub device_headroom: Result<(u64, String), String>,
     pub interval_s: u64,
     pub hb_sec: i64,
     pub grace_s: u64,
     pub docker: String,
     pub nvidia_smi: String,
     pub proc_dir: PathBuf,
+    /// The WDDM node whose presence selects rule (d) ([`WDDM_NODE`] unless `VRAMWATCH_WDDM_NODE` says otherwise).
+    pub wddm_node: PathBuf,
 }
 
 fn usage(msg: &str) -> i32 {
@@ -251,6 +342,8 @@ fn cli() -> Command {
         .about("discrete 전용 VRAM 워치독 — 서빙 프로세스의 GPU 메모리가 적용 예산 + manifest 여유를 넘으면 서빙을 죽인다(라이브 미검증 · 픽스처 합격만)")
         .disable_version_flag(true)
         .arg(Arg::new("filter").index(1).value_name("name_filter|@vllm"))
+        .arg(Arg::new("container_id").long("container-id").value_name("FULL_DOCKER_ID"))
+        .arg(Arg::new("strict").long("strict").action(ArgAction::SetTrue))
         .arg(Arg::new("manifest").long("manifest").value_name("PATH"))
         .arg(Arg::new("gmu").long("gmu").value_name("G"))
         .arg(Arg::new("budget_mib").long("budget-mib").value_name("B"))
@@ -326,13 +419,17 @@ pub fn parse(argv: &[String]) -> Result<Option<Cfg>, i32> {
     let Some(manifest_path) = get("manifest").filter(|p| !p.is_empty()) else {
         return Err(usage("--manifest 필수 — gpu_memory_model·host_safety.vram_margin_mib 는 manifest 에서만 읽는다"));
     };
-    let inputs = std::fs::read(manifest_path)
+    let manifest = std::fs::read(manifest_path)
         .map_err(|e| format!("{manifest_path} 판독 실패: {e}"))
         .and_then(|b| {
             agent_runtime_support::yaml::from_slice(&b)
                 .map_err(|e| format!("{manifest_path} YAML 판독 실패: {e}"))
-        })
-        .and_then(|v| floor::read_vram_watchdog_inputs(&v));
+        });
+    let device_headroom = manifest
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(floor::read_vram_device_headroom_mib);
+    let inputs = manifest.and_then(|v| floor::read_vram_watchdog_inputs(&v));
     let inputs = match inputs {
         Ok(Some(i)) => i,
         Ok(None) => {
@@ -356,6 +453,23 @@ pub fn parse(argv: &[String]) -> Result<Option<Cfg>, i32> {
         },
     };
     let pgid_given = m.contains_id("pgid") || m.contains_id("starttime");
+    let container_id = match get("container_id") {
+        Some(id)
+            if !pgid_given
+                && id.len() == 64
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) =>
+        {
+            Some(id.to_owned())
+        }
+        Some(_) => {
+            return Err(usage(
+                "--container-id requires a full lowercase Docker ID and container mode",
+            ))
+        }
+        None => None,
+    };
     let (filter, kind) = if pgid_given {
         if m.contains_id("filter") {
             return Err(usage(
@@ -387,17 +501,23 @@ pub fn parse(argv: &[String]) -> Result<Option<Cfg>, i32> {
     };
     Ok(Some(Cfg {
         filter,
+        container_id,
+        strict: m.get_flag("strict"),
         kind,
         budget,
         budget_source,
         margin_mib: inputs.vram_margin_mib,
         margin_source: inputs.vram_margin_source,
+        device_headroom,
         interval_s,
         hb_sec: env_int("VRAMWATCH_HEARTBEAT_SEC", 15),
         grace_s: env_int("VRAMWATCH_PGID_GRACE_S", 2) as u64,
         docker: "docker".into(),
         nvidia_smi: "nvidia-smi".into(),
         proc_dir: PathBuf::from("/proc"),
+        wddm_node: PathBuf::from(
+            std::env::var("VRAMWATCH_WDDM_NODE").unwrap_or_else(|_| WDDM_NODE.to_string()),
+        ),
     }))
 }
 
@@ -419,13 +539,20 @@ fn serving(cfg: &Cfg) -> Result<(BTreeSet<u32>, Vec<String>), String> {
             Vec::new(),
         )),
         mw::Kind::Container => {
-            let ids: Vec<String> = daemon::targets(&cfg.docker, &cfg.filter)
-                .into_iter()
-                .map(|t| t.id)
-                .collect();
+            let ids: Vec<String> = if let Some(id) = &cfg.container_id {
+                vec![id.clone()]
+            } else {
+                daemon::targets(&cfg.docker, &cfg.filter)
+                    .into_iter()
+                    .map(|t| t.id)
+                    .collect()
+            };
             let mut pids = BTreeSet::new();
             for id in &ids {
                 pids.extend(daemon::container_pids(&cfg.docker, id)?);
+            }
+            if cfg.container_id.is_some() && pids.is_empty() {
+                return Err("exact target container has no observable processes".into());
             }
             Ok((pids, ids))
         }
@@ -477,6 +604,10 @@ fn watch(cfg: &Cfg, baseline: BTreeMap<String, u64>) -> i32 {
                     "{P} READ-FAIL {e} — 이 폴은 판정하지 않는다(통과 아님) {}",
                     daemon::ts()
                 );
+                if cfg.strict {
+                    eprintln!("{P} FAIL: strict guard lost visibility");
+                    return 1;
+                }
                 daemon::sleep_secs(cfg.interval_s as f64);
                 continue;
             }
@@ -500,28 +631,138 @@ fn watch(cfg: &Cfg, baseline: BTreeMap<String, u64>) -> i32 {
                 cfg.budget_source,
                 daemon::ts()
             );
-            match &cfg.kind {
-                mw::Kind::Pgid { pgid, starttime } => {
-                    match mw::kill_pgid_at(P, &cfg.proc_dir, cfg.grace_s, *pgid, starttime) {
-                        0 | 4 => {}
-                        3 => return 0,
-                        _ => eprintln!("{P} KILL-FAILED target_kind=pgid pgid={pgid} — 방어가 성립하지 않았다 {}", daemon::ts()),
-                    }
-                }
-                mw::Kind::Container => {
-                    let (rc, out) = daemon::docker_kill(&cfg.docker, &ids);
-                    for l in out.lines() {
-                        println!("{P} {l}");
-                    }
-                    if rc != 0 {
-                        eprintln!(
-                            "{P} KILL-FAILED rc={rc} targets={} — 방어가 성립하지 않았다 {}",
-                            ids.join(" "),
-                            daemon::ts()
-                        );
-                    }
-                }
+            if kill_targets(cfg, &ids) {
+                return 0;
             }
+        }
+        daemon::sleep_secs(cfg.interval_s as f64);
+    }
+}
+
+/// The teardown both rules share: the pgid at its start time, or the container ids by `docker kill`. True when the pgid
+/// target is already gone (the watch ends).
+fn kill_targets(cfg: &Cfg, ids: &[String]) -> bool {
+    match &cfg.kind {
+        mw::Kind::Pgid { pgid, starttime } => {
+            match mw::kill_pgid_at(P, &cfg.proc_dir, cfg.grace_s, *pgid, starttime) {
+                0 | 4 => {}
+                3 => return true,
+                _ => eprintln!(
+                    "{P} KILL-FAILED target_kind=pgid pgid={pgid} — 방어가 성립하지 않았다 {}",
+                    daemon::ts()
+                ),
+            }
+        }
+        mw::Kind::Container => {
+            let (rc, out) = daemon::docker_kill(&cfg.docker, ids);
+            for l in out.lines() {
+                println!("{P} {l}");
+            }
+            if rc == 0 && cfg.container_id.is_some() {
+                return true;
+            }
+            if rc != 0 {
+                eprintln!(
+                    "{P} KILL-FAILED rc={rc} targets={} — 방어가 성립하지 않았다 {}",
+                    ids.join(" "),
+                    daemon::ts()
+                );
+            }
+        }
+    }
+    false
+}
+
+/// The rule (d) attribution note every device-level line carries: no per-process accounting exists on this host.
+const DEVICE_ATTRIBUTION: &str =
+    "attribution=device-level(per-process [N/A]) cause_attribution=unknown(device-level)";
+
+fn device_text(gpus: &[Gpu], headroom_mib: u64) -> String {
+    gpus.iter()
+        .map(|g| {
+            format!(
+                "gpu{}:used={}MiB/ceiling={}MiB/total={}MiB",
+                g.index,
+                g.used_mib,
+                g.total_mib.saturating_sub(headroom_mib),
+                g.total_mib
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Rule (d): the device-wide `memory.used` at or over `memory.total − headroom` for [`device_trip_polls`] polls in a row kills
+/// the target. Foreign growth cannot be told apart here (a Windows-side app counts too) and the line says so. An unread
+/// poll is not judged and leaves the streak as it was.
+fn watch_device(cfg: &Cfg, headroom_mib: u64) -> i32 {
+    let (mut last_hb, mut streak) = (0i64, DeviceStreak::default());
+    loop {
+        if let Some((code, _)) = daemon::stop_requested() {
+            return code;
+        }
+        if let mw::Kind::Pgid { pgid, starttime } = &cfg.kind {
+            if let mw::TargetState::Gone(why) | mw::TargetState::Mismatch(why) =
+                mw::target_state(&cfg.proc_dir, *pgid, starttime)
+            {
+                println!(
+                    "{P} 표적 종료 target_kind=pgid pgid={pgid} — {why} {}",
+                    daemon::ts()
+                );
+                return 0;
+            }
+        }
+        if cfg.container_id.is_some() && serving(cfg).is_err() {
+            return 1;
+        }
+        let gpus = match daemon::nvidia_smi_query(&cfg.nvidia_smi, QUERY_GPU)
+            .and_then(|t| parse_gpus(&t))
+        {
+            Ok(g) => g,
+            Err(e) => {
+                if cfg.strict {
+                    eprintln!("{P} FAIL: {e}");
+                    return 1;
+                }
+                println!(
+                    "{P} READ-FAIL {e} — 이 폴은 판정하지 않는다(통과 아님) {}",
+                    daemon::ts()
+                );
+                daemon::sleep_secs(cfg.interval_s as f64);
+                continue;
+            }
+        };
+        let over = device_over(&gpus, headroom_mib);
+        let now = super::clock::epoch_secs() as i64;
+        if cfg.hb_sec > 0 && now - last_hb >= cfg.hb_sec {
+            println!(
+                "{P} HB device {} {}",
+                device_text(&gpus, headroom_mib),
+                daemon::ts()
+            );
+            last_hb = now;
+        }
+        if streak.step(!over.is_empty()) {
+            println!(
+                "{P} TRIP device used >= total-headroom({headroom_mib}MiB) for {} polls on gpu{over:?} · {} · {DEVICE_ATTRIBUTION} {}",
+                device_trip_polls(),
+                device_text(&gpus, headroom_mib),
+                daemon::ts()
+            );
+            let ids: Vec<String> = match &cfg.kind {
+                mw::Kind::Container if cfg.container_id.is_some() => {
+                    cfg.container_id.iter().cloned().collect()
+                }
+                mw::Kind::Container => daemon::targets(&cfg.docker, &cfg.filter)
+                    .into_iter()
+                    .map(|t| t.id)
+                    .collect(),
+                mw::Kind::Pgid { .. } => Vec::new(),
+            };
+            if kill_targets(cfg, &ids) {
+                return 0;
+            }
+            streak = DeviceStreak::default();
         }
         daemon::sleep_secs(cfg.interval_s as f64);
     }
@@ -693,6 +934,37 @@ pub fn self_test() -> i32 {
         chk(format!("manifest: {label}"), manifest_outcome(text) == want);
     }
     chk(
+        "규칙(d): 프로세스 메모리 전 행 [N/A] = 장치 단위 모드 · 섞인 응답 = 오류".into(),
+        parse_accounting("175, GPU-aaaa, [N/A]\n") == Ok(Accounting::DeviceOnly)
+            && parse_accounting("100, GPU-aaaa, 2000\n175, GPU-aaaa, [N/A]\n").is_err(),
+    );
+    chk(
+        "규칙(d): WDDM 노드가 있으면 빈 프로세스 목록이어도 장치 단위 모드 · 노드 없으면 빈 목록 = 프로세스 모드".into(),
+        select_accounting(true, "") == Ok(Accounting::DeviceOnly)
+            && select_accounting(false, "") == Ok(Accounting::PerProcess(vec![])),
+    );
+    chk(
+        "규칙(d): 상한(total−headroom) 도달 = 초과 · 한 칸 아래 = 비초과".into(),
+        parse_gpus(&fx_gpus(FX_GPU_TOTAL - FX_MARGIN))
+            .is_ok_and(|g| device_over(&g, FX_MARGIN) == vec![0])
+            && parse_gpus(&fx_gpus(FX_GPU_TOTAL - FX_MARGIN - 1))
+                .is_ok_and(|g| device_over(&g, FX_MARGIN).is_empty()),
+    );
+    chk(
+        format!(
+            "규칙(d): 연속 {}폴에서만 발동(중간 미달은 연속을 끊는다)",
+            device_trip_polls()
+        ),
+        {
+            let mut s = DeviceStreak::default();
+            let n = device_trip_polls();
+            let early = (1..n).any(|_| s.step(true));
+            let reset = s.step(false);
+            let late = (1..n).any(|_| s.step(true));
+            !early && !reset && !late && s.step(true)
+        },
+    );
+    chk(
         "예산 인자 누락 = 오류".into(),
         budget_from(None, None, Some("x")).is_err()
             && budget_from(Some("0.9"), None, None).is_err(),
@@ -718,6 +990,51 @@ pub fn main_with(argv: Vec<String>) -> i32 {
             eprintln!("{P} FAIL: 무장 거부 — {why}");
             return 1;
         }
+    }
+    // A host without per-process accounting arms rule (d) on the device total instead: a WDDM node (WSL2) decides by
+    // itself — its process list can be empty for a live serve — otherwise every listed row reading `[N/A]` does.
+    if cfg.container_id.is_some() && serving(&cfg).is_err() {
+        eprintln!("{P} exact target unavailable");
+        return 1;
+    }
+    let wddm = cfg.wddm_node.exists();
+    let accounting = daemon::nvidia_smi_query(&cfg.nvidia_smi, QUERY_GPU)
+        .and_then(|t| parse_gpus(&t))
+        .and_then(|g| {
+            if wddm {
+                return select_accounting(true, "").map(|a| (g, a));
+            }
+            daemon::nvidia_smi_query(&cfg.nvidia_smi, QUERY_APPS)
+                .and_then(|t| select_accounting(false, &t))
+                .map(|a| (g, a))
+        });
+    let basis = if wddm {
+        format!("wddm-node({})", cfg.wddm_node.display())
+    } else {
+        "per-process-na".to_string()
+    };
+    if let Ok((gpus, Accounting::DeviceOnly)) = &accounting {
+        let (headroom_mib, headroom_source) = match &cfg.device_headroom {
+            Ok(h) => h.clone(),
+            Err(e) => {
+                eprintln!("{P} FAIL: 무장 거부 — 프로세스별 GPU 메모리가 [N/A] 라 장치 규칙(d)만 가능한데 {e}");
+                return 2;
+            }
+        };
+        daemon::install_stop_handlers();
+        println!(
+            "{P} start mode=device-level accounting_basis={basis} filter='{}' headroom={headroom_mib}MiB headroom_source={headroom_source} trip_polls={} interval={}s {} {DEVICE_ATTRIBUTION} pid={} {}",
+            cfg.filter,
+            device_trip_polls(),
+            cfg.interval_s,
+            device_text(gpus, headroom_mib),
+            std::process::id(),
+            daemon::ts()
+        );
+        let rc = watch_device(&cfg, headroom_mib);
+        let sig = daemon::stop_requested().map(|(_, n)| n).unwrap_or("EXIT");
+        println!("{P} stop rc={rc} signal={sig} {}", daemon::ts());
+        return rc;
     }
     // Arming needs one readable answer: a watchdog that cannot read is not armed (no silent pass).
     let first = match read(&cfg).and_then(|(g, a)| serving(&cfg).map(|(s, _)| (g, a, s))) {
@@ -759,6 +1076,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exact_target_requires_full_immutable_container_id() {
+        let dir = std::env::temp_dir().join(format!("evs-vram-target-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("manifest.yaml");
+        std::fs::write(&path, "gpu_memory_model: discrete\nhost_safety:\n  vram_margin_mib: 1024\n  vram_margin_source: approved\n").unwrap();
+        let p = path.to_str().unwrap();
+        let id = "a".repeat(64);
+        let argv = |id: &str| {
+            [
+                "--manifest",
+                p,
+                "--budget-mib",
+                "22108",
+                "--budget-source",
+                "guard-policy",
+                "--container-id",
+                id,
+                "test-container",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            parse(&argv(&id)).unwrap().unwrap().container_id.as_deref(),
+            Some(id.as_str())
+        );
+        assert_eq!(parse(&argv("abc")), Err(2));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn exact_target_queries_only_its_immutable_id_and_fails_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("evs-vram-exact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "a".repeat(64);
+        let docker = dir.join("docker");
+        std::fs::write(&docker, format!("#!/bin/sh\n[ \"$1\" = top ] && [ \"$2\" = {id} ] || exit 1\nprintf 'PID\\n1234\\n'\n")).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cfg = Cfg {
+            device_headroom: Err("unused".into()),
+            wddm_node: PathBuf::from("/dev/dxg"),
+            filter: "example".into(),
+            container_id: Some(id.clone()),
+            strict: true,
+            kind: mw::Kind::Container,
+            budget: Budget::Mib(22108),
+            budget_source: "test".into(),
+            margin_mib: 1024,
+            margin_source: "test".into(),
+            interval_s: 1,
+            hb_sec: 0,
+            grace_s: 1,
+            docker: docker.to_string_lossy().into_owned(),
+            nvidia_smi: "nvidia-smi".into(),
+            proc_dir: PathBuf::from("/proc"),
+        };
+        let (pids, ids) = serving(&cfg).unwrap();
+        assert_eq!(pids, BTreeSet::from([1234]));
+        assert_eq!(ids, vec![id]);
+        cfg.container_id = Some("b".repeat(64));
+        assert!(serving(&cfg).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn fixtures_judge_as_declared() {
         for c in fixture_cases() {
             let v = run_case(&c).unwrap();
@@ -793,6 +1177,69 @@ mod tests {
         }
         assert_eq!(parse_apps("").unwrap(), vec![]);
         assert_eq!(parse_apps("No running processes found\n").unwrap(), vec![]);
+    }
+
+    #[test]
+    fn wddm_all_na_rows_mean_device_level_and_a_mixed_answer_is_an_error() {
+        // WSL2 (WDDM) answered `175, GPU-…, [N/A]` for a live vLLM EngineCore on 2026-12-14 (P2 testlog).
+        assert_eq!(
+            parse_accounting("175, GPU-aaaa, [N/A]\n").unwrap(),
+            Accounting::DeviceOnly
+        );
+        assert_eq!(
+            parse_accounting("100, GPU-aaaa, 2000\n").unwrap(),
+            Accounting::PerProcess(parse_apps("100, GPU-aaaa, 2000\n").unwrap())
+        );
+        assert_eq!(
+            parse_accounting("").unwrap(),
+            Accounting::PerProcess(vec![])
+        );
+        assert!(parse_accounting("100, GPU-aaaa, 2000\n175, GPU-aaaa, [N/A]\n").is_err());
+        assert!(parse_accounting("175, GPU-aaaa, garbage\n").is_err());
+    }
+
+    #[test]
+    fn a_wddm_host_is_device_level_whatever_the_process_list_says() {
+        // 2026-12-14 GMU ladder: WSL2 answered an EMPTY compute-apps list for a live serve (cell 0.88 stage 2), and the
+        // watchdog armed rule (b) reading serving=0 — no protection. The WDDM node decides, not one sample of the list.
+        assert_eq!(select_accounting(true, ""), Ok(Accounting::DeviceOnly));
+        assert_eq!(
+            select_accounting(true, "175, GPU-aaaa, [N/A]\n"),
+            Ok(Accounting::DeviceOnly)
+        );
+        assert_eq!(
+            select_accounting(true, "100, GPU-aaaa, 2000\n"),
+            Ok(Accounting::DeviceOnly)
+        );
+        // no WDDM node: the answer decides as before (an empty list stays per-process)
+        assert_eq!(
+            select_accounting(false, ""),
+            Ok(Accounting::PerProcess(vec![]))
+        );
+        assert_eq!(
+            select_accounting(false, "175, GPU-aaaa, [N/A]\n"),
+            Ok(Accounting::DeviceOnly)
+        );
+    }
+
+    #[test]
+    fn the_device_rule_trips_at_the_ceiling_only_after_the_streak() {
+        let h = FX_MARGIN;
+        let below = parse_gpus(&fx_gpus(FX_GPU_TOTAL - h - 1)).unwrap();
+        let at = parse_gpus(&fx_gpus(FX_GPU_TOTAL - h)).unwrap();
+        assert!(device_over(&below, h).is_empty());
+        assert_eq!(device_over(&at, h), vec![0]);
+        let n = device_trip_polls();
+        assert_eq!(n, 3, "derived from blackbox_eta DEFAULTS debounce_polls");
+        let mut s = DeviceStreak::default();
+        for _ in 1..n {
+            assert!(!s.step(true));
+        }
+        assert!(!s.step(false), "a poll under the ceiling resets the streak");
+        for _ in 1..n {
+            assert!(!s.step(true));
+        }
+        assert!(s.step(true));
     }
 
     #[test]

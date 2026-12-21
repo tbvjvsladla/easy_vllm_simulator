@@ -134,6 +134,9 @@ pub struct A {
     pub weights_mib: Option<i64>,
     pub kv_mib: Option<i64>,
     pub overhead_mib: Option<i64>,
+    pub host_resident_mib: Option<i64>,
+    pub host_resident_source: Option<String>,
+    pub manifest: Option<String>,
     pub ttl_s: Option<i64>,
     pub expected_load_s: Option<i64>,
     pub label: Option<String>,
@@ -617,9 +620,21 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
     let ttl = a.ttl_s.unwrap_or(DEFAULT_TTL_S);
     validate_ttl(ttl, a.expected_load_s.unwrap_or(0))?;
     let mt = a.mem_total_mib.unwrap_or(0);
+    let host_mode = a.host_resident_mib.is_some();
+    if !host_mode && (a.host_resident_source.is_some() || a.manifest.is_some()) { return Err(exit("host-resident-source and manifest require host-resident-mib".into())); }
+    if host_mode {
+        if a.weights_mib.is_some() || a.kv_mib.is_some() || a.overhead_mib.is_some() { return Err(exit("host-resident-mib cannot be combined with component inputs".into())); }
+        if a.host_resident_mib.unwrap_or(0) <= 0 || a.host_resident_source.as_deref().is_none_or(|s| !safe_id(s)) { return Err(exit("host-resident-mib needs a positive value and a safe source identifier".into())); }
+        let path = a.manifest.as_deref().ok_or_else(|| exit("host-resident-mib requires a discrete manifest".into()))?;
+        let bytes = std::fs::read(path).map_err(|e| exit(format!("manifest: {e}")))?;
+        let doc = agent_runtime_support::yaml::from_slice(&bytes).map_err(|e| exit(format!("manifest: {e}")))?;
+        if role_contract::host_safety_floor::read_gpu_memory_model(&doc).ok() != Some(role_contract::host_safety_floor::GpuMemoryModel::Discrete) { return Err(exit("host-resident-mib requires discrete GPU memory".into())); }
+    } else if a.weights_mib.is_none() || a.kv_mib.is_none() || a.overhead_mib.is_none() {
+        return Err(exit("weights-mib, kv-mib and overhead-mib are required in component mode".into()));
+    }
     let w = a.weights_mib.unwrap_or(0);
     let kv = a.kv_mib.unwrap_or(0);
-    let oh = a.overhead_mib.unwrap_or(0);
+    let oh = a.host_resident_mib.or(a.overhead_mib).unwrap_or(0);
     for (name, v) in [
         ("--mem-total-mib", mt),
         ("--weights-mib", w),
@@ -708,6 +723,7 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
     let mut body = format!(
         "# easy-vllm serve budget declaration — 워치독이 sed 로 읽는다(source 하지 않는다).\n# 산출: floor_mib = mem_total({mt}) - [weights({w}) + kv({kv}) + overhead({oh})]\n# 발행 {now} · TTL {ttl}s · 근거 testlog_26073123\nfloor_mib={floor}\nexpires_epoch={expires}\nlabel={label}\n"
     );
+    if host_mode { body.push_str(&format!("# discrete host aggregate includes host weights, cache and overhead; GPU VRAM excluded\naccounting=discrete-host-aggregate\nhost_resident_source={}\n", a.host_resident_source.as_deref().unwrap_or(""))); }
     if a.exclusive {
         body.push_str("exclusive=1\n");
     }
@@ -743,6 +759,8 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
         "kv_mib": kv,
         "overhead_mib": oh,
         "mem_total_mib": mt,
+        "accounting": if host_mode { "discrete-host-aggregate" } else { "components" },
+        "host_resident_source": a.host_resident_source,
     });
     if let Some(s) = &stack {
         // Keep total overhead, then record its measured components.
@@ -780,6 +798,31 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
         );
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod discrete_host_budget_tests {
+    use super::*;
+    fn trip() -> (Option<i64>, String) { (Some(3072), "fixture".into()) }
+    #[test]
+    fn aggregate_requires_discrete_and_keeps_provenance() {
+        let root = std::env::temp_dir().join(format!("evs-host-budget-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let manifest = root.join("manifest.yaml");
+        std::fs::write(&manifest, "gpu_memory_model: discrete\n").unwrap();
+        let mut a = A { node_dir: root.to_string_lossy().into_owned(), now: Some("2026-12-21T08:00:00Z".into()), mem_total_mib: Some(31218), host_resident_mib: Some(8192), host_resident_source: Some("trial-upper-bound".into()), manifest: Some(manifest.to_string_lossy().into_owned()), label: Some("fixture".into()), ..Default::default() };
+        assert!(cmd_declare_budget_with(&a, trip).is_ok());
+        let body = std::fs::read_to_string(root.join("serve_budget.env")).unwrap();
+        assert!(body.contains("floor_mib=23026"));
+        assert!(body.contains("accounting=discrete-host-aggregate"));
+        assert!(body.contains("host_resident_source=trial-upper-bound"));
+        a.weights_mib = Some(1);
+        assert!(cmd_declare_budget_with(&a, trip).is_err());
+        a.weights_mib = None;
+        std::fs::write(&manifest, "gpu_memory_model: unified\n").unwrap();
+        assert!(cmd_declare_budget_with(&a, trip).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 pub fn cmd_budget_status(a: &A) -> R<i32> {
@@ -2049,17 +2092,20 @@ static STOP_ARGS: [Arg; 5] = [
     store(&["--verdict"]).choices(&["PASS", "FAIL", "REFUTE", "ABORT"]),
     store(&["--note"]).append(),
 ];
-static DECLARE_ARGS: [Arg; 10] = [
+static DECLARE_ARGS: [Arg; 13] = [
     HELP,
     store(&["--mem-total-mib"]).int().required(),
-    store(&["--weights-mib"]).int().required(),
-    store(&["--kv-mib"]).int().required(),
-    store(&["--overhead-mib"]).int().required(),
+    store(&["--weights-mib"]).int(),
+    store(&["--kv-mib"]).int(),
+    store(&["--overhead-mib"]).int(),
     store(&["--ttl-s"]).int(),
     store(&["--expected-load-s"]).int(),
     store(&["--label"]),
     store(&["--now"]).required(),
     flag(&["--exclusive"]),
+    store(&["--host-resident-mib"]).int(),
+    store(&["--host-resident-source"]),
+    store(&["--manifest"]),
 ];
 static STATUS_ARGS: [Arg; 2] = [HELP, store(&["--now"])];
 static RENEW_ARGS: [Arg; 5] = [
@@ -2224,6 +2270,9 @@ fn to_a(node_dir: String, name: &str, p: &Parsed) -> A {
             a.label = t(7);
             a.now = t(8);
             a.exclusive = p.flag(9);
+            a.host_resident_mib = p.int(10);
+            a.host_resident_source = t(11);
+            a.manifest = t(12);
         }
         "budget-status" => a.now = t(1),
         "renew-budget" => {

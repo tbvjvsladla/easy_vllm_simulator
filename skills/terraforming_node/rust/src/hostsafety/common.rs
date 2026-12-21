@@ -10,6 +10,67 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+/// The L3 hang→panic promotion the installer writes to `/etc/sysctl.d/99-easy-vllm-panic-promote.conf`. The purger
+/// reads its promoted values from here, so the revert undoes exactly what was set and nothing else.
+pub const PANIC_PROMOTE_BODY: &str = "\
+# hang/softlockup -> panic 승격. 무음 hang 은 어떤 사후 포착 경로도 타지 못한다(2026-07-11 실증).
+# panic 으로 승격되면 kmsg_dump 가 돌고 efi_pstore 가 마지막 커널 로그를 NVRAM 에 남긴다.
+kernel.hung_task_panic=1
+kernel.hung_task_timeout_secs=60
+kernel.softlockup_panic=1
+kernel.panic=10
+";
+
+/// The value `PANIC_PROMOTE_BODY` sets for `key`, `None` when the promotion does not name it.
+pub fn promoted_value(key: &str) -> Option<&'static str> {
+    PANIC_PROMOTE_BODY
+        .lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+}
+
+/// systemd's built-in PATH for the services it spawns (systemd.exec(5), "Environment Variables in Spawned Processes").
+pub const SYSTEMD_DEFAULT_PATH: &str =
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/// Where WSL2 exposes the Windows NVIDIA driver's user-mode tools (`libcuda`, `nvidia-smi`). It is on neither systemd's
+/// nor sudo's PATH, so a unit that runs `nvidia-smi` by name finds nothing there.
+pub const WSL_GPU_TOOL_DIR: &str = "/usr/lib/wsl/lib";
+
+/// The `nvidia-smi` this host's services can run: the first executable one in systemd's PATH directories, else the WSL2
+/// driver-store one. `None` when the host has none (no GPU tooling). Read under the staging root.
+pub fn nvidia_smi_path(host: &Host) -> Option<String> {
+    SYSTEMD_DEFAULT_PATH
+        .split(':')
+        .chain([WSL_GPU_TOOL_DIR])
+        .map(|dir| format!("{dir}/nvidia-smi"))
+        .find(|abs| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::metadata(host.p(abs))
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+}
+
+/// The `Environment=PATH=…` line (with its newline) a unit needs so the programs it starts find `nvidia-smi`: only when
+/// the host's one sits in the WSL2 driver store. Elsewhere the line is empty and the unit text is unchanged.
+pub fn unit_path_env(host: &Host) -> String {
+    match nvidia_smi_path(host) {
+        Some(abs) if abs.starts_with(&format!("{WSL_GPU_TOOL_DIR}/")) => {
+            format!("Environment=PATH={SYSTEMD_DEFAULT_PATH}:{WSL_GPU_TOOL_DIR}\n")
+        }
+        _ => String::new(),
+    }
+}
+
+/// The kernel has no kexec plane at all: neither `/sys/kernel/kexec_crash_size` nor `/sys/kernel/kexec_crash_loaded`
+/// exists (WSL2's kernel is built without kexec/crash dump), so no crash kernel can be reserved or loaded. One file
+/// present without the other is not this case, and an unreadable file never is: those stay undecidable.
+pub fn kexec_plane_absent(host: &Host) -> bool {
+    ["/sys/kernel/kexec_crash_size", "/sys/kernel/kexec_crash_loaded"]
+        .iter()
+        .all(|p| {
+            matches!(fs::symlink_metadata(host.p(p)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        })
+}
+
 /// One exclusively created file in its own 0700 temporary directory.
 pub(super) struct PrivateTempFile {
     directory: PathBuf,

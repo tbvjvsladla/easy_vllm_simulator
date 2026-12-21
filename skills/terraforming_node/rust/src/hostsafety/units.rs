@@ -17,7 +17,8 @@ pub const MEMWATCH_UNIT: &str = "easy-vllm-memwatch.service";
 pub const VRAMWATCH_BIN: &str = "/usr/local/sbin/easy-vllm-vramwatch";
 
 /// The persistent wide memwatch unit (plan_26071019 §2.2 layer 1): `@vllm`, the node's `host_safety.mem_floor_mib`, 1 s.
-pub fn memwatch_service(thresh_mib: u64) -> String {
+/// `path_env` is `common::unit_path_env` (its attribution reads per-pid GPU memory through nvidia-smi).
+pub fn memwatch_service(thresh_mib: u64, path_env: &str) -> String {
     format!(
         "\
 # easy-vllm-memwatch.service — mem_watchdog 상시(광역) 인스턴스 (plan_26071019 §2.2 계층 방어 1층).
@@ -33,7 +34,7 @@ Wants=docker.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm {thresh_mib} 1
+{path_env}ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm {thresh_mib} 1
 Restart=always
 RestartSec=5
 # 메모리 압박 하에서도 워치독 자신은 살아남아야 함
@@ -95,12 +96,14 @@ EARLYOOM_ARGS=\"-m 4 -r 3600 --prefer '(VLLM|EngineCor|ray::|vllm)' --avoid '(sy
 
 /// The node blackbox's units (file name, text) for the installed copies in `bin`, the settings in `etc`, the log tree
 /// `node_dir` and the node `manifest` (the envelope regen reads its band from it, plan_26120817 D12). Always placed; the
-/// level only decides which are enabled.
+/// level only decides which are enabled. `path_env` is `common::unit_path_env` (empty except on a WSL2 host,
+/// where the three services that read the GPU need the driver-store directory on their PATH).
 pub fn blackbox_units(
     bin: &str,
     etc: &str,
     node_dir: &str,
     manifest: &str,
+    path_env: &str,
 ) -> Vec<(&'static str, String)> {
     vec![
         (
@@ -110,7 +113,7 @@ pub fn blackbox_units(
 Description=easy-vllm node blackbox: 1s sampler (crash-safe, no batching)
 After=docker.service
 [Service]
-Type=simple
+{path_env}Type=simple
 ExecStart={bin}/easy-vllm-bb-collect --node-dir {node_dir} --interval 1
 Restart=always
 RestartSec=5
@@ -129,7 +132,7 @@ Description=easy-vllm node blackbox: ETA reflex watchdog (unified-memory hard-do
 After=docker.service
 Wants=docker.service
 [Service]
-Type=simple
+{path_env}Type=simple
 Environment=BB_PARAMS={etc}/eta_params.env
 Environment=BB_EVENTS={node_dir}/events/watchdog.jsonl
 ExecStart={bin}/easy-vllm-bb-watchdog mem @vllm 1
@@ -151,7 +154,7 @@ Description=easy-vllm node blackbox: thermal/power envelope watchdog (hard-locku
 After=docker.service easy-vllm-blackbox-collect.service
 Wants=docker.service easy-vllm-blackbox-collect.service
 [Service]
-Type=simple
+{path_env}Type=simple
 Environment=BB_TP_PARAMS={etc}/thermal_params.env
 Environment=BB_TP_NODE_DIR={node_dir}
 Environment=BB_TP_EVENTS={node_dir}/events/thermal.jsonl

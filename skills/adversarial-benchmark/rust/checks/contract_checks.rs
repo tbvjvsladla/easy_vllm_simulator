@@ -3664,7 +3664,7 @@ fn us_get<'a>(lines: &'a [(String, String)], key: &str) -> &'a str {
 /// Install the real campaign writer launcher under a scratch repository.
 fn install_campaign_writer(at: &Path) -> PathBuf {
     let launcher = "skills/terraforming_node/scripts/campaign_init.sh";
-    let real = skill().join("../../..").join(launcher);
+    let real = skill().join("../..").join(launcher);
     let installed = at.join(launcher);
     std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
     std::fs::copy(real, &installed).unwrap();

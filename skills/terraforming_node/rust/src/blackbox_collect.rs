@@ -554,6 +554,15 @@ fn interruptible_sleep(secs: f64) {
 pub fn run(node_dir: &str, c: &RunCfg) -> Result<i64, Raised> {
     let mut writer = SampleWriter::new(&bb::join(node_dir, "samples"), c.fsync)?;
     let mut gpu = GpuStream::new(c.interval.max(1.0) as i64, true);
+    // The GPU axis is off when nvidia-smi is not on PATH; that is said, never left as silently empty gpu_* columns (a
+    // WSL2 unit without the driver-store directory on PATH ran this way unnoticed until 2026-12-14).
+    match crate::proc::which("nvidia-smi") {
+        Some(smi) if gpu.enabled => eprintln!("[collect] GPU 축: {smi}"),
+        _ => eprintln!(
+            "[collect] GPU 축 비활성 — nvidia-smi 를 PATH({}) 에서 찾지 못했다(또는 기동 실패) · gpu_* 열은 빈 칸으로 남는다. WSL2 면 /usr/lib/wsl/lib 가 유닛 PATH 에 있어야 한다(install_node_blackbox.sh 가 넣는다)",
+            std::env::var("PATH").unwrap_or_default()
+        ),
+    }
     let soc = ThermalZones::new(c.thermal_root);
     if soc.enabled {
         let list: Vec<String> = soc

@@ -270,6 +270,14 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
     );
     let installed = manifest["host_safety"]["installed"].clone();
     let mut block = floor.fields();
+    let profile = host_safety_floor::local_profile(hw["gpu_memory_model"].as_str());
+    manifest["host_env_profile"] = Value::from(profile);
+    manifest["host_env_profile_source"] = Value::from(host_safety_floor::PROFILE_SOURCE);
+    if profile == Some("wsl_discrete") {
+        for key in ["vram_device_headroom_mib", "vram_device_headroom_source"] {
+            block.insert(key.into(), Value::from("__REQUIRED__"));
+        }
+    }
     if !installed.is_null() {
         block.insert("installed".into(), installed);
     }
@@ -277,7 +285,13 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
     let manifest = without_ledger(&manifest);
     let seen = match with_ledger(&manifest, &target) {
         Ok(seen) => seen,
-        Err(message) => return fail(io, EXIT_NOT_VALID, &format!("등록 외부 공간 원장을 읽을 수 없다: {message}")),
+        Err(message) => {
+            return fail(
+                io,
+                EXIT_NOT_VALID,
+                &format!("등록 외부 공간 원장을 읽을 수 없다: {message}"),
+            )
+        }
     };
     let (flag, code, reason) = match gate(&seen, &topology_name) {
         Ok(verdict) => verdict,
@@ -361,7 +375,13 @@ fn confirm(options: &Options, io: &mut crate::cli::Streams<'_>) -> i32 {
     let confirmed = without_ledger(&confirmed);
     let seen = match with_ledger(&confirmed, &target) {
         Ok(seen) => seen,
-        Err(message) => return fail(io, EXIT_NOT_VALID, &format!("등록 외부 공간 원장을 읽을 수 없다: {message}")),
+        Err(message) => {
+            return fail(
+                io,
+                EXIT_NOT_VALID,
+                &format!("등록 외부 공간 원장을 읽을 수 없다: {message}"),
+            )
+        }
     };
     match gate(&seen, &topology_name) {
         Ok((true, _, _)) => {}

@@ -354,6 +354,8 @@ fn read_manifest_field(base: &Path, field: &str) -> Option<String> {
     None
 }
 
+use role_contract::space_ledger::custom_mount_root;
+
 fn resolve_app_models_host_root(token: &str, base: &Path) -> Option<String> {
     // re.fullmatch(r"\$\{(\w+)(?::-([^}]*))?\}", token)
     let inner = token.strip_prefix("${").and_then(|t| t.strip_suffix('}'));
@@ -384,13 +386,22 @@ fn resolve_app_models_host_root(token: &str, base: &Path) -> Option<String> {
             Some(token.to_string())
         };
     };
+    if var == "NAS_MODEL_PATH" && base.join("manifest.yaml").is_file() {
+        match custom_mount_root(base) {
+            Ok(Some(root)) => return Some(root),
+            Err(_) => return None,
+            Ok(None) => {}
+        }
+    }
     if let Ok(v) = std::env::var(var) {
         if !v.is_empty() {
             return Some(v);
         }
     }
     if let Some(m) = read_manifest_field(base, &var.to_lowercase()) {
-        return Some(m);
+        if !m.is_empty() {
+            return Some(m);
+        }
     }
     default.filter(|d| !d.is_empty()).map(str::to_string)
 }
@@ -506,13 +517,51 @@ fn ram_gate(
     // The floor is the node manifest's watchdog threshold (single owner · no default, plan_26120817 D12). A manifest
     // without it is a configuration failure (exit 3), never a skipped gate.
     let manifest_path = base.join("manifest.yaml");
-    let floor_read = std::fs::read(&manifest_path)
-        .map_err(|e| format!("{} 판독 실패: {e}", manifest_path.display()))
-        .and_then(|bytes| {
-            agent_runtime_support::yaml::from_slice(&bytes)
-                .map_err(|e| format!("{} YAML 판독 실패: {e:?}", manifest_path.display()))
-        })
-        .and_then(|manifest| role_contract::host_safety_floor::read_mem_floor_mib(&manifest));
+    if let Some(checkpoint) = ckpt_i.filter(|_| emit) {
+        let kvm = read_config_kv_mib(cfg);
+        let n0 = warn_list(&warns).len();
+        let ple = memory::offloadable_bytes_for(&hp, &string("ple_mmap"), Some(&mut warns))?;
+        print_new_warnings(&warns, n0);
+        console.out(&format!(
+            "[NAS-check] BUDGET_PARAMS ckpt_mib={} tp={} kv_mib={} ple_mib={} engram_mib={}\n",
+            checkpoint / MIB,
+            tp,
+            kvm.map(|k| k.to_string()).unwrap_or_else(|| "none".into()),
+            as_int(&ple)
+                .map(|p| (p / MIB).to_string())
+                .unwrap_or_else(|| "unknown".into()),
+            match eng {
+                Some(e) if e != 0 => (e / MIB).to_string(),
+                _ => "none".into(),
+            },
+        ));
+    }
+    let manifest = match role_contract::space_ledger::read_manifest(&manifest_path) {
+        Ok(m) => m,
+        Err(why) => {
+            err(&format!("[NAS-check] FAIL: {why}\n"));
+            return Ok(Some(3));
+        }
+    };
+    let profile = match serving_profile(&manifest) {
+        Ok(p) => p,
+        Err(why) => {
+            err(&format!("[NAS-check] FAIL: {why}\n"));
+            return Ok(Some(3));
+        }
+    };
+    if emit {
+        console.out(&format!("HOST_ENV_PROFILE={profile}\n"));
+    }
+    if profile == "linux_discrete" {
+        console.out("[NAS-check] RAM-gate N/A (linux_discrete)\n");
+        return Ok(None);
+    }
+    if profile == "wsl_discrete" {
+        // The floor reserves streaming space. Keep the probe positive to prevent a skipped check.
+        ckpt_gate = integer(1);
+    }
+    let floor_read = role_contract::host_safety_floor::read_mem_floor_mib(&manifest);
     let (floor_mib, floor_source) = match floor_read {
         Ok(found) => found,
         Err(why) => {
@@ -537,25 +586,6 @@ fn ram_gate(
             log: LogChoice::Default,
         },
     )?;
-    if let Some(checkpoint) = ckpt_i.filter(|_| emit) {
-        let kvm = read_config_kv_mib(cfg);
-        let n0 = warn_list(&warns).len();
-        let ple = memory::offloadable_bytes_for(&hp, &string("ple_mmap"), Some(&mut warns))?;
-        print_new_warnings(&warns, n0);
-        console.out(&format!(
-            "[NAS-check] BUDGET_PARAMS ckpt_mib={} tp={} kv_mib={} ple_mib={} engram_mib={}\n",
-            checkpoint / MIB,
-            tp,
-            kvm.map(|k| k.to_string()).unwrap_or_else(|| "none".into()),
-            as_int(&ple)
-                .map(|p| (p / MIB).to_string())
-                .unwrap_or_else(|| "unknown".into()),
-            match eng {
-                Some(e) if e != 0 => (e / MIB).to_string(),
-                _ => "none".into(),
-            },
-        ));
-    }
     let show = |k: &str| show_gate_value(res.field(k));
     let ok = matches!(res.field("ok"), Some(Record::Bool(true)));
     let skipped = matches!(res.field("skipped"), Some(Record::Bool(true)));
@@ -649,7 +679,40 @@ fn rope_check(scripts: &Path, host_path: &str, cfg: &Path, mml: u64) -> Option<i
     None
 }
 
+fn serving_profile(
+    manifest: &agent_runtime_support::serde_json::Value,
+) -> Result<&'static str, String> {
+    use role_contract::host_safety_floor::local_profile;
+    let memory = manifest.get("gpu_memory_model").and_then(|v| v.as_str());
+    let declared = manifest.get("host_env_profile").and_then(|v| v.as_str());
+    if memory.is_none() && declared.is_none() {
+        return Ok("unified");
+    }
+    let actual = local_profile(memory).ok_or("unknown gpu_memory_model")?;
+    if declared.is_some_and(|v| v != actual)
+        || (actual == "wsl_discrete" && !Path::new("/dev/dxg").exists())
+    {
+        return Err("host profile mismatch, rescan the serving node".into());
+    }
+    Ok(actual)
+}
+
 pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32 {
+    if let [flag, path] = args {
+        if flag == "--custom-mount-root" {
+            return match custom_mount_root(Path::new(path)) {
+                Ok(Some(root)) => {
+                    println!("{root}");
+                    0
+                }
+                Ok(None) => 0,
+                Err(e) => {
+                    eprintln!("{e}");
+                    3
+                }
+            };
+        }
+    }
     let mut console = Console { buf: Vec::new() };
     let code = run_inner(&mut console, script, args);
     console.flush();

@@ -37,7 +37,7 @@ fn skill() -> PathBuf {
 
 /// The repository root (`skills/upstream-version-watch` → three levels up).
 fn root() -> PathBuf {
-    skill().join("../../..").canonicalize().unwrap()
+    skill().join("../..").canonicalize().unwrap()
 }
 
 struct Scratch(PathBuf);
@@ -741,6 +741,28 @@ fn sed_int(out: &str, key: &str) -> Option<i64> {
 /// (the watchdog would reject the declaration), one JSON object whose integer keys `floor_mib`, `arm_ceiling_mib`,
 /// `overhead_max_mib`, `decl_min_ceiling_mib` the shells read with `sed` (`"key": <int>`); `--render gmu|reasons|summary`
 /// reads that JSON on stdin; run_bench.sh: `--floor-mib --bench-budget-mib` exit 0 when the bench fits.
+#[test]
+fn discrete_host_budget_is_explicit_and_rejects_unified_or_mixed_inputs() {
+    let s = scratch("preflight-discrete");
+    let rt = runtime_root(&s);
+    let manifest = s.0.join("manifest.yaml");
+    write(&manifest, "gpu_memory_model: discrete\nhost_safety:\n  mem_floor_mib: 4096\n  mem_floor_source: approved\n  hard_floor_mib: 3072\n  hard_floor_source: approved\n");
+    let m = manifest.to_str().unwrap();
+    let args = ["--json", "--manifest", m, "--mem-total-mib", "31218", "--host-resident-mib", "8192", "--host-resident-source", "trial-upper-bound"];
+    let out = launch_in(&rt, &s.0, &scripts("budget_preflight.sh"), &args, None);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let body = text(&out.stdout);
+    assert_eq!(sed_int(&body, "floor_mib"), Some(23026));
+    assert!(body.contains("discrete-host-aggregate"));
+    let mut mixed = args.to_vec();
+    mixed.extend(["--kv-mib", "2734"]);
+    let out = launch_in(&rt, &s.0, &scripts("budget_preflight.sh"), &mixed, None);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    write(&manifest, "gpu_memory_model: unified\nhost_safety:\n  mem_floor_mib: 4096\n  mem_floor_source: approved\n  hard_floor_mib: 3072\n  hard_floor_source: approved\n");
+    let out = launch_in(&rt, &s.0, &scripts("budget_preflight.sh"), &args, None);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+}
+
 #[test]
 fn budget_preflight_json_render_and_exit_4() {
     let s = scratch("preflight");

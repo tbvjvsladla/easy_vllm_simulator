@@ -402,6 +402,9 @@ pub struct GpuMemory {
 }
 
 impl GpuMemory {
+    pub fn host_profile(&self) -> Option<&'static str> {
+        crate::host_safety_floor::local_profile(self.model)
+    }
     pub fn report_fields<R: GateReportValue>(&self) -> [(&'static str, R); 3] {
         [
             ("gpu_memory_model", self.model.map_or(R::NULL, R::literal)),
@@ -1918,4 +1921,19 @@ pub fn emission_blockers(result: &FixtureValue) -> Res<FixtureValue> {
 
 fn strings_value(items: Vec<String>) -> FixtureValue {
     FixtureValue::List(items.iter().map(|item| text(item)).collect())
+}
+
+#[test]
+fn gpu_profile_fixtures() {
+    for (gpu, csv, wsl, expected) in [
+        ("GB10", "[N/A], 12.1", false, "unified"),
+        ("5090", "32607, 12.0", true, "wsl_discrete"),
+        ("4090", "24564, 8.9", false, "linux_discrete"),
+        ("PRO6000", "97887, 12.0", false, "linux_discrete"),
+    ] {
+        let observed = parse_gpu_memory(csv).unwrap();
+        let profile = crate::host_safety_floor::host_profile(observed.model, wsl);
+        assert_eq!(profile, Some(expected), "{gpu}");
+        println!("PROFILE {gpu} {expected}");
+    }
 }
