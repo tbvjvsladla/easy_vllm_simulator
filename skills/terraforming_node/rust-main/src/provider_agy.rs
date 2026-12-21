@@ -139,7 +139,10 @@ pub(crate) fn denial_counts(events: &[Value]) -> (usize, usize) {
         .collect();
     // An index identifies one step. Within a tool, exact parameters narrow the name-only set.
     actions.sort_unstable_by_key(|action| {
-        (action["step_index"].is_null(), action.get("parameters").is_none())
+        (
+            action["step_index"].is_null(),
+            action.get("parameters").is_none(),
+        )
     });
     for action in actions {
         let name = action.get("action").unwrap_or(action);
@@ -148,7 +151,9 @@ pub(crate) fn denial_counts(events: &[Value]) -> (usize, usize) {
             let tool = &step["tool_info"];
             (index.is_some() || name.is_string())
                 && index.is_none_or(|i| step["step_index"] == *i)
-                && (!name.is_string() || tool["name"] == *name)
+                && (!name.is_string()
+                    || tool["name"] == *name
+                    || (tool["name"] == "run_command" && *name == "command"))
                 && action
                     .get("parameters")
                     .is_none_or(|params| tool["parameters"] == *params)
@@ -378,6 +383,43 @@ mod tests {
             assert_eq!(invoke(&req)["exit_code"], 2);
         }
     }
+    #[test]
+    fn command_summary_matches_one_denied_run_command() {
+        let mut events = events();
+        let step = json!({"event":"step_update","step_update":{
+            "conversation_id":SID,"step_index":2,"step_type":"tool","state":"ERROR",
+            "tool_info":{"name":"run_command","parameters":{"CommandLine":"pwd"},
+                         "error":{"message":"permission check failed for command"}}
+        }});
+        events.insert(1, step.clone());
+        events.insert(2, step);
+        let summary = json!({"action":"command","display_name":"Bash"});
+        events[3]["result"]["denied_actions"] = json!([summary]);
+        assert_eq!(denial_counts(&events), (1, 0));
+        let result = evaluate(&request(), Some(0), &events, "");
+        assert_eq!(result["failure_evidence"]["permission_denials"], 1);
+        assert_eq!(result["exit_code"], 4);
+        assert_eq!(result["reason_codes"], json!(["PERMISSION_DENIED"]));
+        assert_eq!(result["raw_events"], json!(events));
+
+        events[3]["result"]["denied_actions"] = json!([summary, summary]);
+        assert_eq!(denial_counts(&events), (2, 1));
+        for other in [
+            json!({"action":"command","step_index":3}),
+            json!({"action":"command","parameters":{"CommandLine":"ls"}}),
+            json!({"action":"read_file"}),
+        ] {
+            events[3]["result"]["denied_actions"] = json!([other]);
+            assert_eq!(denial_counts(&events), (2, 1));
+        }
+        events[3]["result"]["denied_actions"] = json!([summary]);
+        events.remove(2);
+        events[1]["step_update"]["state"] = json!("DONE");
+        assert_eq!(denial_counts(&events), (1, 1));
+        events.remove(1);
+        assert_eq!(denial_counts(&events), (1, 1));
+    }
+
     #[test]
     fn native_outcomes() {
         let req = request();
