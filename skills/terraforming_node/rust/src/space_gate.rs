@@ -124,7 +124,9 @@ pub fn run(args: &[String], stdin: &str) -> (i32, Option<String>) {
         let args = &call["args"];
         if call["name"] == "run_command" {
             if let Some(command) = args["CommandLine"].as_str() {
-                if let Err(reason) = crate::agy_canary::guard(command, &workspace, &stores, &spaces) {
+                if let Err(reason) = crate::agy_canary::guard_scoped(command, &workspace, &spaces, &input)
+                    .and_then(|()| crate::agy_canary::guard(command, &workspace, &stores, &spaces))
+                {
                     return (0, Some(json!({"decision":"deny","reason":reason}).to_string()));
                 }
             }

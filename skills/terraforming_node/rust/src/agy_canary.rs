@@ -119,3 +119,73 @@ fn require_absent(path: &Path) -> Result<(), String> {
         _ => Err(format!("expected an unused path: {}", path.display())),
     }
 }
+
+pub const SCOPED_PREFIX: &str = "bash skills/terraforming_node/scripts/scoped_rm.sh -- ";
+
+pub(crate) fn guard_scoped(
+    command: &str,
+    workspace: &Path,
+    spaces: &Result<Vec<Space>, String>,
+    input: &agent_runtime_support::serde_json::Value,
+) -> Result<(), String> {
+    if !command.contains("skills/terraforming_node/scripts/scoped_rm.sh") {
+        return Ok(());
+    }
+    let manifest = ledger::read_manifest(&workspace.join("output/single/manifest.yaml"))?;
+    if manifest["self_role"] == "main" {
+        return Ok(());
+    }
+    if manifest["self_role"] != "sub" || manifest["topology"] != "single" {
+        return Err("unknown scoped_rm node role".into());
+    }
+    if !command.contains("bash")
+        && !command
+            .trim_start()
+            .starts_with("skills/terraforming_node/scripts/scoped_rm.sh")
+    {
+        return Ok(());
+    }
+    spaces.as_ref().map_err(Clone::clone)?;
+    let args = &input["toolCall"]["args"];
+    for cwd in [
+        input.get("cwd"),
+        args.get("Cwd"),
+        args.get("cwd"),
+        args.get("WorkingDirectory"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if cwd.as_str() != workspace.to_str() {
+            return Err("unexpected scoped_rm working directory".into());
+        }
+    }
+    if std::env::current_dir().as_deref().ok() != Some(workspace) {
+        return Err("unexpected scoped_rm hook directory".into());
+    }
+    let launcher = workspace.join("skills/terraforming_node/scripts/scoped_rm.sh");
+    if !launcher.is_file() || launcher.canonicalize().as_ref().ok() != Some(&launcher) {
+        return Err("missing or redirected scoped_rm launcher".into());
+    }
+    let target = command
+        .strip_prefix(SCOPED_PREFIX)
+        .and_then(|path| path.strip_prefix('/'))
+        .ok_or("invalid scoped_rm invocation")?;
+    let mut parent = Path::new("/").to_path_buf();
+    for part in target.split('/') {
+        if part.trim_matches('.').is_empty()
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        {
+            return Err("invalid scoped_rm path".into());
+        }
+        parent.push(part);
+        match parent.symlink_metadata() {
+            Ok(meta) if !meta.is_symlink() => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err("redirected or inaccessible scoped_rm path".into()),
+        }
+    }
+    Ok(())
+}

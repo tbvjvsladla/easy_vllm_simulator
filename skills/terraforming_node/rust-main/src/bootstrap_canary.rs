@@ -2000,3 +2000,28 @@ fn agy_directory_commands_match_only_required_native_probes() {
         .collect();
     assert_eq!(terraforming_runtime::agy_canary::commands(&ctx.scratch, &ctx.nonce).as_slice(), expected);
 }
+
+pub(crate) fn stage_agy_scoped(settings: &mut Value) -> Result<(), String> {
+    let prefix = terraforming_runtime::agy_canary::SCOPED_PREFIX.replace('.', "[.]");
+    // Require a non-dot character in every path component.
+    let target = "(/[.]*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+";
+    for (key, suffix) in [("allow", ""), ("deny", "[^a-zA-Z0-9_./-][[:space:][:graph:][:cntrl:]]*")] {
+        let rules = settings["permissions"][key].as_array_mut().ok_or("missing agy permissions")?;
+        let rule = s(&format!("command(regex:^{prefix}{target}{suffix}$)"));
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn scoped_rule_is_idempotent() {
+    let mut settings = agent_runtime_support::serde_json::json!({"permissions":{"allow":[],"deny":["command(rm *)"]}});
+    stage_agy_scoped(&mut settings).unwrap();
+    let once = settings.clone();
+    stage_agy_scoped(&mut settings).unwrap();
+    assert_eq!(once, settings);
+    assert_eq!(settings["permissions"]["deny"][0], "command(rm *)");
+    assert_eq!(settings["permissions"]["allow"].as_array().unwrap().len(), 1);
+}

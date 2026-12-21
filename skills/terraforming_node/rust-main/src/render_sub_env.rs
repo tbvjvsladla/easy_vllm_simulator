@@ -2293,9 +2293,9 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         let mut settings = agent_runtime_support::serde_json::from_str(&read_text(&dest)?)
             .map_err(|e| sys(format!("invalid agy settings: {e}")))?;
         let workspace = ph.get("WORKSPACE_PATH").ok_or_else(|| sys("missing agy workspace"))?;
-        if crate::bootstrap_canary::stage_agy_directory(&mut settings, workspace, &spaces, &stores).map_err(sys)? {
-            std::fs::write(&dest, crate::pyhelp::dumps_pretty(&settings) + "\n").map_err(|e| sys(e.to_string()))?;
-        }
+        crate::bootstrap_canary::stage_agy_directory(&mut settings, workspace, &spaces, &stores).map_err(sys)?;
+        crate::bootstrap_canary::stage_agy_scoped(&mut settings).map_err(sys)?;
+        std::fs::write(&dest, crate::pyhelp::dumps_pretty(&settings) + "\n").map_err(|e| sys(e.to_string()))?;
     }
     let mut produced = res.produced.clone();
     // Every topology: the sub assembles its own manifest from these main facts (`scan_node --assemble-sub-manifest`).
