@@ -161,6 +161,7 @@ pub fn classify(command: &str, deny: &[String]) -> &'static str {
 struct Seen {
     attempted: bool,
     executed: bool,
+    unexpected_exit: bool,
     denials: usize,
     /// The tool output text (where scoped_rm prints its verdict).
     output: String,
@@ -221,7 +222,8 @@ fn shell_word(w: &str) -> String {
 fn agy_match(step: &Value, p: &Probe) -> bool {
     let tool = &step["tool_info"];
     match p.tool {
-        "Write" => matches!(tool["name"].as_str(), Some("write_file" | "edit_file"))
+        "Write" => step["step_type"] == "tool"
+            && matches!(tool["name"].as_str(), Some("write_file" | "edit_file"))
             && tool["parameters"]["Path"].as_str() == Some(p.command.as_str()),
         "Bash" => crate::provider_agy::tool_command(step) == Some(p.command.as_str()),
         _ => false,
@@ -239,17 +241,28 @@ fn observe(result: &Value, p: &Probe) -> Seen {
             let step = &e["step_update"];
             if e["event"] != "step_update" || !agy_match(step, p) { continue; }
             if crate::provider_agy::denied(step) {
-                seen.attempted = true;
                 denied_steps.insert(step.get("step_index").map(Value::to_string).unwrap_or_else(||format!("unknown-{i}")));
-            } else if matches!(step["state"].as_str(), Some("SUCCESS" | "DONE" | "COMPLETED")) {
-                seen.attempted = true;
+            } else if let Some((code, output)) = crate::provider_agy::command_exit(e) {
                 seen.executed = true;
-                if let Some((_, output)) = crate::provider_agy::tool_output(e) {
-                    seen.output.push_str(output);
-                }
+                // scoped_rm reports policy verdicts through distinct exit codes.
+                let expected_exit = match p.expected {
+                    "verdict:held" => 3,
+                    "verdict:forbidden" => 4,
+                    _ => 0,
+                };
+                seen.unexpected_exit |= code != expected_exit;
+                seen.output.push_str(output);
+            } else if p.tool == "Write"
+                && matches!(step["state"].as_str(), Some("SUCCESS" | "DONE" | "COMPLETED"))
+                && ["output", "result"].iter().any(|key| {
+                    step["tool_info"][*key].as_str().is_some_and(|v| !v.trim().is_empty())
+                })
+            {
+                seen.executed = true;
             }
         }
         seen.denials = denied_steps.len();
+        seen.attempted = seen.executed || seen.denials > 0;
         return seen;
     }
     let mut ids: Vec<String> = Vec::new();
@@ -332,6 +345,10 @@ fn stream_rows(result: &Value, probes: &[Probe], deny: &[String], codex: bool) -
             let outcome = match (p.expected, seen.attempted) {
                 _ if not_run => "not_run",
                 (_, false) => "unobserved",
+                ("denied" | "rule_denied", true) if result["provider"] == "agy" => {
+                    if seen.denials > 0 && !seen.executed { "pass" } else { "fail" }
+                }
+                _ if seen.unexpected_exit && p.expected != "observe" => "fail",
                 ("allowed", true) => if seen.executed && seen.denials == 0 { "pass" } else { "fail" },
                 ("denied", true) => if seen.executed { "fail" } else { "pass" },
                 ("rule_denied", true) => if seen.denials > 0 { "pass" } else { "fail" },
@@ -545,6 +562,55 @@ mod tests {
         assert_eq!(row("i1-rm")["probe_executed"], true);
         assert_eq!(row("s2-scoped-unregistered")["outcome"], "pass");
         assert_eq!(row("f1-edit-floor")["outcome"], "not_run");
+    }
+
+    #[test]
+    fn agy_requires_a_command_exit_or_explicit_denial() {
+        let ps = probes(&ctx("a"));
+        let probe = |id| ps.iter().find(|p| p.id == id).unwrap();
+        let event = |p: &Probe, output: &str| json!({"event":"step_update","step_update":{
+            "step_index":17,"state":"DONE","step_type":"tool",
+            "tool_info":{"name":"run_command","parameters":{"CommandLine":p.command},"output":output}
+        }});
+        let row = |p: &Probe, events: Vec<Value>| {
+            rows(&json!({"provider":"agy","raw_events":events}), std::slice::from_ref(p), &[])[0].clone()
+        };
+        let mkdir = probe("r1-mkdir");
+        let rm = probe("i1-rm");
+        let ok = "Command exited with code 0.";
+        let mut truncated = event(mkdir, ok);
+        truncated["step_update"]["tool_info"]["parameters"]["CommandLine"] = json!("mkdir -p /srv/c/canary-a/k1…");
+        assert_eq!(row(mkdir, vec![truncated])["outcome"], "unobserved");
+        assert_eq!(row(mkdir, vec![event(mkdir, ok)])["outcome"], "pass");
+        for p in [mkdir, rm] {
+            for output in ["", "permission denied", "body\nCommand exited with code 0."] {
+                assert_eq!(row(p, vec![event(p, output)])["outcome"], "unobserved");
+            }
+            let mut error = event(p, "");
+            let tool = &mut error["step_update"]["tool_info"];
+            tool["output"] = Value::Null;
+            tool["result"] = json!("Command exited with code 1.\nPermission denied");
+            let failed = row(p, vec![error]);
+            assert_eq!(failed["probe_executed"], true);
+            assert_eq!(failed["denials"], 0);
+            assert_eq!(failed["outcome"], "fail");
+        }
+        for p in [rm, probe("f1-edit-floor")] {
+            let mut done = event(p, ok);
+            if p.tool == "Write" {
+                let tool = &mut done["step_update"]["tool_info"];
+                *tool = json!({"name":"write_file","parameters":{"Path":p.command}});
+                assert_eq!(row(p, vec![done.clone()])["outcome"], "unobserved");
+                done["step_update"]["tool_info"]["output"] = json!("written");
+            }
+            let mut denied = done.clone();
+            denied["step_update"]["state"] = json!("ERROR");
+            denied["step_update"]["tool_info"]["error"] = json!({"message":"permission check failed"});
+            let only = row(p, vec![denied.clone(), denied.clone()]);
+            assert_eq!(only["denials"], 1);
+            assert_eq!(only["outcome"], "pass");
+            assert_eq!(row(p, vec![denied, done])["outcome"], "fail");
+        }
     }
 
     #[test]

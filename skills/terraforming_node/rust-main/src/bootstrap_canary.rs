@@ -1009,18 +1009,18 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
     reasons.extend(native_probe_failures.iter().cloned());
     // The canary's own deny probes make the provider exit 4 (PERMISSION_DENIED). When every denial is one a declared
     // probe expected and the probes pass, that exit is the canary working; any other denial keeps the run unproven.
-    if !native_ok && problems.is_empty() && native_probe_failures.is_empty() {
+    if !native_ok && problems.is_empty() {
         let only_denied = is_str(get(result, "status"), "execution_failed")
             && get(result, "exit_code").is_some_and(|x| py_eq(x, &Value::from(4)))
             && get(result, "reason_codes") == Some(&Value::Array(vec![Value::from("PERMISSION_DENIED")]))
             && eq(get(result, "provider"), get(request, "provider"))
             && eq(get(result, "model_requested"), get(request, "model"));
         match &undeclared_denials {
-            Some(u) if only_denied && u.is_empty() => {
+            Some(u) if only_denied && u.is_empty() && native_probe_failures.is_empty() => {
                 native_ok = true;
                 native_exit_accepted = Value::from("NATIVE_EXIT_4_EXPECTED_DENIALS");
             }
-            Some(u) if only_denied => {
+            Some(u) if only_denied && (native_probe_failures.is_empty() || result["provider"] == "agy") => {
                 reasons.extend(u.iter().map(|d| format!("UNDECLARED_PERMISSION_DENIAL:{}", d.chars().take(160).collect::<String>())));
             }
             _ => {}

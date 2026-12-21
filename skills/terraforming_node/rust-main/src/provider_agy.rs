@@ -318,6 +318,19 @@ pub fn tool_command(step: &Value) -> Option<&str> {
     let p = &tool["parameters"];
     p["CommandLine"].as_str().or_else(|| p["command"].as_str())
 }
+/// Only the provider header establishes an exit, never text in the command body.
+pub(crate) fn command_exit(event: &Value) -> Option<(i32, &str)> {
+    let (_, output) = tool_output(event)?;
+    let code = output
+        .lines()
+        .next()?
+        .strip_prefix("Command exited with code ")?
+        .strip_suffix('.')?
+        .parse()
+        .ok()?;
+    Some((code, output))
+}
+
 pub fn tool_output(event: &Value) -> Option<(&str, &str)> {
     let step = &event["step_update"];
     if event["event"] != "step_update"
