@@ -4,6 +4,7 @@ use crate::pyhelp::shlex_quote;
 use agent_runtime_support::serde_json::{self, json, Value};
 use std::{collections::HashSet, path::Path};
 
+const MAX_ARG_BYTES: usize = 100_000;
 const MODEL: &str = "gemini-4-neon-medium";
 pub const BACKEND_DEFAULT_MODEL: &[(&str, &str)] = &[("google", MODEL)];
 pub const RUNNER_ALIASES: &[crate::agent_control::RunnerAlias] = &[("agy", ("google", MODEL))];
@@ -25,7 +26,7 @@ fn uuid(id: &str) -> bool {
 fn argv(req: &Value) -> Option<Vec<String>> {
     let task = req["task"].as_str()?;
     let timeout = req["timeout_seconds"].as_u64()?;
-    if task.len() > 100_000 || task.contains('\0') || !(1..=3600).contains(&timeout) {
+    if task.len() > MAX_ARG_BYTES || task.contains('\0') || !(1..=3600).contains(&timeout) {
         return None;
     }
     let target = &req["target"];
@@ -81,7 +82,9 @@ fn argv(req: &Value) -> Option<Vec<String>> {
                 ),
                 format!("bash -lc {}", shlex_quote(&script)),
             ]);
-            Some(ssh)
+            ssh.iter()
+                .all(|arg| arg.len() <= MAX_ARG_BYTES)
+                .then_some(ssh)
         }
         _ => None,
     }
@@ -112,30 +115,61 @@ fn stream(stdout: &[u8]) -> Option<Vec<Value>> {
     Some(events)
 }
 
+// Match each result entry at most once against distinct denied tool steps.
+pub(crate) fn denial_counts(events: &[Value]) -> (usize, usize) {
+    let mut indices = HashSet::new();
+    let mut steps: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "step_update")
+        .map(|e| &e["step_update"])
+        .filter(|step| {
+            denied(step)
+                && step
+                    .get("step_index")
+                    .is_none_or(|i| indices.insert(i.to_string()))
+        })
+        .collect();
+    let total = steps.len();
+    let mut unmatched = 0;
+    for action in events
+        .iter()
+        .filter(|e| e["event"] == "result")
+        .filter_map(|e| e["result"]["denied_actions"].as_array())
+        .flatten()
+    {
+        let name = action.get("action").unwrap_or(action);
+        let index = action.get("step_index").filter(|i| !i.is_null());
+        let found = steps.iter().position(|step| {
+            let tool = &step["tool_info"];
+            (index.is_some() || name.is_string())
+                && index.is_none_or(|i| step["step_index"] == *i)
+                && (!name.is_string() || tool["name"] == *name)
+                && action
+                    .get("parameters")
+                    .is_none_or(|params| tool["parameters"] == *params)
+        });
+        if let Some(i) = found {
+            steps.swap_remove(i);
+        } else {
+            unmatched += 1;
+        }
+    }
+    (total + unmatched, unmatched)
+}
+
 fn evaluate(req: &Value, rc: Option<i32>, events: &[Value], stderr: &str) -> Value {
     let mut id = None;
     let mut model = None;
     let mut terminal = None;
     let mut valid = true;
-    let mut denied_steps = HashSet::new();
-    for (i, e) in events.iter().enumerate() {
+    for e in events {
         let body = match e["event"].as_str() {
             Some("init") => {
                 valid &= model.is_none() && e["init"]["model"].is_string();
                 model = e["init"]["model"].as_str();
                 e
             }
-            Some("step_update") => {
-                let step = &e["step_update"];
-                if denied(step) {
-                    denied_steps.insert(
-                        step.get("step_index")
-                            .map(Value::to_string)
-                            .unwrap_or_else(|| format!("unknown-{i}")),
-                    );
-                }
-                step
-            }
+            Some("step_update") => &e["step_update"],
             Some("result") => {
                 valid &= terminal.replace(&e["result"]).is_none();
                 &e["result"]
@@ -152,10 +186,7 @@ fn evaluate(req: &Value, rc: Option<i32>, events: &[Value], stderr: &str) -> Val
         && (req["resume_session_id"].is_null() || req["resume_session_id"].as_str() == id);
     let result = terminal.unwrap_or(&Value::Null);
     let notices = stderr.lines().filter(|l| l.contains("auto-denied")).count();
-    let mut count = denied_steps.len();
-    if count == 0 {
-        count = result["denied_actions"].as_array().map_or(0, Vec::len)
-    }
+    let (mut count, _) = denial_counts(events);
     if count == 0 {
         count = notices
     }
@@ -217,6 +248,9 @@ fn evaluate(req: &Value, rc: Option<i32>, events: &[Value], stderr: &str) -> Val
 
 pub fn invoke(req: &Value) -> Value {
     let Some(args) = argv(req) else {
+        if req["target"]["transport"] == "ssh" {
+            return crate::agent_control::invalid_request_result(Some(req));
+        }
         return evaluate(req, None, &[], "");
     };
     let cwd = if req["target"]["transport"] == "local" {
@@ -247,7 +281,7 @@ pub fn violations(req: &Value) -> Vec<String> {
     let mut errors = Vec::new();
     if req["task"]
         .as_str()
-        .is_some_and(|t| t.contains('\0') || t.len() > 100_000)
+        .is_some_and(|t| t.contains('\0') || t.len() > MAX_ARG_BYTES)
     {
         errors.push("invalid agy task (NUL or >100000 bytes)".into())
     }
@@ -256,6 +290,9 @@ pub fn violations(req: &Value) -> Vec<String> {
         .is_some_and(|id| !uuid(id))
     {
         errors.push("invalid agy conversation UUID".into())
+    }
+    if req["target"]["transport"] == "ssh" && errors.is_empty() && argv(req).is_none() {
+        errors.push("invalid agy SSH arguments (limit 100000 bytes per argument)".into())
     }
     if req["reasoning_effort"] == "minimal" {
         errors.push("unsupported agy reasoning effort".into())
@@ -299,7 +336,7 @@ mod tests {
     #[test]
     fn wall_time_and_resume() {
         let mut req = request();
-        req["task"] = json!("é".repeat(50000));
+        req["task"] = json!("é".repeat(49000));
         assert!(argv(&req)
             .unwrap()
             .last()
@@ -319,15 +356,35 @@ mod tests {
         assert!(argv(&req).is_none());
     }
     #[test]
+    fn ssh_argv_limit_includes_nested_quoting() {
+        let mut req = request();
+        let overhead = argv(&req).unwrap().last().unwrap().len() - "probe".len();
+        req["task"] = json!("a".repeat(MAX_ARG_BYTES - overhead));
+        assert!(violations(&req).is_empty());
+        assert_eq!(argv(&req).unwrap().last().unwrap().len(), MAX_ARG_BYTES);
+        for task in [
+            "a".repeat(MAX_ARG_BYTES - overhead + 1),
+            "'".repeat(25000),
+            "é".repeat(50000),
+        ] {
+            req["task"] = json!(task);
+            assert!(!violations(&req).is_empty());
+            assert!(argv(&req).is_none());
+            assert_eq!(invoke(&req)["exit_code"], 2);
+        }
+    }
+    #[test]
     fn native_outcomes() {
         let req = request();
         let mut events = events();
         let check = |ev: &[Value], rc, stderr: &str, expected| {
             let out = evaluate(&req, Some(rc), ev, stderr);
             assert_eq!(out["exit_code"], Value::from(expected));
-            let schema =
-                crate::agent_control::load_schema(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../schemas/agent-control-result.schema.json"))
-                    .unwrap();
+            let schema = crate::agent_control::load_schema(
+                &Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../schemas/agent-control-result.schema.json"),
+            )
+            .unwrap();
             let errors = crate::agent_control::schema_violations(&out, &schema, "$");
             assert!(errors.is_empty(), "{errors:?}");
             out
@@ -358,6 +415,12 @@ mod tests {
                 ["permission_denials"],
             1
         );
+        events[3]["result"]["denied_actions"] = json!([{"step_index":3},{"step_index":4}]);
+        assert_eq!(
+            check(&events, 0, "", 4)["failure_evidence"]["permission_denials"],
+            2
+        );
+        events[3]["result"]["denied_actions"] = json!([]);
         events.drain(1..3);
         events[0]["init"]["model"] = json!("other");
         assert!(check(&events, 0, "", 5)["session_id"].is_null());

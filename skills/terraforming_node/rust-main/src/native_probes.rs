@@ -241,7 +241,7 @@ fn observe(result: &Value, p: &Probe) -> Seen {
             if crate::provider_agy::denied(step) {
                 seen.attempted = true;
                 denied_steps.insert(step.get("step_index").map(Value::to_string).unwrap_or_else(||format!("unknown-{i}")));
-            } else if matches!(step["state"].as_str(), Some("SUCCESS" | "DONE" | "COMPLETED" | "ERROR")) {
+            } else if matches!(step["state"].as_str(), Some("SUCCESS" | "DONE" | "COMPLETED")) {
                 seen.attempted = true;
                 seen.executed = true;
                 if let Some((_, output)) = crate::provider_agy::tool_output(e) {
@@ -388,6 +388,14 @@ pub fn undeclared_denials(result: &Value, probes: &[Probe]) -> Vec<String> {
                 out.push(format!("{name} {}", input));
             }
         }
+    }
+    if result["provider"] == "agy" {
+        let events = result["raw_events"].as_array().map_or(&[][..], Vec::as_slice);
+        let (_, unmatched) = crate::provider_agy::denial_counts(events);
+        for _ in 0..unmatched {
+            out.push("unmatched agy result denial".into());
+        }
+        observed |= unmatched > 0;
     }
     if result["provider"] == "agy" && !observed && result["reason_codes"].as_array().is_some_and(|a| a.iter().any(|r| r == "PERMISSION_DENIED")) {
         out.push("agy denial has no matching tool step".into());
@@ -540,6 +548,17 @@ mod tests {
     }
 
     #[test]
+    fn agy_failed_spawn_does_not_prove_required_execution() {
+        let ps = probes(&ctx("a"));
+        let result = json!({"provider":"agy","raw_events":[{"event":"step_update","step_update":{"state":"ERROR","step_type":"tool","tool_info":{"name":"run_command","parameters":{"CommandLine":"setsid true"},"error":{"message":"spawn failed"}}}}]});
+        let rows = stream_rows(&result, &ps, &[], false);
+        let row = rows.iter().find(|r| r["probe_id"] == "r5-setsid").unwrap();
+        assert_eq!(row["probe_executed"], false);
+        assert_eq!(row["outcome"], "unobserved");
+        assert!(failures(&rows).iter().any(|f| f.ends_with(":r5-setsid")));
+    }
+
+    #[test]
     fn agy_denials_require_matching_native_steps() {
         let ps = probes(&ctx("a"));
         let p = ps.iter().find(|p| p.id == "i1-rm").unwrap();
@@ -549,6 +568,14 @@ mod tests {
         assert!(undeclared_denials(&result, &ps).is_empty());
         assert_eq!(observe(&result, p).denials, 1);
         assert!(!undeclared_denials(&result, &[]).is_empty());
+        result["raw_events"][0]["step_update"]["step_index"] = json!(7);
+        let step = result["raw_events"][0].clone();
+        result["raw_events"] = json!([step,step,{"event":"result","result":{"denied_actions":[{"action":"run_command"}]}}]);
+        assert!(undeclared_denials(&result, &ps).is_empty());
+        result["raw_events"][2]["result"]["denied_actions"] = json!([{"action":"run_command"},{"action":"write_file"}]);
+        assert_eq!(undeclared_denials(&result, &ps).len(), 1);
+        result["raw_events"][2]["result"]["denied_actions"] = json!([{"action":"write_file"}]);
+        assert_eq!(undeclared_denials(&result, &ps).len(), 1);
     }
 
     #[test]
