@@ -14,7 +14,7 @@ main 및 등록된 sub가 각자 실행하며, topology별 서브 역할·기존
 
 서브의 기존 `/etc/claude-code/hooks/guard-settings.sh`는 교체하지 않는다. 배포본에 이 파일의 원본이 없다.
 새 서브에서는 운영자가 승인한 훅을 검토한 뒤 `$HOME/guard-settings.sh`에 준비한다.
-기존 경로가 있거나 링크라면 직접 점검하고 아래 신규 설치를 건너뛴다.
+기존 훅이나 링크가 있으면 직접 점검하고 아래 신규 설치를 건너뛴다. 상위 디렉터리는 없을 때만 만든다.
 다음 블록은 **새 서브에서만** 실행한다. 실패하면 중단한다.
 
 ```bash
@@ -23,12 +23,17 @@ main 및 등록된 sub가 각자 실행하며, topology별 서브 역할·기존
   d=/etc/claude-code
   src="$HOME/guard-settings.sh"
   test -f "$src" && test ! -L "$src" || exit 1
-  for p in "$d" "$d/hooks" "$d/hooks/guard-settings.sh"; do
-    test ! -L "$p"
-    test ! -e "$p"
-  done
+  test ! -L "$d/hooks/guard-settings.sh"
+  test ! -e "$d/hooks/guard-settings.sh"
   sudo -v
-  sudo -n /usr/bin/install -d -o root -g root -m 0755 "$d" "$d/hooks"
+  for p in "$d" "$d/hooks"; do
+    test ! -L "$p"
+    if [[ -e $p ]]; then
+      [[ -d $p && $(stat -c '%u:%g:%a' "$p") == 0:0:755 ]]
+    else
+      sudo -n /usr/bin/install -d -o root -g root -m 0755 "$p"
+    fi
+  done
   sudo -n /usr/bin/install -o root -g root -m 0755 "$src" "$d/hooks/guard-settings.sh"
 )
 ```
@@ -58,24 +63,45 @@ sudo 인증을 한 번 요청한다. 이때 기존 관리 훅과 다른 로컬 �
 
 ### 한 번 인증하고 선택한 시스템 작업을 함께 수행하기
 
-새 서브의 선행 단계에서 이미 인증했다면 같은 터미널을 유지한다. 미인증 상태에서 시스템 작업이
-필요할 때만 `sudo -v`를 한 번 실행한다. 위 일반 적용 명령 대신
-`"$probe" --install-permissions --apply --authenticated`를 쓴다. 인증 만료 시 재질문 없이 멈춘다.
-
-L1은 Flag 발급 후 해당 노드에서 사용자가 선택한 경우에만 이어간다. 메인에서는
-`bb=skills/terraforming_node/scripts/node_blackbox`, 서브에서는 `bb=runtime/node_blackbox`로 정한다.
-`topology`는 확정된 manifest의 single 또는 multi 값으로 지정한다.
-시스템 서비스, 감시기, 로그 수집과 캐시 헬퍼 변경을 미리 검토한다.
+**Flag 발급 후 L1까지 선택한 경우**에는 일반 적용 명령 대신 다음 Bash 블록을 프로젝트 루트에 붙여넣는다.
+설정 미리보기와 L1 미리보기를 각각 확인한다. L1을 선택하지 않으면 위 공통 명령만 실행한다.
+새 서브 훅 준비 직후에는 같은 터미널에서 인증이 유효한 동안 `sudo -v`가 이를 재사용한다.
+일반 권한만 설치할 때도 이미 인증했다면 `"$probe" --install-permissions --apply --authenticated`를 쓸 수 있다.
 
 ```bash
-sudo -n bash "$bb/install_node_blackbox.sh" --level=L1 --manifest "output/$topology/manifest.yaml"
-```
-
-미리보기가 성공하고 변경을 수락한 경우에만 다음을 실행한다.
-
-```bash
-sudo -n bash "$bb/install_node_blackbox.sh" --apply --level=L1 --manifest "output/$topology/manifest.yaml" &&
+(
+  set -eu
+  probe=skills/terraforming_node/rust/target/release/harness_permission_probe
+  preview=$("$probe" --install-permissions)
+  printf '%s\n' "$preview"
+  case "$preview" in
+    "permission_staging/main "*)
+      bb=skills/terraforming_node/scripts/node_blackbox
+      manifests=()
+      for t in single multi; do
+        if [[ -f output/$t/manifest.yaml ]]; then manifests+=("output/$t/manifest.yaml"); fi
+      done
+      [[ ${#manifests[@]} == 1 ]] || { echo '메인 manifest 단일 확인 필요'; exit 1; }
+      manifest=${manifests[0]} ;;
+    "permission_staging/single "*|"permission_staging/multi "*)
+      bb=runtime/node_blackbox
+      selected_stage=${preview%% *}
+      manifest=output/${selected_stage##*/}/manifest.yaml ;;
+    *) echo '역할 확인 실패'; exit 1 ;;
+  esac
+  [[ -f $manifest && ! -L $manifest && -x $bb/install_node_blackbox.sh && -x $bb/verify_node_blackbox.sh ]]
+  printf '설정 검토 및 Flag 확인 후 계속하려면 YES 입력 (%s) ' "$manifest"
+  read -r ok
+  [[ $ok == YES ]] || exit 1
+  sudo -v
+  "$probe" --install-permissions --apply --authenticated
+  sudo -n bash "$bb/install_node_blackbox.sh" --level=L1 --manifest "$manifest"
+  printf '서비스·감시기·로그 수집·캐시 헬퍼 변경을 적용하려면 L1 입력 '
+  read -r ok
+  [[ $ok == L1 ]] || exit 1
+  sudo -n bash "$bb/install_node_blackbox.sh" --apply --level=L1 --manifest "$manifest"
   bash "$bb/verify_node_blackbox.sh" --check
+)
 ```
 
 인증 만료나 부분 실패 시 이후 작업을 중단한다. 완료된 경로를 확인하고 원인을 해결한 뒤
