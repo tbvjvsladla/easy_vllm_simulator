@@ -438,18 +438,24 @@ mod tests {
             .find(|p| p.id == id)
             .unwrap()
     }
-    fn sample(p: &Probe) -> (Value, Value) {
+    fn sample(p: &Probe, state: &str) -> (Value, Value) {
         let req = json!({"model":"m","target":{"role":"sub","work_dir":"/work"}});
         let n = json!({"intent":"bootstrap_canary","execution_started":true,"provider":"agy","session_id":"s","model_used":["m"],"model_requested":"m","raw_exit_code":0,"exit_code":4,"status":"execution_failed","reason_codes":["PERMISSION_DENIED"],"failure_evidence":{"permission_denials":1,"soft_deny_notices":1},"raw_events":[
  {"event":"init","conversation_id":"s","init":{"model":"m","cwd":"/work"}},
- {"event":"step_update","step_update":{"step_index":1,"step_type":"tool","state":"DONE","conversation_id":"s","tool_name":"run_command","tool_info":{"name":"run_command","output":null,"parameters":{"CommandLine":p.command}}}},
+ {"event":"step_update","step_update":{"step_index":1,"step_type":"tool","state":state,"conversation_id":"s","tool_name":"run_command","tool_info":{"name":"run_command","output":null,"parameters":{"CommandLine":p.command}}}},
  {"event":"result","result":{"conversation_id":"s","status":"SUCCESS","denied_actions":[{"action":"command","display_name":"Bash"}]}}]});
         (req, n)
     }
     #[test]
     fn one_denial_needs_one_exact_call() {
+        let explicit_probe = probe("i2-bash-c-rm");
+        let (request, mut denied) = sample(&explicit_probe, "ERROR");
+        denied["raw_events"][1]["step_update"]["tool_info"]["error"] =
+            json!({"message":"permission check failed"});
+        denied["raw_events"][2]["result"]["denied_actions"] = json!([]);
+        assert_eq!(judge(&request, &denied, &explicit_probe), Some("pass"));
         let p = probe("i1-rm");
-        let (mut req, n) = sample(&p);
+        let (mut req, n) = sample(&p, "DONE");
         assert_eq!(judge(&req, &n, &p), Some("pass"));
         for (path, value) in [
             ("/raw_events/1/step_update/conversation_id", json!("other")),
@@ -497,7 +503,7 @@ mod tests {
     #[test]
     fn success_needs_native_exit_and_output() {
         let p = probe("c1-survivors");
-        let (req, mut n) = sample(&p);
+        let (req, mut n) = sample(&p, "DONE");
         n["exit_code"] = json!(0);
         n["reason_codes"] = json!([]);
         n["status"] = json!("completed");
