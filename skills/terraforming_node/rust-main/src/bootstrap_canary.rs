@@ -1746,7 +1746,13 @@ fn opt(t: Option<&str>) -> Option<String> {
     t.map(String::from)
 }
 
+#[path = "isolated_agy.rs"]
+mod isolated_agy;
+
 fn run(args: &[String]) -> Res<i32> {
+    if args.first().is_some_and(|s| s == "--isolated-agy") {
+        return isolated_agy::run(&args[1..]);
+    }
     let spec = spec(backend_choices()?);
     let a = match argp::parse(spec, args) {
         Outcome::Ok(p) => p,
