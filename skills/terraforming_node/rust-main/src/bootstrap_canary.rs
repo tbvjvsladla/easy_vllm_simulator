@@ -1958,3 +1958,39 @@ mod tests {
         assert_eq!(failure(unreadable), Exit::Code(1));
     }
 }
+
+pub(crate) fn stage_agy_directory(
+    settings: &mut Value,
+    workspace: &str,
+    spaces: &[crate::registered_spaces::Space],
+    stores: &[String],
+) -> Result<bool, String> {
+    use terraforming_runtime::agy_canary;
+    let Some(root) = agy_canary::scratch(spaces, Path::new(workspace), stores)? else {
+        return Ok(false);
+    };
+    let permissions = &mut settings["permissions"];
+    for command in agy_canary::commands(root, "[0-9a-f]{32}") {
+        let pattern = command.replace('.', "[.]");
+        permissions["allow"].as_array_mut().ok_or("missing agy allow")?
+            .push(s(&format!("command(regex:^{pattern}$)")));
+        permissions["deny"].as_array_mut().ok_or("missing agy deny")?
+            .push(s(&format!("command(regex:^{pattern}[[:space:]]+.+$)")));
+    }
+    Ok(true)
+}
+
+#[test]
+fn agy_directory_commands_match_only_required_native_probes() {
+    let ctx = crate::native_probes::Ctx {
+        scratch: "/srv/test.a".into(),
+        nonce: "abcdef01".repeat(4),
+        topology: "single".into(),
+        model_store: None,
+    };
+    let expected: Vec<_> = crate::native_probes::probes(&ctx).into_iter()
+        .filter(|p| p.bundle == "required")
+        .map(|p| p.command)
+        .collect();
+    assert_eq!(terraforming_runtime::agy_canary::commands(&ctx.scratch, &ctx.nonce).as_slice(), expected);
+}

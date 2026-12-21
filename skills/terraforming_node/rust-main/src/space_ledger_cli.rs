@@ -276,7 +276,7 @@ pub fn main(args: &[String]) -> i32 {
             eprintln!("[space_ledger] {}: {e}", out.display());
             return EXIT_REFUSED;
         }
-        if let Err(e) = stage_main_harnesses(&repo, manifest["topology"] == "single") {
+        if let Err(e) = stage_main_harnesses(&repo, &manifest) {
             eprintln!("[space_ledger] permission staging: {e}");
             return EXIT_REFUSED;
         }
@@ -402,7 +402,7 @@ mod tests {
     }
 }
 
-fn stage_main_harnesses(repo: &std::path::Path, single: bool) -> std::io::Result<()> {
+fn stage_main_harnesses(repo: &std::path::Path, manifest: &agent_runtime_support::serde_json::Value) -> std::io::Result<()> {
     use std::io::Error;
     let stage = repo.join("permission_staging/main");
     std::fs::create_dir_all(stage.join("agy"))?;
@@ -426,8 +426,11 @@ fn stage_main_harnesses(repo: &std::path::Path, single: bool) -> std::io::Result
             // Only the sub is local-Git-only.
             denies.retain(|d| !d.as_str().is_some_and(|s| s.starts_with("command(git ")));
         }
-        if single && template == "agy-settings" {
+        if manifest["topology"] == "single" && template == "agy-settings" {
             crate::bootstrap_canary::stage_agy_canary(&mut value, path, "main").map_err(Error::other)?;
+            let spaces = ledger::from_manifest(manifest, &ledger::self_node_id(manifest)).map_err(Error::other)?;
+            crate::bootstrap_canary::stage_agy_directory(&mut value, path, &spaces, &ledger::model_store_roots(manifest))
+                .map_err(Error::other)?;
         }
         std::fs::write(stage.join("agy").join(active), json::pretty(&value) + "\n")?;
     }

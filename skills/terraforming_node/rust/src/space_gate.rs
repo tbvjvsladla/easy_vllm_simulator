@@ -122,6 +122,13 @@ pub fn run(args: &[String], stdin: &str) -> (i32, Option<String>) {
     };
     if let Some(call) = input.get("toolCall") {
         let args = &call["args"];
+        if call["name"] == "run_command" {
+            if let Some(command) = args["CommandLine"].as_str() {
+                if let Err(reason) = crate::agy_canary::guard(command, &workspace, &stores, &spaces) {
+                    return (0, Some(json!({"decision":"deny","reason":reason}).to_string()));
+                }
+            }
+        }
         let normalized = match call["name"].as_str() {
             Some("write_file" | "edit_file") => json!({"tool_name":"Write","tool_input":{"file_path":args["Path"]},"cwd":input["cwd"]}),
             Some("run_command") if args["CommandLine"].is_string() => json!({"tool_name":"Bash","tool_input":{"command":args["CommandLine"]},"cwd":input["cwd"]}),
