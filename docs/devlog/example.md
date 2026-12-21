@@ -1,7 +1,7 @@
 # devlog/ — 작업 로그 (작업 **중·후**)
 
 > 이 `example.md`는 **추적되는 스켈레톤**이다(폴더 구조 + 작성 규칙 배포용). 실제 작업 로그는
-> 이 폴더에 추가하되 **git 추적 대상이 아니다**(gitignore — 브랜치 간 persist·통합). 작성 규칙 정본: `.claude/rules/docs.md`.
+> 이 폴더에 추가하되 **git 추적 대상이 아니다**(gitignore — 브랜치 간 persist·통합). 작성 규칙 정본: `rules/docs.md`.
 
 ## 역할
 - 실제 수행한 **작업 내역·결정·전파의 서사**("무엇을 했나").
@@ -24,7 +24,7 @@
 ### N.2 의사결정 대기 (후보별 정확 값)
 - 후보A = upstream nv_dev(SHA `abc1234def...`) / 후보B = 포크 유지 — 판단 근거 = testlog_<YYMMDDHH>[_MM_SS] §3
 ### N.3 재개 커맨드 (verbatim)
-    READY_MAX=300 bash .claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh <config> --build --keep-up
+    READY_MAX=300 bash skills/upstream-version-watch/scripts/multinode_serve_smoke.sh <config> --build --keep-up
     # 크래시 진단: docker logs <svc> 2>&1 | grep -nE "undefined symbol|CUDA error"
 ### N.4 예상 벽
 - <다음 시도에서 부딪힐 것으로 예상되는 지점 + 근거 1줄>
@@ -42,4 +42,4 @@ docs/devlog/devlog_<YYMMDDHH>[_<MM>_<SS>]_<주제>.md
 - `_MM_SS`: 같은 `YYMMDDHH`(같은 type)에 충돌 시에만 분·초 접미(구 `_seq_` 표기는 폐지됨).
 - `주제`: 한국어, 밑줄(`_`) 구분, 버전·대상 포함 권장.
 - 예: `devlog_26060814_멀티노드_소스빌드_확장_검증.md`
-- 명명 SSOT(결정론 헬퍼): `.claude/skills/wiki-desk/rust/src/doc_naming.rs`(Rust 런처 `.claude/policies/runtime/doc_naming.sh`)(`dated_doc_basename` — evidence_publisher.sh가 소비).
+- 명명 SSOT(결정론 헬퍼): `skills/wiki-desk/rust/src/doc_naming.rs`(Rust 런처 `policies/runtime/doc_naming.sh`)(`dated_doc_basename` — evidence_publisher.sh가 소비).

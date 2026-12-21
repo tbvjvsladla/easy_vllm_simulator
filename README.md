@@ -52,16 +52,17 @@ easy-vllm 은 특정 코드에이전트 전용 프로젝트가 아닙니다. 이
 
 **어떻게 연결하나 — 같은 도메인 계약, 하네스별 어댑터**
 
-| 이음매 | Claude Code | Codex |
-|---|---|---|
-| 진입문서 | `CLAUDE.md` (공통 헌법) | `AGENTS.md` → 같은 `CLAUDE.md` 를 먼저 읽으라고 안내 |
-| 스킬 발견 | `.claude/skills/<skill>/` | `.agents/skills/<skill>/` → 정본 `.claude/skills/` 로 연결하는 얇은 래퍼 |
-| 권한 | `.claude/` 설정 | `.codex/config.toml` (main·sub 공통 프로파일) |
-| 원격 위임 실행 | `claude -p …` | `codex exec --json …` |
-| 실행 문법 발행처 | `.claude/skills/terraforming_node/rust-main/src/provider_claude_code.rs` | `.claude/skills/terraforming_node/rust-main/src/provider_codex_cli.rs` |
+| 이음매 | Claude Code | Codex CLI | Antigravity CLI |
+|---|---|---|---|
+| 진입문서 | `CLAUDE.md`에서 `@AGENTS.md` 참조 | `AGENTS.md` | `AGENTS.md` |
+| 스킬 발견 | `.claude/skills/` | `.agents/skills/` | `.agents/skills/` |
+| 권한 | `.claude/settings.json` | `.codex/config.toml` | `.agents/agy-settings.local.json` |
+| 실행 | `bash scripts/e2e.sh claude` | `bash scripts/e2e.sh codex` | `bash scripts/e2e.sh agy` |
+
+`skills/`에 정본을 두고 각 하네스에서 상대 링크로 찾습니다. 최초 설정은 저장소 루트에서 `bash scripts/init_harness.sh`를 실행합니다. 기존 로컬 설정은 유지합니다.
 
 스킬과 절차 문서는 *"서브에게 이 일을 위임한다"* 는 **의도**만 적고, 실제 CLI 문법은 `terraforming_node` 의
-provider 어댑터 두 파일만 발행합니다. 그래서 하네스를 하나 더 붙이는 일은 어댑터 하나를 더하는 일이지,
+provider 어댑터만 발행합니다. 그래서 하네스를 하나 더 붙이는 일은 어댑터 하나를 더하는 일이지,
 스킬을 다시 쓰는 일이 아닙니다. 지켜지는 계약은 다음과 같습니다.
 
 - **하네스 전환은 과업을 초기화하지 않습니다** — 기존 승인·캠페인·진행 상태는 그대로 이어집니다.
@@ -644,7 +645,7 @@ plan (의도)  →  simlog (원시)  →  benchmark (계측)  →  testlog (판�
 **서고는 하나, 접근점은 여럿입니다.** 서브 노드의 `wiki-desk` 는 메인과 같은 명령을 쓰고 **경로만 다릅니다** —
 서브 manifest 의 `library` 접근자가 메인의 ssh 강제명령 게이트웨이를 가리키고, 그 게이트웨이는 셸이 아니라 사서 명령
 하나만 엽니다. 여러 노드가 동시에 입고해도 잠금·저널·멱등 키로 유실·중복·중간 상태가 생기지 않습니다
-(`.claude/skills/wiki-desk/references/concurrency.md`).
+(`skills/wiki-desk/references/concurrency.md`).
 
 ---
 
@@ -670,16 +671,16 @@ devlog 100  >  testlog 85  >  서브 문서 70  >  plan 55  >  simlog 40  >  see
 
 그리고 이 프로젝트에서 당신이 하는 일은 하나로 수렴합니다 — **헌법을 쓰는 것.**
 
-`CLAUDE.md`(목표·불변식·안전 경계·트리거) · `.claude/rules/`(절차 계약) ·
-`.claude/policies/`(정책 18종 · 조항 79개). 이것이 이 프로젝트의 헌법이고,
+`AGENTS.md`(목표·불변식·안전 경계·트리거) · `rules/`(절차 계약) ·
+`policies/`(정책 18종 · 조항 79개). 이것이 이 프로젝트의 헌법이고,
 **에이전트가 아니라 사람이 씁니다.** 왜 그래야 하는지가 이 장의 내용입니다.
 
 | 층 | 경로 | 규모 | 성격 | 로드 시점 |
 |---|---|---|---|---|
-| **L1 · 항상 참인 경계** | `CLAUDE.md`<br/>(`AGENTS.md` = Codex 진입문) | 193줄 | 목표 · 불변식 · 안전 경계 · 트리거 · 정책 경계 · 조건부 참조 | **매 세션 자동**(어느 하네스든) |
-| **L1′ · 토폴로지 특화층** | `.claude/rules/strategy.topology.md` | 60여 줄 | *이 브랜치에서만 참인 것* — 서브의 정체 · 배달 평면 · 스모크 범위. 같은 경로가 브랜치마다 다른 내용이며 브랜치 동기화가 옮기지 않는다 | **매 세션 자동** |
-| **L2 · 절차 계약** | `.claude/rules/workflow.md`<br/>`.claude/rules/docs.md` | 259줄<br/>157줄 | 상태·owner 표 · S1~S4 전이 spine · 실패 라우팅<br/>문서 8종 규약 · 명명 SSOT · 보관·전파 matrix | **필요할 때 참조** |
-| **L3 · 집행 장치** | `.claude/policies/` | 정책 18종<br/>조항 79개 | 정책 원장 · 코드 바인딩 · 판정 술어 · 런타임 게이트 | **스크립트가 실행 중 소비** |
+| **L1 · 항상 참인 경계** | `AGENTS.md`<br/>(`CLAUDE.md` = Claude 진입문) | 공통 | 목표 · 불변식 · 안전 경계 · 트리거 · 정책 경계 · 조건부 참조 | **매 세션 자동**(어느 하네스든) |
+| **L1′ · 토폴로지 특화층** | `rules/strategy.topology.md` | 60여 줄 | *이 브랜치에서만 참인 것* — 서브의 정체 · 배달 평면 · 스모크 범위. 같은 경로가 브랜치마다 다른 내용이며 브랜치 동기화가 옮기지 않는다 | **매 세션 자동** |
+| **L2 · 절차 계약** | `rules/workflow.md`<br/>`rules/docs.md` | 259줄<br/>157줄 | 상태·owner 표 · S1~S4 전이 spine · 실패 라우팅<br/>문서 8종 규약 · 명명 SSOT · 보관·전파 matrix | **필요할 때 참조** |
+| **L3 · 집행 장치** | `policies/` | 정책 18종<br/>조항 79개 | 정책 원장 · 코드 바인딩 · 판정 술어 · 런타임 게이트 | **스크립트가 실행 중 소비** |
 
 L3 는 헌법이 **집행 가능해지는** 층입니다. 구성은 이렇습니다.
 
@@ -831,7 +832,7 @@ hint/<vllm버전>/<모델>/<arch>/q<양자화>-len<컨텍스트>-kv<KV dtype>[-<
 ```bash
 # 2) 내 상황에 가까운 것 찾기 (읽기 전용 · git 없이도 hints/index.json 만으로 동작합니다)
 #    모델 관계 = 정규화 슬러그 동치 + 카탈로그의 base_model · --arch 는 선택
-bash .claude/skills/hint-publisher/scripts/hint.sh match \
+bash skills/hint-publisher/scripts/hint.sh match \
   --vllm 0.32.0-g5df63a7203cd --model qwen3.8-flash-next-nvfp4
 ```
 
@@ -945,7 +946,7 @@ compose 하나로 자기완결적으로 뜹니다. **`--env-file` 이 필수**�
 저장소 루트에서 아래 명령을 함께 실행하세요. 설치 manifest가 Docker를 허용하면 Compose가 실행됩니다.
 
 ```bash
-build_method="$(bash .claude/skills/terraforming_node/scripts/scan_node.sh \
+build_method="$(bash skills/terraforming_node/scripts/scan_node.sh \
   --resolve-build-method --topology single --build-method docker)" \
   && [ "$build_method" = docker ] \
   && docker compose -f output/single/docker-compose.yaml \
@@ -998,7 +999,7 @@ NAS 체크 → 예산 선언 → 워치독 → 양노드 기동 → health 폴�
 #### 띄우기 (상주)
 
 ```bash
-READY_MAX=600 bash .claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh <config> --keep-up
+READY_MAX=600 bash skills/upstream-version-watch/scripts/multinode_serve_smoke.sh <config> --keep-up
 ```
 
 - `--keep-up` — 스모크 후에도 컨테이너 **유지**(빼면 스모크 뒤 자동 정리)
@@ -1008,7 +1009,7 @@ READY_MAX=600 bash .claude/skills/upstream-version-watch/scripts/multinode_serve
 #### 🔴 내리기 — `docker compose down` 을 직접 치지 마세요
 
 ```bash
-bash .claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh <config> --down
+bash skills/upstream-version-watch/scripts/multinode_serve_smoke.sh <config> --down
 ```
 
 **이건 취향이 아니라 실측된 함정입니다.** 정상 teardown 은 다섯 단계입니다 —

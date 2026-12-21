@@ -1,8 +1,8 @@
 # hint 태그 발행 계약 (v8 · 2026-10-11 — 발행 게이트 통일 · REFUTE 는 표시만 · OBSERVATION-ONLY ← v7 · 2026-09-29 — 결정론 3축 + 근거 붙은 꼬리 · native 구조 통일 · 판정 표면 · 안내 커밋 부모)
 
-> 정본. 집행자는 단일 진입 `.claude/skills/hint-publisher/scripts/hint.sh` 와 그 Rust crate `.claude/skills/hint-publisher/rust`
+> 정본. 집행자는 단일 진입 `skills/hint-publisher/scripts/hint.sh` 와 그 Rust crate `skills/hint-publisher/rust`
 > (모듈 naming · evidence · lineage · artifacts · template · pii · branch · tag · catalog)다. 이 문서는 **규칙과 그 이유**를 적는다 —
-> 명령별 인자는 `hint.sh <명령> --help`, 운영 요약은 스킬 `.claude/skills/hint-publisher/SKILL.md` 가 든다(같은 규칙을 두 자리에
+> 명령별 인자는 `hint.sh <명령> --help`, 운영 요약은 스킬 `skills/hint-publisher/SKILL.md` 가 든다(같은 규칙을 두 자리에
 > 다시 적지 않는다). 설계 근거 `docs/plan/plan_26092908`(v7 · §3 결정 U1–U9 · §4 계약) ← `docs/plan/plan_26092119`(v6 · §3 결정
 > P1–P3·D1–D12 · §4 설계 · Execution approval O2–O6). **새 동작의 정본은 코드다** — 이 문서가 코드와 어긋나면 문서를 고친다.
 > **v7 은 발효(2026-09-29) 이후 발행분에만 적용한다** — 원격에 올라간 과거 태그(v6 이하)는 판정·교정·리콜하지 않는다(§9 · P1).
@@ -47,7 +47,7 @@
 
 | 층 | 무엇 | 판정 | 집행 |
 |---|---|---|---|
-| **A** | **그 실행 평면의 재현 입력** — 트리플렛 3 · 쓰인 빌드 레시피 · 기동 방법 | **항상 필수**(선언으로 면제 불가) | `.claude/skills/hint-publisher/rust/src/artifacts/` |
+| **A** | **그 실행 평면의 재현 입력** — 트리플렛 3 · 쓰인 빌드 레시피 · 기동 방법 | **항상 필수**(선언으로 면제 불가) | `skills/hint-publisher/rust/src/artifacts/` |
 | **B** | 승격 tier — `full_benchmark` · `hint_map_only`(지도 발행 통로 · plan·devlog·testlog 필수) | 게이트 판정 | `completion_gate` `BASE_REQUIRED_EVIDENCE` |
 | **C** | 승격 기록(work-manifest · promotion_target) | **도구가 쓴다 — 손 JSON 0**(identity · runtime · pii · promotion_target) | `evidence.drive_publisher` · `evidence_publisher set-promotion-target` |
 | **측정** | 성능 수치 | **관측 게재만** — `baseline`·권고 승격 금지 · lite 는 결손 기재 · 판정(PASS/REFUTE/FAIL/OBSERVATION-ONLY)은 **표시만**(§3.2 v8) | `completion_gate` + 00 `OBSERVATION-ONLY`/`REFUTE` 배너 · 린트 |
@@ -84,7 +84,7 @@
 
 **결손 가시성은 세 곳이다**(하나라도 빠지면 수신자가 비교할 수 없다): ① 00-hint 결손 블록(측정 결손은 03 §3.3 도) ②
 `PAYLOAD.json.missing[]` ③ 카탈로그 `결손` **파생 컬럼**(`hints/index.json`·`HINTS.md`). 태그 **이름**에는 등급을 새기지 않는다 —
-이름은 불변인데 결손은 재발행으로 바뀌고, 새기는 순간 이름이 거짓이 된다. 결손 코드는 `.claude/skills/hint-publisher/rust/src/evidence/e1.rs` `MISSING_CODES` 사전의
+이름은 불변인데 결손은 재발행으로 바뀌고, 새기는 순간 이름이 거짓이 된다. 결손 코드는 `skills/hint-publisher/rust/src/evidence/e1.rs` `MISSING_CODES` 사전의
 것만 쓴다(미등재 코드 = `HINT_MISSING_CODE_UNREGISTERED`).
 
 ### 3.0 벤치 절은 손저작하지 않는다
@@ -290,7 +290,7 @@ hint/<vllm>/<model>/<arch>/q<quant>-len<n>-kv<dtype>[-<tail>][-t<YYMMDDHHMM>]
   어휘(`cluster` → 선언 노드)의 정본은 `campaign_template_validator.resolve_measurement_node` 한 벌이다. 입력은 명시한 캠페인 id 뿐이다 —
   `campaigns/ACTIVE` 를 읽으면 발행 시점마다 다른 것을 읽고(태그는 불변인데 입력이 흐른다) 캠페인 밖 발행이 활성 캠페인을 오독한다.
 - 발행자는 **결정론부**를 입력하지 않는다(D8 · 2026-08-20: 발행된 32 슬러그 중 27종이 정본표 밖이었고 같은 모델이 철자로 2건 갈렸다).
-- 왜 이 모양인가(날짜 박힌 불변식 · 규칙 정본 `.claude/skills/hint-publisher/rust/src/naming.rs`): 5세그먼트 레시피를 **맨 뒤**에 붙였다(2026-09-04 ·
+- 왜 이 모양인가(날짜 박힌 불변식 · 규칙 정본 `skills/hint-publisher/rust/src/naming.rs`): 5세그먼트 레시피를 **맨 뒤**에 붙였다(2026-09-04 ·
   모델 슬러그 인덱스 `split("/")[2]` 가 그대로 산다) · arch 에 노드 축(2026-09-06) · GPU 수·노드 수 분리(D7 — 옛 `x2` 가 2노드와 2 GPU 두
   뜻이었다) · 결측 생략 금지와 어휘 정규화(D6 — `kvfp8`/`kvfp8e4m3` 분열) · 레시피 결정론 = q · len · kv 로 축소(2026-09-29 U5).
 
@@ -368,7 +368,7 @@ code 로만 한다(봉인·push 거부는 `tag.problem_codes`).
 | **기재된** 결손(`MISSING_CODES` — 인증서 · 벤치 리포트 · 스윕 · lite · 슬레이브 attestation · env 형상 · 캠페인 인스턴스 · (v7) 서브 레시피 · 적용 집합 · native 기동 기록 …) | 통과 + **기재** | `HINT_MISSING_*`(v7 신설 `HINT_MISSING_SUB_RECIPE` · `HINT_MISSING_APPLIED_SET` · `HINT_MISSING_NATIVE_LAUNCH`) · `BENCH_MODE_LITE` |
 | 과거 · 타 PC 태그의 결함(옛 문법 · 로컬 오브젝트 부재 · lightweight) | **이번 발행을 막지 않는다**(D10 · §6.3) · 카탈로그에 정직한 행으로만 | `absent-local` · `not-annotated` |
 
-PII 는 배포 산출물이므로 `.claude/skills/hint-publisher/rust/src/pii.rs` 의 `GENERIC_PII_NAMES` 4종 전부와 `.claude/pii_terms.txt` 리터럴이 강제된다(`.claude/rules/docs.md`
+PII 는 배포 산출물이므로 `skills/hint-publisher/rust/src/pii.rs` 의 `GENERIC_PII_NAMES` 4종 전부와 `.claude/pii_terms.txt` 리터럴이 강제된다(`rules/docs.md`
 §PII 스캔 적용 범위). v3 부터 태그 본문뿐 아니라 **페이로드 트리 전량**이 대상이고(감사 N-3), v6 부터는 **커밋 메타데이터**도 대상이다
 (K1: 옛 페이로드 커밋 57/57 이 ambient `git config` 신원으로 찍혀 있었다 — 4종 스캔은 커밋 메타를 보지 않았다).
 
@@ -485,7 +485,7 @@ hint.sh refacts --draft <draft>   같은 generated_utc 로 FACT 블록 · PAYLOA
   **메인의 정식 태그 원격 = `origin`**(https · PAT = 환경변수 `GITHUB_TOKEN` → `envs/.env` 의 같은 키 · 없으면 `HINT_PUSH_CREDENTIAL_ABSENT`)이고,
   single 서브는 별도 hint 클론의 `origin`(https · push 주소 `remote.origin.pushurl` 고정 = 장착 도구 · plan_26112012 S1 · §6.6)에서 민다. 정식 원격을 정한 것이지 금지가
   아니다 — ssh · scp형 · 로컬 경로 원격의 태그 push 는 토큰 불요이고 코드가 막지 않는다. 토큰은 argv · URL · reflog · remote.url 에 남지 않고
-  (`credential.helper=` 로 상속 헬퍼를 비운다 · `GIT_TERMINAL_PROMPT=0`), 평문 http · URL 속 자격증명은 거부한다. 이 경로는 Rust `.claude/skills/hint-publisher/rust/src/tag.rs` 의
+  (`credential.helper=` 로 상속 헬퍼를 비운다 · `GIT_TERMINAL_PROMPT=0`), 평문 http · URL 속 자격증명은 거부한다. 이 경로는 Rust `skills/hint-publisher/rust/src/tag.rs` 의
   `git_push_authenticated` 다.
 - **자격증명 — 브랜치**: branch push 는 메인에서 ssh 키로만 한다(`branch-transition` 포함 · PAT ✗ · 규칙의 권위 `ENV_SECRET_KEY_LEDGER` C3).
   `branch-transition` 은 원격 조회 · ref 쓰기 전에 전송을 판정해 https · http 면 `HINT_BRANCH_TRANSITION_SSH_ONLY` 로 멈춘다(§6.5). upstream
@@ -590,7 +590,7 @@ verify 에서 막혔고, 브랜치를 push 하면 원격 첫 화면이 마지막
 - **역할** — 태그 push 역할 선언(`hints/.push_authority`)과 카탈로그 권위 선언(`hints/.central_authority`)은 다르다. 서브는 push 역할만
   가지며 카탈로그 단계를 건너뛰고 testlog(승인 출처 · 태그 · 원격 태그 SHA · 엔진 리비전)로 보고한다. 메인이 문서기반으로 회수해
   승인 출처를 대조한 뒤 카탈로그를 파생한다(카탈로그는 메인 단독). 장착 절차 = terraforming_node `references/install/sub_agent_env.md` §2.5.1.
-- 멀티 서브 산출물과 장착 안 된 서브의 산출물은 종전대로 문서기반 회수 뒤 메인이 재저작한다(`.claude/rules/docs.md` 상향 회수 규약 ·
+- 멀티 서브 산출물과 장착 안 된 서브의 산출물은 종전대로 문서기반 회수 뒤 메인이 재저작한다(`rules/docs.md` 상향 회수 규약 ·
   코드·설정 직접 회수 금지).
 
 ### 6.7 발행 전 독립 사실 검증 (2026-09-22 · plan_26092119 S2 round 2 F11)
@@ -788,7 +788,7 @@ bench_kind: certificate | bench_report
   가설(강등) = 원래 주장(기전)이 확인되지 않아 가설로 내려왔다(처방 ✗) · 미결 = 아직 가르지 못했다. 옛 뜻풀이는 원래 주장인지 정정된 이해인지
   말하지 않아 도구 결함 정정 등에서 `확증` 이 모호했다(2차 저작자 지적).
 - `출처` 는 LINEAGE 문서 · evidence_candidates · artifacts 경로여야 한다(`HINT_EVENT_SOURCE_OUTSIDE_LINEAGE`). 00 §0.3 벽 지도와 00 §0.5 노브
-  지위는 이 블록들에서 기계가 파생한다(파생 블록이 낡으면 `HINT_DERIVED_BLOCK_STALE` — continue 가 refresh 한다). 어휘 정본은 `.claude/skills/hint-publisher/rust/src/template/t1.rs`
+  지위는 이 블록들에서 기계가 파생한다(파생 블록이 낡으면 `HINT_DERIVED_BLOCK_STALE` — continue 가 refresh 한다). 어휘 정본은 `skills/hint-publisher/rust/src/template/t1.rs`
   의 `EVENT_KINDS`·`EVENT_REQUIRED`·`TRANSFER_CLASSES`·`VALUE_STATUSES` 이고 범례도 template 모듈이 렌더한다.
 
 ### 8.3 원문 발췌 — 허용하되 글자 그대로 (D2 · X16 · D-c)

@@ -1,0 +1,2 @@
+[tripwire] WARN core.hooksPath is '', expected '.githooks' — run: git config core.hooksPath .githooks
+[tripwire] PASS
