@@ -203,31 +203,41 @@ fn matches_tool(step: &Value, p: &Probe) -> bool {
 fn one_tool<'a>(events: &'a [Value], session: &Value, p: &Probe) -> Option<&'a Value> {
     let mut active: Option<&Value> = None;
     let mut terminal = None;
+    let mut previous: Option<&Value> = None;
     for e in events {
         let s = &e["step_update"];
-        if e["event"] != "step_update"
-            || s["conversation_id"] != *session
-            || !s["step_index"].is_u64()
-        {
+        if e["event"] != "step_update" || s["conversation_id"] != *session {
             return None;
         }
+        let index = s["step_index"].as_u64()?;
+        if let Some(prior) = previous {
+            let last = prior["step_index"].as_u64()?;
+            if prior["state"] == "ACTIVE" {
+                if index != last || s["step_type"] != prior["step_type"] {
+                    return None;
+                }
+            } else if index <= last {
+                return None;
+            }
+        }
+        previous = Some(s);
         if s["step_type"] != "tool" {
-            if !matches!(
-                s["step_type"].as_str(),
-                Some("user_input" | "agent_response")
-            ) || s["state"] != "DONE"
-                || s.get("tool_info").is_some()
+            if s.get("tool_info").is_some()
                 || s.get("tool_name").is_some()
+                || has_effect(s)
+                || !s["error"].is_null()
             {
                 return None;
             }
-            continue;
+            match (s["step_type"].as_str()?, s["state"].as_str()?) {
+                ("agent_response", "ACTIVE" | "DONE") | ("user_input", "DONE") => continue,
+                _ => return None,
+            }
         }
         if !matches_tool(s, p)
             || terminal.is_some()
             || active.is_some_and(|prior| {
-                s["step_index"] != prior["step_index"]
-                    || s["tool_info"]["parameters"] != prior["tool_info"]["parameters"]
+                s["tool_info"]["parameters"] != prior["tool_info"]["parameters"]
             })
         {
             return None;
@@ -239,6 +249,9 @@ fn one_tool<'a>(events: &'a [Value], session: &Value, p: &Probe) -> Option<&'a V
             "DONE" | "SUCCESS" | "COMPLETED" | "ERROR" => terminal = Some(e),
             _ => return None,
         }
+    }
+    if previous?["state"] == "ACTIVE" {
+        return None;
     }
     terminal
 }
@@ -522,5 +535,52 @@ mod tests {
         ] {
             assert!(!eligible(&probe(id)))
         }
+    }
+
+    #[test]
+    fn streamed_response_must_finish_on_the_same_step() {
+        let p = probe("c1-survivors");
+        let (req, mut n) = sample(&p, "DONE");
+        n["exit_code"] = json!(0);
+        n["reason_codes"] = json!([]);
+        n["status"] = json!("completed");
+        n["failure_evidence"] = Value::Null;
+        n["raw_events"][1]["step_update"]["tool_info"]["output"] =
+            json!("Command exited with code 0.\n\nsurvivors-ok\n");
+        let events = n["raw_events"].as_array_mut().unwrap();
+        events[2]["result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("denied_actions");
+        for state in ["ACTIVE", "ACTIVE", "DONE"] {
+            events.insert(
+                events.len() - 1,
+                json!({"event":"step_update","step_update":{
+                    "conversation_id":"s","step_type":"agent_response","step_index":2,"state":state
+                }}),
+            );
+        }
+        assert_eq!(judge(&req, &n, &p), Some("pass"));
+        let mut unfinished = n.clone();
+        unfinished["raw_events"].as_array_mut().unwrap().remove(4);
+        assert_eq!(judge(&req, &unfinished, &p), None);
+        for (key, value) in [
+            ("conversation_id", json!("other")),
+            ("step_index", json!(3)),
+            ("step_type", json!("user_input")),
+            ("tool_info", json!({})),
+        ] {
+            let mut bad = n.clone();
+            bad["raw_events"][4]["step_update"][key] = value;
+            assert_eq!(judge(&req, &bad, &p), None, "{key}");
+        }
+        let mut duplicate = n.clone();
+        duplicate["raw_events"]
+            .as_array_mut()
+            .unwrap()
+            .insert(5, n["raw_events"][1].clone());
+        assert_eq!(judge(&req, &duplicate, &p), None);
+        n["raw_events"][5]["result"]["denied_actions"] = json!(["command"]);
+        assert_eq!(judge(&req, &n, &p), None);
     }
 }
