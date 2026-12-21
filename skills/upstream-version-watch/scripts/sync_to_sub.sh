@@ -1723,7 +1723,8 @@ done
 for p in "${legacy[@]}"; do
     bad=$(find -P "$p" \( -name target -type d -prune \) -o \( -type l -o -name .git \) -print -quit)
     [[ -z $bad ]] || exit 9
-    ignored=$(git ls-files --others --ignored --exclude-standard -- "$p" ':(exclude)**/target/**' ':(exclude)**/__pycache__/**')
+    ignored=$(git ls-files --others --ignored --exclude-standard --directory -- "$p" |
+        awk '!/\/(target|__pycache__)\/$/')
     [[ -z $ignored ]] || { echo "[sync] unknown ignored legacy files under $p" >&2; exit 9; }
 done
 if [[ $1 == apply && ${#legacy[@]} -gt 0 ]]; then
@@ -1747,11 +1748,24 @@ verify_single_links() {
     done | sub_run 'set -e; while read -r link; do test "$(readlink "$link")" = "../../skills/${link##*/}"; test -f "$link/SKILL.md"; done'
 }
 
+# Only simulate replacement of non-empty legacy directories. The real transfer
+# requires the separate clean-tree check and move into .git first.
+overlay_preview() {
+    local topology=$1
+    shift
+    local flags=(--dry-run)
+    if [[ $topology == single && $OVERLAY_ONLY == 1 ]]; then
+        flags+=(--force)
+    fi
+    rsync "${flags[@]}" "$@"
+}
+
 deliver_overlay() {  # $1=topology $2=dry
     local st; st="$(staging_dir "$1")"
     [ -d "$st" ] || { echo "[sync] (info) 스테이징 없음($st) — render 선행 필요"; return 0; }
-    local dry=(); [ "$2" = "1" ] && dry=(--dry-run --itemize-changes)
-    rsync -az "${dry[@]}" "${OVERLAY_EXCLUDES[@]}" -e "$SSH_RSH" "$st/" "$SUB_HOST:$DEST"
+    local -a transfer=(rsync)
+    [ "$2" = "1" ] && transfer=(overlay_preview "$1" --itemize-changes)
+    "${transfer[@]}" -az "${OVERLAY_EXCLUDES[@]}" -e "$SSH_RSH" "$st/" "$SUB_HOST:$DEST"
     if [ "$2" = "1" ]; then
         local stale
         for stale in "${OVERLAY_STALE_PATHS[@]}"; do
@@ -2119,7 +2133,7 @@ SUB_REBUILD_FAILED=""
 overlay_changed_crates() {  # $1=topology → stdout=내용이 바뀔 파일을 품은 crate 루트(정렬·유일) · rc 9=대조 실패
     local st out; st="$(staging_dir "$1")"
     [ -d "$st" ] || return 0
-    out="$(rsync -az --checksum --dry-run --out-format='%i %n' "${OVERLAY_EXCLUDES[@]}" -e "$SSH_RSH" "$st/" "$SUB_HOST:$DEST")" \
+    out="$(overlay_preview "$1" -az --checksum --out-format='%i %n' "${OVERLAY_EXCLUDES[@]}" -e "$SSH_RSH" "$st/" "$SUB_HOST:$DEST")" \
         || return 9
     printf '%s\n' "$out" | awk '$1 ~ /^[<>]f/ { sub(/^[^ ]+ /, ""); print }' | while IFS= read -r rel; do
         d="$(dirname -- "$rel")"
