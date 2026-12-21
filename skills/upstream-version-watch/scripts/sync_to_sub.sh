@@ -1086,6 +1086,8 @@ render_topology() {
     if [[ $OVERLAY_ONLY == 1 && $1 == single ]]; then
         local overlay="$TRANSACTIONAL_SRC/output/single/sub_provision"
         [[ -n $TRANSACTIONAL_SRC && -d $overlay && ! -L $overlay ]] || return 9
+        install -m 0755 "$TRANSACTIONAL_SRC/skills/terraforming_node/sub_node/harness_verify.sh" \
+            "$overlay/policies/runtime/harness_verify.sh" || return 9
         # Keep node state out of the transfer, rollback inventory and content checks.
         local protected
         for protected in campaigns output; do
