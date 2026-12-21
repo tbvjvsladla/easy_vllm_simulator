@@ -314,7 +314,7 @@
 | 대상 파일 | 읽는 자리 | 토큰 또는 존재만 | 깨질 때 동작 | M gate |
 |---|---|---|---|---|
 | `tf/agent_control.rs:273`(오류 문구 `"$.target: role/transport mismatch"`) | `pp/claims_text.rs:770-774`(A2A_IDENTITY_PROOF_FAIL_CLOSED.C3) | 문구 `role/transport mismatch`(L1, 오류 문구지만 대조된다) | 술어 FAIL | PP(기준선 실패) |
-| `tf/render_sub_env.rs` | `pp/claims_text.rs:648-651`(SUB_GIT_LOCAL_ONLY.C2), `:749`·`:777-781`(A2A.C4) | 0열 `pub fn render_tree(`가 `render_file("CLAUDE.template.md", "CLAUDE.md", "md", &mut produced)`를 품는다. `Agent_Card.template.json`을 품고 `signing_key`·`a2a_signing`·`trusted_keys.json`·`runtime/a2a`가 없다 | 술어 FAIL | PP(기준선 실패) |
+| `tf/render_sub_env.rs` | `pp/claims_text.rs:648-651`(SUB_GIT_LOCAL_ONLY.C2), `:749`·`:777-781`(A2A.C4) | 0열 `pub fn render_tree(`가 `render_file("AGENTS.template.md", "AGENTS.md", "md", &mut produced)`를 품는다. `Agent_Card.template.json`을 품고 `signing_key`·`a2a_signing`·`trusted_keys.json`·`runtime/a2a`가 없다 | 술어 FAIL | PP(기준선 실패) |
 | `tf/relay.rs`·`tf/relay/*.rs`(selftest 빼고) | `pp/claims_text.rs:794-796`(`support.rs:504-520` 경유, LIBRARY_GROUNDING_FAIL_CLOSED.C5) | 금지 토큰 `serve_library_requests`·`library_request`가 없다 | 술어 FAIL. `relay.rs`가 없으면 파일 없음 FAIL, `relay/`가 옮겨지면 **조용히 덜 훑는다** | PP(기준선 실패) |
 | `rc/scan_node_probe.rs` | `pp/claims_text.rs:750`·`:755-758`(A2A.C1) | `BatchMode=yes`, `host-key 미등록/불일치`, `키 인증 거부` | 술어 FAIL | PP(기준선 실패) |
 | `rust/policy-gate/src/completion_gate.rs` | `pp/claims_text.rs:762-775`(A2A.C2·C3) | `approval_atoms`·`approved_by:`·`plan_sha256`·`allowed_actions`·`EXECUTION_APPROVAL_ACTION_NOT_ALLOWED` | 술어 FAIL | PP(기준선 실패) |

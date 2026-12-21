@@ -12,7 +12,7 @@
 
 ## 전송 (transport)
 - 메인 → 서브: provider-neutral 요청을 메인 `agent_control` adapter가 SSH·native CLI로 변환한다.
-  Claude Code/claude-sub와 Codex는 같은 역할·업무·승인 계약을 따르되 도구 승인·OS sandbox는 다른 집행 표면이다.
+  Claude Code/claude-sub, Codex, agy는 같은 역할·업무·승인 계약을 따르되 도구 승인·OS sandbox는 다른 집행 표면이다.
   실제 호출 옵션이 정본이며 과거 문서의 permission mode 예제를 현재 실행으로 간주하지 않는다.
   권한 부족은 `input-required` 리포트로 돌린다. 셸 래퍼·다른 provider·권한 완화로 우회하지 않는다.
 - **HTTP health·스모크 점검은 정본 런처로** 한다: `bash skills/vllm-recipe-explorer/scripts/functional_smoke.sh --base-url http://127.0.0.1:<PORT> --model <served_model_name>`(대기·폴링은 정본 서빙·벤치 스크립트 안에 있다). 호스트 `python3`·`python` 과 직접 `curl`/`wget` 은 거부된다(plan_26121209 — 인터프리터는 삭제 우회 통로다). 그 거부는 HITL 사유가 아니며 재시도·우회하지 않는다. 승인된 정본 서빙·벤치 스크립트가 선언된 서비스 endpoint에 수행하는 내부 health·metrics·추론 HTTP 호출은 그 업무의 구현으로 허용한다. 컨테이너 안 python 은 그 컨테이너의 업무다(호스트 인터프리터가 아니다).
@@ -35,7 +35,7 @@
   폐기됐다. 표가 실측 없이 정본 행세를 했고 교정하는 코드가 없었다. 필요하다고 보는 예산이 있으면
   리포트 `budget_recommendation`에 해당 하네스가 지원하는 단위와 근거로 제안하라(배정은 메인이 한다).
   예산은 비용 노브이지 hang 노브가 아니다. 매달림은 `timeout_seconds` 가 잡는다(scope ⊥ budget).
-- **한 번의 실행 예산 소진은 과업 종료가 아니다.** 그 실행을 끝내기 전에 가능한 체크포인트·부분 산출물·진행 중 명령과 서비스를 리포트에 남긴다. 정상 인계는 `status=input-required`, `budget_outcome=exhausted`로 보고하며 완료나 권한 요청으로 꾸미지 않는다. native-turn 사용량은 실제 관측됐을 때만 적고 Codex 완료 이벤트를 Claude 턴으로 세지 않는다.
+- **한 번의 실행 예산 소진은 과업 종료가 아니다.** 그 실행을 끝내기 전에 가능한 체크포인트·부분 산출물·진행 중 명령과 서비스를 리포트에 남긴다. 정상 인계는 `status=input-required`, `budget_outcome=exhausted`로 보고하며 완료나 권한 요청으로 꾸미지 않는다. native-turn 사용량은 실제 관측됐을 때만 적고 Codex·agy 완료 이벤트를 Claude 턴으로 세지 않는다.
   상위 오케스트레이터는 같은 승인 범위에서 남은 작업·동일 단계 실측·소진 원인·서브의 근거 있는 제안으로 다음 실행 예산을 동적으로 편성하고 체크포인트를 이어받는다. 같은 값은 그 판단 결과가 같은 경우 가능하며 고정 반복 규칙이 아니다. 작업을 처음부터 반복하지 않는다. 메인 자체가 워커일 때도 같다. 호출 횟수만으로 중단하거나 증액 승인을 요구하지 않는다. 부분 산출물은 `artifacts`에 남기고 다음 워커는 기존 명령·서비스가 살아 있는지 먼저 확인한다.
 - **답을 기다려야 하면 실패가 아니라 `input-required`** 다. `hitl.needed=true` + `hitl.request_id` 를 담아
   끝내라, 메인이 답을 실어 **같은 provider·대상·권한에 결속된 세션을 재개**한다. 하네스를 바꾸면 새 native 세션에서 기존 아티팩트를 잇는다.
@@ -115,7 +115,7 @@ bash skills/wiki-desk/rust/launch.sh wiki-desk sync --apply                     
   - 종료 4(forbidden): 시스템 바닥·홈과 자격 경로·작업공간·NAS 루트다. 승인 경로가 없다. 실행하지 않고 리포트에 사유를 적는다.
 - 보류한 단계는 리포트 `held_steps[]`에 `{step_id, hold_reason: "rm_approval_pending", denied_command, predicate: {path, expect: "absent", observed, source: "self"}}`로 적는다. `denied_command` 는 scoped_rm 명령 그대로다. `observed`는 리포트 직전에 네가 직접 확인한 대상 상태이며 값은 `"present"` 또는 `"absent"` 둘 중 하나다(그 밖의 낱말은 스키마 위반으로 리포트 전체가 거부된다). `artifacts[].kind` 도 스키마 enum 의 값만 쓴다 — 해당하는 kind 가 없으면 그 항목을 넣지 않는다. 기능이 끝나고 끝의 정리 삭제만 남았으면 `cleanup_only: true`를 붙인다.
 - 이번 턴에 권한 거부가 하나라도 있었으면 `denial_class`를 적는다. deny 규칙에 걸렸으면 `deny_rule_match`, allow 에 없어서 막혔으면 `allow_missing`, 작업 디렉터리 밖 경로라서 막혔으면 `outside_workdir`다. 빠뜨리면 메인 감독자가 그 셀을 '교훈 미분류'로 보류한다.
-- 권한 파일(`.claude/settings.local.json`·`.codex/**`·`.claude/permission_staging/**`)은 사람이 설치한다. 너는 읽고 대조만 한다. 대조는 `bash skills/terraforming_node/scripts/harness_permission_probe.sh --permission-drift --workspace <네 작업공간> --topology <topology>` 이고, 결과를 testlog 로 발행한다(wider·differs·no_staging 이면 그 경로를 쓰는 단계를 보류하고 input-required 로 올린다).
+- 권한 파일(`.claude/settings.local.json`·`.codex/**`·`.agents/agy-settings.local.json`·`.agents/hooks.json`·`permission_staging/**`)은 사람이 설치한다. 너는 읽고 대조만 한다. 대조는 `bash skills/terraforming_node/scripts/harness_permission_probe.sh --permission-drift --workspace <네 작업공간> --topology <topology>` 이고, 결과를 testlog 로 발행한다(wider·differs·no_staging 이면 그 경로를 쓰는 단계를 보류하고 input-required 로 올린다).
 
 ## 경계 (B3 Surgical)
 <!-- MODE:a2a-agent -->

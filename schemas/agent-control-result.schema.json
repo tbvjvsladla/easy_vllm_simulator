@@ -30,11 +30,12 @@
       ]
     },
     "provider": {
-      "description": "Inner harness identity. v1 is Claude Code; v2 is Codex CLI.",
+      "description": "Inner harness identity. v1 is Claude Code; v2 is Codex CLI or AGY.",
       "type": "string",
       "enum": [
         "claude_code",
-        "codex_cli"
+        "codex_cli",
+        "agy"
       ]
     },
     "intent": {
@@ -330,7 +331,7 @@
           "const": 2
         },
         "provider": {
-          "const": "codex_cli"
+          "enum": ["codex_cli", "agy"]
         }
       },
       "required": [
@@ -406,7 +407,7 @@
           "const": 2
         },
         "provider": {
-          "const": "codex_cli"
+          "enum": ["codex_cli", "agy"]
         }
       },
       "required": [
@@ -496,7 +497,7 @@
           "const": 2
         },
         "provider": {
-          "const": "codex_cli"
+          "enum": ["codex_cli", "agy"]
         }
       },
       "required": [
@@ -574,7 +575,7 @@
           "const": 2
         },
         "provider": {
-          "const": "codex_cli"
+          "enum": ["codex_cli", "agy"]
         }
       },
       "required": [
@@ -651,6 +652,40 @@
         },
         "provider": {
           "const": "codex_cli"
+        }
+      },
+      "required": [
+        "raw_exit_code",
+        "execution_started",
+        "usage",
+        "failure_evidence",
+        "raw_events"
+      ]
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "timeout"
+        },
+        "exit_code": {
+          "const": 124
+        },
+        "model_used": {
+          "maxItems": 1
+        },
+        "reason_codes": {
+          "const": [
+            "TIMEOUT"
+          ]
+        },
+        "output": {
+          "const": null
+        },
+        "schema_version": {
+          "const": 2
+        },
+        "provider": {
+          "const": "agy"
         }
       },
       "required": [

@@ -19,9 +19,9 @@ fn skill() -> PathBuf {
     std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap()
 }
 
-/// The repository root (`skills/terraforming_node` → three levels up).
+/// The repository root (`skills/terraforming_node` → two levels up).
 fn root() -> PathBuf {
-    skill().join("../../..").canonicalize().unwrap()
+    skill().join("../..").canonicalize().unwrap()
 }
 
 struct Scratch(PathBuf);

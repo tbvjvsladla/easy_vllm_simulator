@@ -1033,7 +1033,7 @@ pub fn continuation_budget_preview(
 ) -> Res<(String, String)> {
     let runner = &ladder[next_runner_index(doc, ladder)];
     let provider = provider_of(runner);
-    if provider == "codex_cli" {
+    if matches!(provider.as_str(), "codex_cli" | "agy") {
         let previous = last.cloned().unwrap_or_else(pv::empty);
         let allocation = g(&previous, "timeout_seconds_allocated");
         let allocation = match pv::int(allocation) {
@@ -1061,7 +1061,7 @@ pub fn continuation_budget_preview(
             None => "미선언".into(),
         };
         let mut flags = "--timeout-seconds/--budget-source 와 --resume".to_string();
-        if ladder.iter().any(|r| provider_of(r) != "codex_cli") {
+        if ladder.iter().any(|r| provider_of(r) == "claude_code") {
             flags +=
                 " (혼합 사다리의 Claude fallback용 --max-turns 도 선언 · Codex native turn 아님)";
         }
@@ -2073,7 +2073,9 @@ pub fn denial_record(result: &V, provider: &V) -> V {
     let denied = pv::contains_str(g(result, "reason_codes"), "PERMISSION_DENIED");
     let block = denial_block(result);
     let listed = pv::st(&block).map(|b| b.lines().filter(|l| l.starts_with("  - ")).count() as i64);
-    let (count, source) = if is(provider, "codex_cli") {
+    let (count, source) = if is(provider, "agy") && denied {
+        (g(g(result, "failure_evidence"), "permission_denials").clone(), "provider_reported")
+    } else if is(provider, "codex_cli") {
         (V::Null, "unreported")
     } else if let Some(n) = listed.filter(|n| *n > 0) {
         (pv::i(n), "provider_reported")
@@ -3271,7 +3273,7 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
             return decision(
                 "popup",
                 &format!(
-                    "권한면 미설치({PROVISIONING_MISSING}; {}) — 서브에 설치된 권한 파일이 메인 렌더와 다르다. 사람이 서브에 직접 접속해 .claude/permission_staging/<topology>/ 를 설치한 뒤 명시적으로 재개한다 · 러너 회전·자동 재발급 ✗",
+                    "권한면 미설치({PROVISIONING_MISSING}; {}) — 서브에 설치된 권한 파일이 메인 렌더와 다르다. 사람이 서브에 직접 접속해 permission_staging/<topology>/ 를 설치한 뒤 명시적으로 재개한다 · 러너 회전·자동 재발급 ✗",
                     py_str(g(g(lastatt, "failure_evidence"), "detail"))
                 ),
             );

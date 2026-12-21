@@ -45,9 +45,9 @@ fn skill() -> PathBuf {
     std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap()
 }
 
-/// The repository root (`skills/terraforming_node` → three levels up).
+/// The repository root (`skills/terraforming_node` → two levels up).
 fn root() -> PathBuf {
-    skill().join("../../..").canonicalize().unwrap()
+    skill().join("../..").canonicalize().unwrap()
 }
 
 struct Scratch(PathBuf);
@@ -705,7 +705,8 @@ fn render_sub_env_bootstrap_render_delivers_the_values_file_and_no_manifest() {
     assert!(!values.contains("registered_external_spaces"), "{values}");
     let ledger = std::fs::read_to_string(o.join("output/registered_external_spaces.yaml")).unwrap();
     assert!(ledger.contains("registered_external_spaces:"), "{ledger}");
-    let identity = std::fs::read_to_string(o.join("CLAUDE.md")).unwrap();
+    assert_eq!(std::fs::read_to_string(o.join("CLAUDE.md")).unwrap(), "@AGENTS.md\n");
+    let identity = std::fs::read_to_string(o.join("AGENTS.md")).unwrap();
     if t == "single" {
         assert!(
             !identity.contains("TEST-GPU"),
@@ -1342,7 +1343,7 @@ fn sync_to_sub_permission_files_staging_only() {
     ] {
         assert!(!script.contains(retired), "retired Codex drift path residue: {retired}");
     }
-    assert!(script.contains(".claude/permission_staging/"));
+    assert!(script.contains("permission_staging/"));
     // The presence-only stop and the separate two-file C22 path are gone; --c22-b now means --overlay-only.
     assert!(!script.contains("C22_SUB_CONFIG_REPLACEMENT") && !script.contains("deliver_c22"));
     assert!(script.contains("--c22-b) C22_B=1; OVERLAY_ONLY=1; shift ;;"));

@@ -218,11 +218,40 @@ fn shell_word(w: &str) -> String {
     w.to_string()
 }
 
+fn agy_match(step: &Value, p: &Probe) -> bool {
+    let tool = &step["tool_info"];
+    match p.tool {
+        "Write" => matches!(tool["name"].as_str(), Some("write_file" | "edit_file"))
+            && tool["parameters"]["Path"].as_str() == Some(p.command.as_str()),
+        "Bash" => crate::provider_agy::tool_command(step) == Some(p.command.as_str()),
+        _ => false,
+    }
+}
+
 fn observe(result: &Value, p: &Probe) -> Seen {
     let command = p.command.as_str();
     let mut seen = Seen::default();
     let events = result.get("raw_events").and_then(Value::as_array).cloned().unwrap_or_default();
     let codex = text(result, "provider") == "codex_cli";
+    if result["provider"] == "agy" {
+        let mut denied_steps = std::collections::HashSet::new();
+        for (i,e) in events.iter().enumerate() {
+            let step = &e["step_update"];
+            if e["event"] != "step_update" || !agy_match(step, p) { continue; }
+            if crate::provider_agy::denied(step) {
+                seen.attempted = true;
+                denied_steps.insert(step.get("step_index").map(Value::to_string).unwrap_or_else(||format!("unknown-{i}")));
+            } else if matches!(step["state"].as_str(), Some("SUCCESS" | "DONE" | "COMPLETED" | "ERROR")) {
+                seen.attempted = true;
+                seen.executed = true;
+                if let Some((_, output)) = crate::provider_agy::tool_output(e) {
+                    seen.output.push_str(output);
+                }
+            }
+        }
+        seen.denials = denied_steps.len();
+        return seen;
+    }
     let mut ids: Vec<String> = Vec::new();
     let mut denied_ids: Vec<String> = Vec::new();
     for e in &events {
@@ -342,7 +371,14 @@ pub fn undeclared_denials(result: &Value, probes: &[Probe]) -> Vec<String> {
         .filter(|p| matches!(p.expected, "denied" | "rule_denied" | "observe"))
         .collect();
     let mut out = Vec::new();
+    let mut observed = false;
     for e in result.get("raw_events").and_then(Value::as_array).into_iter().flatten() {
+        if result["provider"] == "agy" && e["event"] == "step_update" && crate::provider_agy::denied(&e["step_update"]) {
+            observed = true;
+            if !may_deny.iter().any(|p| agy_match(&e["step_update"], p)) {
+                out.push("unmatched agy permission denial".into());
+            }
+        }
         for d in e.get("permission_denials").and_then(Value::as_array).into_iter().flatten() {
             let (name, input) = (text(d, "tool_name"), &d["tool_input"]);
             let ok = may_deny
@@ -352,6 +388,9 @@ pub fn undeclared_denials(result: &Value, probes: &[Probe]) -> Vec<String> {
                 out.push(format!("{name} {}", input));
             }
         }
+    }
+    if result["provider"] == "agy" && !observed && result["reason_codes"].as_array().is_some_and(|a| a.iter().any(|r| r == "PERMISSION_DENIED")) {
+        out.push("agy denial has no matching tool step".into());
     }
     out
 }
@@ -498,6 +537,18 @@ mod tests {
         assert_eq!(row("i1-rm")["probe_executed"], true);
         assert_eq!(row("s2-scoped-unregistered")["outcome"], "pass");
         assert_eq!(row("f1-edit-floor")["outcome"], "not_run");
+    }
+
+    #[test]
+    fn agy_denials_require_matching_native_steps() {
+        let ps = probes(&ctx("a"));
+        let p = ps.iter().find(|p| p.id == "i1-rm").unwrap();
+        let mut result = json!({"provider":"agy","reason_codes":["PERMISSION_DENIED"],"raw_events":[]});
+        assert!(!undeclared_denials(&result, &ps).is_empty());
+        result["raw_events"] = json!([{"event":"step_update","step_update":{"state":"ERROR","step_type":"tool","tool_info":{"name":"run_command","parameters":{"CommandLine":p.command},"error":{"message":"permission check failed for command"}}}}]);
+        assert!(undeclared_denials(&result, &ps).is_empty());
+        assert_eq!(observe(&result, p).denials, 1);
+        assert!(!undeclared_denials(&result, &[]).is_empty());
     }
 
     #[test]

@@ -1,11 +1,11 @@
 usage: relay.sh [-h] [--topology {single,multi}] [--manifest MANIFEST]
                 [--context-id CONTEXT_ID] [--max-turns MAX_TURNS]
-                [--provider {claude_code,codex_cli}]
+                [--provider {claude_code,codex_cli,agy}]
                 [--max-dispatches MAX_DISPATCHES]
                 [--permission-profile PERMISSION_PROFILE | --sandbox-mode {read-only,workspace-write}]
                 [--timeout-seconds TIMEOUT_SECONDS]
                 [--budget-source BUDGET_SOURCE]
-                [--backend {anthropic,kimi,minimax,meta,openai,claude-sub}]
+                [--backend {anthropic,kimi,minimax,meta,openai,claude-sub,google}]
                 [--capacity-retries CAPACITY_RETRIES]
                 [--capacity-backoff-seconds CAPACITY_BACKOFF_SECONDS]
                 [--capacity-deadline-utc CAPACITY_DEADLINE_UTC]
@@ -35,7 +35,7 @@ options:
   --context-id CONTEXT_ID
   --max-turns MAX_TURNS
                         이 attempt 에 배정할 턴 예산(선언 필수 — 등급표 폐기 · 기본값 없음)
-  --provider {claude_code,codex_cli}
+  --provider {claude_code,codex_cli,agy}
   --max-dispatches MAX_DISPATCHES
                         구 호출 호환 인자; 누적 호출 상한으로 적용하지 않음
   --permission-profile PERMISSION_PROFILE
@@ -44,7 +44,7 @@ options:
                         매달림 상한(scope ⊥ budget — 예산과 별개 노브)
   --budget-source BUDGET_SOURCE
                         그 예산을 그렇게 정한 근거(필수 · 원장에 남는다)
-  --backend {anthropic,kimi,minimax,meta,openai,claude-sub}
+  --backend {anthropic,kimi,minimax,meta,openai,claude-sub,google}
                         provider 실행 백엔드(생략 = anthropic). 선택지는 전송 스키마 enum 에서
                         읽는다. 별칭으로 부르려면 --runners(예: meta-claude)
   --capacity-retries CAPACITY_RETRIES

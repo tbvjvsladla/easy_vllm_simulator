@@ -227,6 +227,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
         let staged = permission_staging_dir(&g(&ph, "TOPOLOGY"))?;
         let staged_settings = format!("{staged}/{STAGED_CLAUDE_SETTINGS}");
         let staged_codex = format!("{staged}/{STAGED_CODEX_CONFIG}");
+        if read_text(&pj(&out, "CLAUDE.md"))? != "@AGENTS.md\n" { return Err(sys("invalid Claude import")); }
         let mut base_expect: Vec<String> = [
             "CLAUDE.md",
             "AGENTS.md",
@@ -353,7 +354,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let a2a_marks = ["A2A 원격 에이전트", "AgentCard"];
     let r5: Res<()> = (|| {
         render_tree(ctx, &ph5, &out5, false, None, None)?;
-        let claude_single = read_text(&pj(&out5, "CLAUDE.md"))?;
+        let claude_single = read_text(&pj(&out5, "AGENTS.md"))?;
         let ray_marks = [
             "slave(Ray worker)",
             "Ray head",
@@ -390,7 +391,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
         let (ph5m, _) = phs(&data5m)?;
         let out5m = pj(&tmp, "sub_provision_multi_persona");
         render_tree(ctx, &ph5m, &out5m, false, None, None)?;
-        let claude_multi = read_text(&pj(&out5m, "CLAUDE.md"))?;
+        let claude_multi = read_text(&pj(&out5m, "AGENTS.md"))?;
         let c5b = claude_multi.contains("slave(Ray worker)")
             && !a2a_marks.iter().any(|m| claude_multi.contains(m))
             && !claude_multi.contains("<!-- MODE:");
@@ -423,7 +424,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
             let o = pj(&tmp, &format!("perm_{topo}"));
             render_tree(ctx, &p, &o, false, None, None)?;
             let staged = permission_staging_dir(topo)?;
-            let files = [STAGED_CLAUDE_SETTINGS, STAGED_CODEX_CONFIG, STAGED_MANAGED_SETTINGS, STAGED_CODEX_RULES];
+            let files = [STAGED_CLAUDE_SETTINGS, STAGED_CODEX_CONFIG, STAGED_MANAGED_SETTINGS, STAGED_CODEX_RULES, "agy/agy-settings.local.json", "agy/hooks.json"];
             let mut bytes = Vec::new();
             for f in files {
                 bytes.push(read_bytes(&pj(&o, &format!("{staged}/{f}")))?);

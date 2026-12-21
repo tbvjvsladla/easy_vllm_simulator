@@ -88,7 +88,7 @@ fn spec(backends: &'static [&'static str]) -> &'static Spec {
         store(&["--manifest"]),
         store(&["--context-id"]),
         store(&["--max-turns"]).int(),
-        store(&["--provider"]).choices(&["claude_code", "codex_cli"]),
+        store(&["--provider"]).choices(&["claude_code", "codex_cli", "agy"]),
         store(&["--max-dispatches"]).int(),
         store(&["--permission-profile"]).group(1),
         store(&["--sandbox-mode"])

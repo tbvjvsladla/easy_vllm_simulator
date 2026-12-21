@@ -23,7 +23,7 @@ C22 메인 호출은 설치된 프로필과 정본 및 실제 작업공간 경�
 `c22-b-sub`가 붙는다. 쓰기 루트는 `sub_node/write_roots.tsv` 한 곳에 선언하며, Claude `Edit(...)` 규칙과
 이 프로필이 둘 다 그 선언에서 렌더된다. Codex 항목은 디렉터리만 렌더하고, 파일 행은 Claude 에만 간다.
 기본값은 여전히 `:danger-full-access`이며, 이 프로필은 `--permission-profile c22-b-sub`로 명시할 때만 쓰인다.
-서브의 이 설정은 오버레이가 활성 경로에 쓰지 않는다. 렌더본은 `.claude/permission_staging/<topology>/`에만
+서브의 이 설정은 오버레이가 활성 경로에 쓰지 않는다. 렌더본은 `permission_staging/<topology>/`에만
 배달되고, 사람이 서브에 접속해 활성 경로로 설치한다(아래 §서브 권한면 사람 설치 · plan_26121207).
 옛 설치본 해시 승인 경로(`--accept-codex-config`·`STOP(CODEX_SUB_CONFIG_DRIFT)`)는 은퇴했다.
 `--c22-b`는 승인 소스 커밋을 고정하는 `--overlay-only` 별칭이다(plan_26120822_41_18).
@@ -44,7 +44,7 @@ main/sub 정체성과 업무 권한의 권위는 manifest, `node_role_contract`,
 노드 오케스트레이터·캠페인 계약이다. 전체 접근은 서브의 메인 소유 파일 수정·무단 스캔·원격 git push·
 무승인 모델 다운로드·sudo·hint 발행을 허가하지 않는다. 기존 지침·rules·managed 정책을 그대로 따른다.
 Codex의 OS 파일 차단으로 역할 경계를 증명한다고 주장하지 않는다. Claude의 기존 tool allow/deny 계약은
-그대로이며 두 하네스의 실제 실행 증거를 구분한다.
+그대로이며 세 하네스의 실제 실행 증거를 구분한다.
 
 ## 설치와 검증 순서
 
@@ -65,7 +65,7 @@ Rust 신규/변경 환경은 [Rust 실행환경](rust_runtime.md)을 함께 적�
    사용한다. 운영 relay 위임은 권한 인자를 생략하고 설치값 파생에 맡긴다(아래 §호출자 평면). 읽기 전용 discovery는 기존 `--sandbox-mode read-only`를 명시적으로 선택할 수 있지만,
    그 성공으로 운영 권한을 입증하지 않는다. CLI 옵션 정본은 각 스크립트 `--help`다.
    예산은 provider 의 계약을 따른다. Claude 는 turn 예산을 선언하고(`--max-turns` 없으면 거부 · 등급표 없음),
-   Codex 는 wall-time provider 라 `--max-turns` 를 주지 않는다(주면 거부).
+   Codex와 agy는 wall-time provider 라 `--max-turns` 를 주지 않는다(주면 거부).
    ```bash
    bash skills/terraforming_node/scripts/bootstrap_canary.sh --topology <t> --phase permissions --target sub \
        --provider claude_code --model <m> --max-turns <N> --timeout-seconds <S> --budget-source "<근거>" --invoke
@@ -109,8 +109,8 @@ role contract 가 바뀐 때)에만 있다. 하네스가 안정된 뒤의 **런�
 전환)은 원장 변경과 A2A 배달만으로 효력을 내며 사람의 설치·bash 명령이 0 이다. 브랜치는 보이는 스킬과 헌법 특화층만
 바꾸고 권한은 바꾸지 않는다.
 
-서브의 권한 파일은 **사람이 설치한다**. 렌더는 `.claude/permission_staging/<topology>/`(`settings.local.json` ·
-`managed-settings.json` · `codex/config.toml` · `codex/rules/sub.rules`)에만 결과를 두고, 오버레이와 에이전트는 활성 경로
+서브의 권한 파일은 **사람이 설치한다**. 렌더는 `permission_staging/<topology>/`(`settings.local.json` ·
+`managed-settings.json` · `codex/config.toml` · `codex/rules/sub.rules` · `agy/agy-settings.local.json` · `agy/hooks.json`)에만 결과를 두고, 오버레이와 에이전트는 활성 경로
 (`.claude/settings.local.json` · `.codex/**` · `/etc/claude-code/managed-settings.json`)에 쓰지 않는다. 두 토폴로지의
 스테이징은 **같은 바이트**다(두 토폴로지 쓰기 루트의 합집합 · 빌드킷은 경로로 갈림: `output/single/` 빌드파일 allow,
 `output/multi/` 빌드파일 deny · WebSearch·WebFetch·hints/.drafts 정적 allow · Codex C22 서브 프로필 상시 · 등록 공간 행 없음).
@@ -159,12 +159,12 @@ role contract 가 바뀐 때)에만 있다. 하네스가 안정된 뒤의 **런�
 - **빌드 설치 순서**(사람 · 서브에 직접 접속 · 하네스 개정 때만).
   1. 메인이 렌더·오버레이 배달을 마친 것을 확인한다(원장·`space_gate.sh`·스테이징 포함). 서브에서
      `bash skills/terraforming_node/scripts/build_rust_packages.sh` 로 `space_gate` 를 포함한 실행파일을 빌드한다.
-  2. 서브에서 활성본과 스테이징을 비교한다: `diff -u .claude/settings.local.json .claude/permission_staging/<t>/settings.local.json`
+  2. 서브에서 활성본과 스테이징을 비교한다: `diff -u .claude/settings.local.json permission_staging/<t>/settings.local.json`
      (Codex 두 파일 · managed 도 같은 방식).
-  3. 설치한다: `install -m 0644 .claude/permission_staging/<t>/settings.local.json .claude/settings.local.json` ·
-     `install -m 0644 .claude/permission_staging/<t>/codex/config.toml .codex/config.toml` ·
-     `install -m 0644 .claude/permission_staging/<t>/codex/rules/sub.rules .codex/rules/sub.rules` ·
-     `sudo install -m 0644 .claude/permission_staging/<t>/managed-settings.json /etc/claude-code/managed-settings.json`(hook 포함).
+  3. 설치한다: `install -m 0644 permission_staging/<t>/settings.local.json .claude/settings.local.json` ·
+     `install -m 0644 permission_staging/<t>/codex/config.toml .codex/config.toml` ·
+     `install -m 0644 permission_staging/<t>/codex/rules/sub.rules .codex/rules/sub.rules` ·
+     `sudo install -m 0644 permission_staging/<t>/managed-settings.json /etc/claude-code/managed-settings.json`(hook 포함).
   4. drift 자기검사: `bash skills/terraforming_node/scripts/harness_permission_probe.sh --permission-drift --workspace <W> --topology <t>`.
      wider·differs·no_staging·not_built 는 그 경로 fail-closed(exit 1)다. narrower·not_installed 는 경고와 설치 요청이다.
      managed 의 권한 규칙은 감지만 하고, `space_gate` 행은 빌드·hook 설치를 본다. 서브는 결과를 testlog 로 발행하고 메인은
@@ -175,11 +175,11 @@ role contract 가 바뀐 때)에만 있다. 하네스가 안정된 뒤의 **런�
      (`urn:easy-vllm:ext:permission-surface:v1`)의 역량을 unknown → available/unavailable 로 바꾼다. 브랜치를 바꿔도 실측은 유지된다.
   6. 권한면이 바뀐 뒤의 위임은 새 native 세션으로 시작한다(resume ✗).
 - **런타임 조작**(사람 설치 0). 등록·칸 조정·해제는 메인 `space_ledger.sh` → 렌더 → 오버레이 배달로 끝난다. 브랜치 전환은
-  메인이 A2A 로 지시하고 서브가 체크아웃한다. 둘 다 설치본 sha256 을 바꾸지 않으며 drift 는 match 를 유지한다.
+  메인이 A2A 로 지시하고 서브가 체크아웃한다. 둘 다 설치 파일을 바꾸지 않으며 drift 는 match 를 유지한다.
 - **메인 권한면**(사람 · 메인에서 · plan_26121214 대상 밖). 메인도 같은 원장의 자기 항목을 쓴다. `space_ledger.sh --render-main-staging`
-  이 `.claude/permission_staging/main/settings.local.json`(비추적)을 만들고, 사람이 diff 를 보고
-  `install -m 0644 .claude/permission_staging/main/settings.local.json .claude/settings.local.json` 로 설치한다(활성본이
-  있으면 사람이 병합한다). 대조는 `harness_permission_probe.sh --permission-drift --workspace . --surface claude`.
+  이 `permission_staging/main/settings.local.json`(비추적)을 만들고, 사람이 diff 를 보고
+  `install -m 0644 permission_staging/main/settings.local.json .claude/settings.local.json` 로 설치한다(활성본이
+  있으면 사람이 병합한다). 대조는 `harness_permission_probe.sh --permission-drift --workspace "$PWD" --topology main`.
 - **설치 전**. 카드 역량은 unknown(설치 회수물 없음)이다. relay 는 그 역량이 필요한 지시만 적격 필터로 배제하고
   (`capability_exclusions` · exit 3 · 러너 회전 ✗) 나머지 위임은 연다. 새 게이트·노드 전체 차단은 없다. 캠페인
   init·close 출력은 unknown 역량과 미해결 설치 요청 id 를 적고, resume-brief 는 `역량별 제외 N건` 을 센다.
@@ -217,3 +217,11 @@ Claude Code auto mode 분류기가 `--permission-profile :danger-full-access` �
 - **정적 전제**: `bash skills/terraforming_node/scripts/bootstrap_canary.sh --phase caller`, 추적 여부와 누락 규칙을 낸다(exit 0 = 충족 · 4 = 사람 설치 필요).
 - **검증**: 새 세션(auto mode)에서 에이전트가 권한 인자 없는 relay 위임을 직접 실행하고 거부 0 으로 서브 회신을 받는다.
   거부되면 그 출처(분류기·규칙·managed)와 원문을 기록하고 사람에게 올린다. 이 검증은 실제 위임 1회로 하며 별도 ready flag 를 만들지 않는다.
+
+## Antigravity CLI 설치와 검증
+
+메인에서는 `space_ledger.sh --render-main-staging`이 `permission_staging/main/`에 Claude 설정과 AGY 파일을 생성하고 Git HEAD의 Codex 설정과 규칙을 복사한다. 서브에서는 메인이 렌더한 `permission_staging/<topology>/`를 사용한다. 사람이 기존 설정과 차이를 검토한 뒤 스테이징의 `agy/agy-settings.local.json`과 `agy/hooks.json`을 각각 `.agents/agy-settings.local.json`과 `.agents/hooks.json`에 설치한다. 기존 훅을 임의로 덮어쓰지 않는다. 두 파일을 대조하고 설치한 훅에서 `space_gate`가 실행되는지 확인한다.
+
+`harness_permission_probe.sh --permission-drift --workspace "$PWD" --topology main`으로 메인을 검사한다. 서브에서는 `main`을 현재 토폴로지로 바꾼다. 미설치 파일은 종료 코드가 0이어도 설치 요청으로 남긴다.
+
+AGY 카나리는 `--provider agy --model gemini-4-neon-medium --timeout-seconds <S> --budget-source "<근거>"`를 사용한다. `print_timeout` 이후에는 이전 요청과 대상이 일치하고 확인된 대화 ID가 있을 때만 같은 세션에서 재개한다. 도구 권한 거부는 실행 결과와 따로 확인한다.

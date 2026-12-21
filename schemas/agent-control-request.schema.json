@@ -39,11 +39,12 @@
       ]
     },
     "provider": {
-      "description": "Inner harness identity. v1 is Claude Code; v2 is Codex CLI.",
+      "description": "Inner harness identity. v1 is Claude Code; v2 is Codex CLI or AGY.",
       "type": "string",
       "enum": [
         "claude_code",
-        "codex_cli"
+        "codex_cli",
+        "agy"
       ]
     },
     "intent": {
@@ -160,7 +161,8 @@
         "minimax",
         "meta",
         "openai",
-        "claude-sub"
+        "claude-sub",
+        "google"
       ]
     },
     "budget_unit": {
@@ -210,7 +212,7 @@
       "additionalProperties": false,
       "properties": {
         "provider": {
-          "const": "codex_cli"
+          "enum": ["codex_cli", "agy"]
         },
         "target": {
           "type": "object",
@@ -293,6 +295,20 @@
   },
   "oneOf": [
     {
+      "required": ["budget_unit"],
+      "properties": {
+        "schema_version": {"const": 2},
+        "provider": {"const": "agy"},
+        "backend": {"const": "google"},
+        "max_turns": {"const": null},
+        "sandbox_mode": {"enum": []},
+        "permission_profile": {"enum": []},
+        "capture_native_events": {"enum": []},
+        "allowed_commands": {"enum": []},
+        "c22_live_evidence": {"enum": []}
+      }
+    },
+    {
       "properties": {
         "schema_version": {
           "const": 1
@@ -300,6 +316,7 @@
         "provider": {
           "const": "claude_code"
         },
+        "backend": {"enum": ["anthropic", "kimi", "minimax", "meta", "openai", "claude-sub"]},
         "max_turns": {
           "type": "integer"
         },

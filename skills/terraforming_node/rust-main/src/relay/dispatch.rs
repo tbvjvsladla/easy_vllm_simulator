@@ -151,7 +151,7 @@ pub fn build_request(
     if !o.allowed_commands.is_empty() {
         set(&mut base, "allowed_commands", pv::strs(&o.allowed_commands));
     }
-    if o.provider == "codex_cli" {
+    if matches!(o.provider.as_str(), "codex_cli" | "agy") {
         let t = format!(
             "예산 단위는 wall_time 이며 native turn 제한은 없다. 시간 상한 {}초. max_turns_allocated=null 을 0턴이나 무제한 실행 승인으로 해석하지 마라. AGENTS.md와 그 문서가 지정한 정본을 읽고, 제공된 아티팩트에서 이어가라.\n{}",
             py_str(g(bud, "timeout_seconds")),
@@ -817,9 +817,9 @@ pub fn select_supervised_budget(a: &Args, doc: &V) -> Res<V> {
             &["controlled_local_deadline", "controlled_remote_deadline"],
         ),
     )?;
-    let only_codex = providers.len() == 1 && providers.contains("codex_cli");
+    let wall_time_only = !providers.is_empty() && providers.iter().all(|p| matches!(p.as_str(), "codex_cli" | "agy"));
     let mut turns = None;
-    if !only_codex {
+    if !wall_time_only {
         turns = Some(choose(
             "max_turns",
             a.max_turns,
@@ -830,7 +830,7 @@ pub fn select_supervised_budget(a: &Args, doc: &V) -> Res<V> {
         )?);
     }
     let source = format!("supervisor per-invocation: {}", reasons.join("; "));
-    if only_codex {
+    if wall_time_only {
         return declare(pv::opt_i(a.max_turns), pv::i(secs), &source, "wall_time");
     }
     declare(pv::opt_i(turns), pv::i(secs), &source, "native_turns")
@@ -1152,7 +1152,7 @@ pub fn bound_resume(doc: &V, declared: &str, request: &V) -> Res<(String, V)> {
             return Ok((declared.into(), V::Null));
         }
         return Err(Exit::msg(
-            "[relay] STOP: Codex resume has no recorded session binding",
+            "[relay] STOP: native resume has no recorded session binding",
         ));
     };
     let previous_provider = provider_of(&if truthy(g(&prior, "runner")) {
@@ -1177,7 +1177,7 @@ pub fn bound_resume(doc: &V, declared: &str, request: &V) -> Res<(String, V)> {
 
 pub fn declared_budget(a: &Args, timeout_seconds: Option<i64>, source: &str) -> Res<V> {
     let providers: std::collections::BTreeSet<String> = a.ladder.iter().map(provider_of).collect();
-    let unit = if providers.len() == 1 && providers.contains("codex_cli") {
+    let unit = if !providers.is_empty() && providers.iter().all(|p| matches!(p.as_str(), "codex_cli" | "agy")) {
         "wall_time"
     } else {
         "native_turns"
@@ -1655,7 +1655,7 @@ pub fn run_attempt_once(
     }
     let dispatch_id = pv::uuid4_hex();
     let mut bud = bud0.clone();
-    if provider == "codex_cli" {
+    if matches!(provider.as_str(), "codex_cli" | "agy") {
         set(&mut bud, "max_turns", V::Null);
         set(&mut bud, "budget_unit", s("wall_time"));
     } else {
@@ -1744,7 +1744,7 @@ pub fn run_attempt_once(
     }
     if let Some(r) = &resume {
         set(&mut req, "resume_session_id", s(r));
-        if provider == "codex_cli" {
+        if matches!(provider.as_str(), "codex_cli" | "agy") {
             set(&mut req, "resume_binding", binding.clone());
         }
     }
@@ -2517,7 +2517,7 @@ pub fn native_budget_exhaustion_ready(repo_root: &str, doc: &StoredJson) -> bool
         .cloned()
         .filter(truthy)
         .unwrap_or_else(pv::empty);
-    if !is(g(&last, "provider"), "claude_code")
+    if !is_any(g(&last, "provider"), &["claude_code", "agy"])
         || !is(g(&last, "end_reason"), "budget_exhausted")
         || !truthy(g(&last, "session_id"))
         || pv::is_false(g(&last, "resume_honored"))
@@ -2532,13 +2532,16 @@ pub fn native_budget_exhaustion_ready(repo_root: &str, doc: &StoredJson) -> bool
             load_dispatch_outcome(repo_root, &reservation_of(&last, &req)?, None).ok()?;
         Some(
             issued.equals(&req)
-                && is(g(&req, "provider"), "claude_code")
+                && eq(g(&req, "provider"), g(&last, "provider"))
                 && eq(&permission_binding(&req), g(&last, "session_binding"))
                 && eq(g(&result, "session_id"), g(&last, "session_id"))
                 && is(g(&result, "budget_outcome"), "exhausted")
-                && !items(g(&result, "reason_codes"))
-                    .iter()
-                    .any(|c| is_any(c, &["PERMISSION_DENIED", "TIMEOUT"])),
+                && if is(g(&last, "provider"), "agy") {
+                    is(g(g(&result, "failure_evidence"), "signal"), "print_timeout")
+                        && eq(g(&result, "reason_codes"), &pv::strs(&["TIMEOUT".to_string()]))
+                } else {
+                    !items(g(&result, "reason_codes")).iter().any(|c| is_any(c, &["PERMISSION_DENIED", "TIMEOUT"]))
+                },
         )
     })()
     .unwrap_or(false)

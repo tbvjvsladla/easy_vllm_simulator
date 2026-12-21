@@ -396,3 +396,5 @@ skills/adversarial-benchmark/config/guide-llm/*.yaml
 
 /runtime/
 !.claude/skills/
+
+/permission_staging/

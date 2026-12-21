@@ -950,7 +950,7 @@ fn sub_checks(repo: &Path, sub_text: &str) -> Result<Vec<Value>, PyError> {
     } else {
         String::new()
     };
-    let template = repo.join("skills/terraforming_node/sub_node/CLAUDE.template.md");
+    let template = repo.join("skills/terraforming_node/sub_node/AGENTS.template.md");
     let template_text = if template.is_file() {
         read_text(&template)?
     } else {

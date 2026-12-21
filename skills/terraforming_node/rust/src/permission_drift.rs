@@ -1,10 +1,10 @@
 //! The sub's permission drift self-check (plan_26121207 cell ⑦ · G3 · Q13 · Q14).
 //!
 //! `harness_permission_probe.sh --permission-drift --workspace W --topology T` compares the installed (active)
-//! permission files with the staging the main rendered for the active topology (`W/.claude/permission_staging/T/`).
+//! permission files with the staging the main rendered for the active topology (`W/permission_staging/T/`).
 //! Since plan_26121214 the sub's staging is the same bytes for both topologies (a branch switch is runtime, not an
 //! install), so the check matches on either branch once installed. `--surface claude` is the main's own Claude-only
-//! surface, staged at `W/.claude/permission_staging/main/` by `space_ledger.sh --render-main-staging` (no topology).
+//! surface, staged at `W/permission_staging/main/` by `space_ledger.sh --render-main-staging` (no topology).
 //! The human installs the staging; this check only reads.
 //!
 //! Per path:
@@ -170,7 +170,7 @@ pub fn check(workspace: &Path, topology: &str, managed_active: &Path) -> Value {
 /// [`check`], with the Codex rows only when `codex` (the main's staging is Claude-only: `--surface claude`,
 /// plan_26121209 R3).
 pub fn check_surfaces(workspace: &Path, topology: &str, managed_active: &Path, codex: bool) -> Value {
-    let staging = if codex { format!(".claude/permission_staging/{topology}") } else { ".claude/permission_staging/main".to_string() };
+    let staging = if codex { format!("permission_staging/{topology}") } else { "permission_staging/main".to_string() };
     let mut rows = Vec::new();
     let claude_pairs = [
         (ACTIVE_SETTINGS.rel.to_string(), ACTIVE_SETTINGS.at(workspace), format!("{staging}/settings.local.json"), false),
@@ -192,7 +192,9 @@ pub fn check_surfaces(workspace: &Path, topology: &str, managed_active: &Path, c
         };
         rows.push(row_v);
     }
-    let codex_pairs = if codex {
+    let codex_pairs = if codex && topology == "main" {
+        vec![(ACTIVE_CODEX_CONFIG, "codex/config.toml"), (RepoInput::node_installed(".codex/rules/main.rules"), "codex/rules/main.rules")]
+    } else if codex {
         vec![(ACTIVE_CODEX_CONFIG, "codex/config.toml"), (ACTIVE_CODEX_RULES, "codex/rules/sub.rules")]
     } else {
         Vec::new()
@@ -212,7 +214,26 @@ pub fn check_surfaces(workspace: &Path, topology: &str, managed_active: &Path, c
         rows.push(row(active_rel, &staged_rel, &v, detail, false));
     }
     if codex {
-        rows.push(space_gate_row(workspace, &managed_active, &workspace.join(format!("{staging}/managed-settings.json"))));
+        for name in ["agy-settings.local.json", "hooks.json"] {
+            let active = format!(".agents/{name}");
+            let staged = format!("{staging}/agy/{name}");
+            let expected = read(&workspace.join(&staged)).and_then(|b| json_of(&b));
+            let actual = read(&workspace.join(&active));
+            let verdict = match (expected, actual) {
+                (None, _) => "no_staging",
+                (Some(v), _) if name == "hooks.json" && hook_commands(&json!({"hooks":v["space_gate"]})).is_empty() => "no_staging",
+                (Some(v), _) if name != "hooks.json" && !v["permissions"]["deny"].is_array() => "no_staging",
+                (_, None) => "not_installed",
+                (Some(v), Some(bytes)) if json_of(&bytes).as_ref() == Some(&v) => "match",
+                _ => "differs",
+            };
+            rows.push(row(&active, &staged, verdict, Value::Null, false));
+        }
+        if topology != "main" {
+            rows.push(space_gate_row(workspace, managed_active, &workspace.join(format!("{staging}/managed-settings.json"))));
+        } else if !std::fs::read(workspace.join(SPACE_GATE_BIN)).is_ok_and(|b| b.starts_with(b"\x7fELF")) {
+            rows.push(row("space_gate", SPACE_GATE_BIN, "not_built", Value::Null, false));
+        }
     }
     let blocking: Vec<Value> = rows
         .iter()
@@ -228,7 +249,7 @@ pub fn check_surfaces(workspace: &Path, topology: &str, managed_active: &Path, c
         "schema_version": 1,
         "topology": topology,
         "staging": staging,
-        "surfaces": if codex { json!(["claude", "codex"]) } else { json!(["claude"]) },
+        "surfaces": if codex { json!(["claude", "codex", "agy"]) } else { json!(["claude"]) },
         "rows": rows,
         "fail_closed_paths": blocking,
         "install_request_paths": request,
@@ -249,20 +270,20 @@ pub fn main(args: &[String]) -> i32 {
             ("--managed", Some(v)) => managed = v.clone(),
             ("--surface", Some(v)) if v == "claude" || v == "all" => codex = v == "all",
             _ => {
-                eprintln!("usage: harness_permission_probe.sh {FLAG} --workspace ABS --topology single|multi [--managed PATH] [--surface claude|all]");
+                eprintln!("usage: harness_permission_probe.sh {FLAG} --workspace ABS --topology main|single|multi [--managed PATH] [--surface claude|all]");
                 return 2;
             }
         }
         i += 2;
     }
-    let usage = || eprintln!("usage: harness_permission_probe.sh {FLAG} --workspace ABS (--topology single|multi | --surface claude) [--managed PATH] [--surface claude|all]");
+    let usage = || eprintln!("usage: harness_permission_probe.sh {FLAG} --workspace ABS (--topology main|single|multi | --surface claude) [--managed PATH] [--surface claude|all]");
     let Some(ws) = ws else {
         usage();
         return 2;
     };
     // The sub's surfaces need the active topology; the main's Claude-only surface has none (plan_26121214).
     let t = match (topology, codex) {
-        (Some(t), _) if matches!(t.as_str(), "single" | "multi") => t,
+        (Some(t), _) if matches!(t.as_str(), "main" | "single" | "multi") => t,
         (None, false) => "main".to_string(),
         _ => {
             usage();
@@ -324,7 +345,7 @@ mod tests {
     fn report_paths_and_exit_classes() {
         let d = std::env::temp_dir().join(format!("perm-drift-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let st = d.join(".claude/permission_staging/single");
+        let st = d.join("permission_staging/single");
         std::fs::create_dir_all(st.join("codex/rules")).unwrap();
         std::fs::create_dir_all(ACTIVE_CODEX_RULES.at(&d).parent().unwrap()).unwrap();
         let staged = settings(&["Bash(mv:*)"], &["Bash(rm:*)"], &[]);
@@ -334,6 +355,12 @@ mod tests {
         std::fs::write(st.join("managed-settings.json"), staged_managed.to_string()).unwrap();
         std::fs::write(st.join("codex/config.toml"), "a = 1\n").unwrap();
         std::fs::write(st.join("codex/rules/sub.rules"), "r\n").unwrap();
+        std::fs::create_dir_all(st.join("agy")).unwrap();
+        std::fs::create_dir_all(d.join(".agents")).unwrap();
+        std::fs::create_dir_all(d.join(".claude")).unwrap();
+        let hooks = json!({"space_gate":staged_managed["hooks"]}).to_string();
+        std::fs::write(st.join("agy/hooks.json"), &hooks).unwrap();
+        std::fs::write(st.join("agy/agy-settings.local.json"), staged.to_string()).unwrap();
         let managed = d.join("managed.json");
         let gate_row = |r: &Value| r["rows"].as_array().unwrap().iter().find(|x| x["path"] == "space_gate").unwrap()["verdict"].clone();
         // The space gate is not built: fail-closed (its hook would answer nothing · plan_26121214).
@@ -346,7 +373,12 @@ mod tests {
         // Nothing installed: requests, no fail-closed path.
         let r = check(&d, "single", &managed);
         assert!(r["fail_closed_paths"].as_array().unwrap().is_empty());
-        assert_eq!(r["install_request_paths"].as_array().unwrap().len(), 4);
+        assert_eq!(r["install_request_paths"].as_array().unwrap().len(), 6);
+        std::fs::write(d.join(".agents/hooks.json"), "{}").unwrap();
+        assert_eq!(check(&d,"single",&managed)["fail_closed_paths"],json!([".agents/hooks.json"]));
+        std::fs::write(d.join(".agents/hooks.json"), hooks).unwrap();
+        std::fs::write(d.join(".agents/agy-settings.local.json"), staged.to_string()).unwrap();
+        assert_eq!(check(&d,"single",&managed)["install_request_paths"].as_array().unwrap().len(), 4);
         assert_eq!(gate_row(&r), "not_installed");
         // The installed managed settings hold the staged hook entry: match.
         std::fs::write(&managed, staged_managed.to_string()).unwrap();
@@ -367,7 +399,7 @@ mod tests {
         assert!(m["fail_closed_paths"].as_array().unwrap().len() >= 2);
         // The main's Claude-only surface (plan_26121209 R3): no Codex rows, and its staging is `main/` (no topology).
         std::fs::remove_dir_all(st.join("codex")).unwrap();
-        std::fs::rename(&st, d.join(".claude/permission_staging/main")).unwrap();
+        std::fs::rename(&st, d.join("permission_staging/main")).unwrap();
         std::fs::write(ACTIVE_SETTINGS.at(&d), staged.to_string()).unwrap();
         let c = check_surfaces(&d, "main", &managed, false);
         assert_eq!(c["rows"].as_array().unwrap().len(), 2);

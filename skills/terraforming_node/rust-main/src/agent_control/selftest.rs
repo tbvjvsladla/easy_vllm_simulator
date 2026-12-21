@@ -482,11 +482,13 @@ fn test_runner_ladder() -> T {
         .iter()
         .map(|(b, _)| b.to_string())
         .collect();
+    bin.push("google".into());
     bin.sort();
     let mut mdl: Vec<String> = claude::BACKEND_DEFAULT_MODEL
         .iter()
         .map(|(b, _)| b.to_string())
         .collect();
+    mdl.extend(crate::provider_agy::BACKEND_DEFAULT_MODEL.iter().map(|(b, _)| b.to_string()));
     mdl.sort();
     req(en == bin && bin == mdl, || {
         format!("백엔드 어휘가 갈라졌다: schema={en:?} binary={bin:?} model={mdl:?}")
@@ -1048,11 +1050,17 @@ pub fn run() -> i32 {
         test_boundary()?;
         test_runner_ladder()?;
         test_codex()?;
+        let agy = with(&request("ssh"), vec![("provider", s("agy")), ("schema_version", int(2)), ("max_turns", Value::Null), ("budget_unit", s("wall_time"))]);
+        req(rsv(&agy).is_empty(), || format!("agy request rejected: {:?}", rsv(&agy)))?;
+        let resume = with(&agy, vec![("resume_session_id", s("12345678-1234-1234-1234-123456789abc"))]);
+        req(!rsv(&resume).is_empty(), || "agy resume requires a binding".into())?;
+        let bound = with(&resume, vec![("resume_binding", dict(vec![("provider", s("agy")), ("target", agy["target"].clone())]))]);
+        req(rsv(&bound).is_empty(), || format!("agy resume rejected: {:?}", rsv(&bound)))?;
         Ok(())
     })();
     match r {
         Ok(()) => {
-            println!("[agent_control] self-test PASS (boundary · turn exhaustion · runner ladder · public gate · Codex v2 · worker exclusion)");
+            println!("[agent_control] self-test PASS (boundary · turn exhaustion · runner ladder · public gate · Codex v2 · worker exclusion · AGY binding)");
             0
         }
         Err(m) => {

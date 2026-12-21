@@ -16,7 +16,7 @@ use agent_runtime_support::serde_json::{json, Map, Value};
 pub const EXT_URI: &str = "urn:easy-vllm:ext:permission-surface:v1";
 /// The measurement file inside `output/` of the main work tree (one for both topologies · plan_26121214).
 pub const MEASURED_FILE: &str = "permission_surface_measured.json";
-pub const HARNESSES: [&str; 2] = ["claude_code", "codex_cli"];
+pub const HARNESSES: [&str; 3] = ["claude_code", "codex_cli", "agy"];
 /// `rm_denial_enforced`: an rm the instruction asks for is denied by the installed surface (so the sub holds it).
 /// `launch_detached`: setsid/nohup launches run. `registered_space_ops`: the registered external spaces are writable.
 /// `scoped_delete`: scoped_rm deletes on a delete rung, holds an unregistered path, forbids the floor and the model store.

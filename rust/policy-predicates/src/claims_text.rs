@@ -1408,7 +1408,7 @@ pub fn predicate_SUB_GIT_LOCAL_ONLY_C1() -> R {
     reason = "The registry binds this predicate name as its evidence ID."
 )]
 pub fn predicate_SUB_GIT_LOCAL_ONLY_C2() -> R {
-    let tmpl = read("skills/terraforming_node/sub_node/CLAUDE.template.md")?;
+    let tmpl = read("skills/terraforming_node/sub_node/AGENTS.template.md")?;
     let denylist = "단 **`git push`·`git pull`·`git fetch`·`git remote` 금지**(origin 영구 없음).";
     let allowlist = "`git add/commit/checkout/switch/branch/status/diff/log/stash` **허용**";
     req(
@@ -1430,8 +1430,8 @@ pub fn predicate_SUB_GIT_LOCAL_ONLY_C2() -> R {
     })?;
     req(
         tree_src
-            .contains("render_file(\"CLAUDE.template.md\", \"CLAUDE.md\", \"md\", &mut produced)"),
-        "CLAUDE.template.md must be the exact file render_tree writes as the sub's real CLAUDE.md",
+            .contains("render_file(\"AGENTS.template.md\", \"AGENTS.md\", \"md\", &mut produced)"),
+        "AGENTS.template.md must be the exact file render_tree writes as the sub's real AGENTS.md",
     )?;
     let src = sync_to_sub_src()?;
     let mut dispatched = findall("sub_run\\s+\"([^\"]*)\"", &src);
@@ -1467,7 +1467,7 @@ pub fn predicate_SUB_GIT_LOCAL_ONLY_C2() -> R {
     reason = "The registry binds this predicate name as its evidence ID."
 )]
 pub fn predicate_SUB_GIT_LOCAL_ONLY_C4() -> R {
-    let tmpl = read("skills/terraforming_node/sub_node/CLAUDE.template.md")?;
+    let tmpl = read("skills/terraforming_node/sub_node/AGENTS.template.md")?;
     let grant = "**외부 저장소 `git clone` 허용**(코드·레시피·패치 참조 · 작업공간 git 에 원격을 붙이지 않는다 · 빌드·서빙 입력으로 쓰면 커밋 SHA 로 고정해 보고)";
     let exclusion = "**가중치 저장소 clone(`huggingface.co`·`hf.co`)·`git lfs` 금지**";
     req(
@@ -1641,7 +1641,7 @@ pub fn predicate_SUB_GIT_LOCAL_ONLY_C3() -> R {
         docs_md.contains("**상향 회수(서브→메인) = 문서기반 only**"),
         "predicate requirement failed at original line 1877",
     )?;
-    let tmpl = read("skills/terraforming_node/sub_node/CLAUDE.template.md")?;
+    let tmpl = read("skills/terraforming_node/sub_node/AGENTS.template.md")?;
     req(
         tmpl.contains("코드/설정 patch 를 보내지 마라(회수는 문서기반 only)"),
         "predicate requirement failed at original line 1879",

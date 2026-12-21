@@ -317,7 +317,7 @@ fn failed_clauses(doc: &Json) -> Vec<String> {
 /// R2-c21c-2), run apart from the predicate goldens: the coupled clauses pass on the checkout and on a copy of its
 /// tracked files, and each token they read, changed in the copy, fails its clause (and only through that token):
 /// - `tf/agent_control.rs` `role/transport mismatch` (A2A.C3);
-/// - `tf/render_sub_env.rs`: `render_tree` writes `render_file("CLAUDE.template.md", "CLAUDE.md", "md", &mut
+/// - `tf/render_sub_env.rs`: `render_tree` writes `render_file("AGENTS.template.md", "AGENTS.md", "md", &mut
 ///   produced)` (SUB_GIT_LOCAL_ONLY.C2), and the retired trust tokens stay out of it (A2A.C4);
 /// - `tf/relay.rs`·`tf/relay/*.rs`: `library_request` in a relay module fails C5, in `relay/selftest.rs` it does not;
 /// - `rc/scan_node_probe.rs` `BatchMode=yes` (A2A.C1);
@@ -352,8 +352,8 @@ fn claims_text_and_owner_source_couplings_by_mutation() {
         ),
         (
             format!("{tf}/render_sub_env.rs"),
-            r#"render_file("CLAUDE.template.md", "CLAUDE.md", "md", &mut produced)"#,
-            r#"render_file("CLAUDE.template.md", "CLAUDE.md", "txt", &mut produced)"#,
+            r#"render_file("AGENTS.template.md", "AGENTS.md", "md", &mut produced)"#,
+            r#"render_file("AGENTS.template.md", "AGENTS.md", "txt", &mut produced)"#,
             Some("SUB_GIT_LOCAL_ONLY.C2"),
         ),
         (

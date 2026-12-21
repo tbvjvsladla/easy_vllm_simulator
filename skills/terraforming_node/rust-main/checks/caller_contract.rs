@@ -235,9 +235,9 @@ fn launchers_refuse_an_absent_bin_with_exit_127_and_nothing_on_stdout() {
     }
 }
 
-/// The repository root (`skills/terraforming_node` → three levels up).
+/// The repository root (`skills/terraforming_node` → two levels up).
 fn root() -> PathBuf {
-    skill().join("../../..").canonicalize().unwrap()
+    skill().join("../..").canonicalize().unwrap()
 }
 
 /// A usage error of the parsers: exit 2 with a usage block on stderr.

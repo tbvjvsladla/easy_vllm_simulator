@@ -18,9 +18,9 @@ fn skill() -> PathBuf {
     std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap()
 }
 
-/// The repository root (`skills/terraforming_node` → three levels up).
+/// The repository root (`skills/terraforming_node` → two levels up).
 fn root() -> PathBuf {
-    skill().join("../../..").canonicalize().unwrap()
+    skill().join("../..").canonicalize().unwrap()
 }
 
 struct Scratch(PathBuf);
@@ -327,7 +327,8 @@ fn render_follows_the_trees_topology_and_delivers_the_values_file() {
             !values.contains("gpu_model"),
             "{t}: main hardware facts are not in the values file: {values}"
         );
-        let identity = std::fs::read_to_string(o.join("CLAUDE.md")).unwrap();
+        assert_eq!(std::fs::read_to_string(o.join("CLAUDE.md")).unwrap(), "@AGENTS.md\n");
+        let identity = std::fs::read_to_string(o.join("AGENTS.md")).unwrap();
         if t == "single" {
             assert!(
                 !identity.contains("TEST-GPU"),

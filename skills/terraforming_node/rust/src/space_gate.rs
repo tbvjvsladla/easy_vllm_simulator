@@ -120,6 +120,20 @@ pub fn run(args: &[String], stdin: &str) -> (i32, Option<String>) {
         Ok(a) => (a.stores, Ok(a.spaces)),
         Err(m) => (Vec::new(), Err(m)),
     };
+    if let Some(call) = input.get("toolCall") {
+        let args = &call["args"];
+        let normalized = match call["name"].as_str() {
+            Some("write_file" | "edit_file") => json!({"tool_name":"Write","tool_input":{"file_path":args["Path"]},"cwd":input["cwd"]}),
+            Some("run_command") if args["CommandLine"].is_string() => json!({"tool_name":"Bash","tool_input":{"command":args["CommandLine"]},"cwd":input["cwd"]}),
+            _ => Value::Null,
+        };
+        let reply = match decide(&normalized, &workspace, &stores, &spaces) {
+            Err(m) => json!({"decision":"deny","reason":m}),
+            Ok(GateVerdict::Deny { reason, detail }) => json!({"decision":"deny","reason":format!("space_gate {reason}: {detail}")}),
+            Ok(_) => json!({}),
+        };
+        return (0, Some(reply.to_string()));
+    }
     match decide(&input, &workspace, &stores, &spaces) {
         Ok(v) => (0, output(&v).map(|o| o.to_string())),
         Err(m) => {
@@ -277,5 +291,14 @@ mod tests {
         assert_eq!(run(&[], "{}"), (EXIT_INPUT, None));
         assert_eq!(run(&["--workspace".into(), "rel".into()], "{}"), (EXIT_INPUT, None));
         std::fs::remove_dir_all(&fx.root).ok();
+    }
+}
+
+#[test]
+fn agy_rejects_unregistered_writes() {
+    for call in [json!({"name":"write_file","args":{"Path":"/outside/x"}}), json!({"name":"edit_file","args":{}}), json!({"name":"run_command","args":{"CommandLine":"bash /outside/x"}})] {
+        let (rc,out) = run(&["--workspace".into(),"/workspace".into()], &json!({"toolCall":call}).to_string());
+        assert_eq!(rc, 0);
+        assert_eq!(serde_json::from_str::<Value>(&out.unwrap()).unwrap()["decision"], "deny");
     }
 }

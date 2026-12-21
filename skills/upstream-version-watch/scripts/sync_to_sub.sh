@@ -855,7 +855,9 @@ verify_destination_runner_modes() {  # $1=topology -- exact canonical bytes + ex
     done
     return $bad
 }
-OVERLAY_EXCLUDES=(--exclude '__pycache__' --exclude '*.pyc')
+OVERLAY_EXCLUDES=(--exclude '/.claude/worktrees' --exclude '/.claude/settings.local.json'
+    --exclude '/.agents/agy-settings.local.json' --exclude '/.agents/hooks.json'
+    --exclude '/.codex' --exclude '/envs' --exclude '__pycache__' --exclude '*.pyc')
 # Explicit migration tombstones only. Overlay remains additive for every other path; this narrow
 # list closes known source relocations after the replacement has been delivered and verified.
 OVERLAY_STALE_PATHS=(
@@ -1081,6 +1083,20 @@ render_topology() {
     env "${mc_env[@]}" bash "$RENDER" --topology "$1" --tracked-list "$_tracked_list" "${role_args[@]}" >/dev/null || {
         rm -f "$_tracked_list"; return 9; }
     rm -f "$_tracked_list"
+    if [[ $OVERLAY_ONLY == 1 && $1 == single ]]; then
+        local overlay="$TRANSACTIONAL_SRC/output/single/sub_provision"
+        [[ -n $TRANSACTIONAL_SRC && -d $overlay && ! -L $overlay ]] || return 9
+        # Keep node state out of the transfer, rollback inventory and content checks.
+        local protected
+        for protected in campaigns output; do
+            if [[ -d $overlay/$protected ]]; then
+                mv -T "$overlay/$protected" "$TRANSACTIONAL_SRC/single-$protected" || return 9
+            fi
+        done
+        for protected in output campaigns envs .codex .claude/worktrees .claude/settings.local.json .agents/hooks.json .agents/agy-settings.local.json; do
+            [[ ! -e $overlay/$protected && ! -L $overlay/$protected ]] || return 9
+        done
+    fi
     if [ "$1" != "multi" ] && [ -d "$output_dir/envs" ] \
         && [ -z "$(find "$output_dir/envs" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
         rmdir "$output_dir/envs" || return 9
@@ -1127,7 +1143,7 @@ validate_inventory_tree() { # $1=root  $2=1 이면 BAND2_EXCLUDED_TOP 최상위 
             done
         fi
         validate_inventory_relative_path "$rel" || return 9
-        if [ -d "$path" ] && [ -z "$(find "$path" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+        if [ ! -L "$path" ] && [ -d "$path" ] && [ -z "$(find "$path" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
             echo "[sync] FAIL: empty directories are undeclared transfer artifacts: $path" >&2
             return 9
         fi
@@ -1189,7 +1205,7 @@ build_remote_touch_inventory() { # $1=topology $2=output file
         while IFS= read -r -d '' rel; do printf '%s\n' "${rel#"$st/"}" >>"$out"; done \
             < <(find "$st" \( -type f -o -type l \) -print0)
     fi
-    if [ -d "${SRC}output/$t" ]; then
+    if [ "$OVERLAY_ONLY" != 1 ] && [ -d "${SRC}output/$t" ]; then
         while IFS= read -r -d '' rel; do printf 'output/%s/%s\n' "$t" "${rel#"${SRC}output/$t/"}" >>"$out"; done \
             < <(find "${SRC}output/$t" \( -type f -o -type l \) -print0)
     fi
@@ -1669,6 +1685,68 @@ preview_build() {  # $1=topology
 # 에이전트환경 오버레이 rsync(가산 — --delete 없음: 서브 자작 .claude 산출물·세션상태 보호가 목적).
 # 트레이드오프(review nit): 메인이 런타임블럭에서 파일을 '제거'하면 서브에 stale 잔존 가능(동명 파일은 덮어씀 → 흔치 않음).
 #   런타임블럭 정리가 필요하면 별도 정합(scoped --delete)으로 다룬다 — 기본은 안전한 가산.
+# Run only on the existing single branch. Preserve ignored build products in the
+# repository's private Git directory when wrappers are replaced by relative links.
+migrate_single_layout() {
+    sub_run "bash -s -- $1" <<'LAYOUT'
+set -euo pipefail
+[[ $(git branch --show-current) == single && -d .git && ! -L .git ]]
+for p in .claude .agents skills rules schemas rust policies scripts permission_staging .githooks; do
+    [[ ! -L $p ]] || { echo "[sync] unsafe parent: $p" >&2; exit 9; }
+done
+paths=(.claude/rules .claude/policies .claude/schemas .claude/rust .claude/permission_staging .claude/skills .agents/skills)
+git diff --quiet HEAD -- "${paths[@]}"
+git diff --cached --quiet HEAD -- "${paths[@]}"
+extra=$(git ls-files --others --exclude-standard -- "${paths[@]}")
+[[ -z $extra ]] || { echo "[sync] unexpected untracked legacy files" >&2; exit 9; }
+legacy=()
+for p in "${paths[@]}"; do
+    [[ ! -L $p ]] || exit 9
+    [[ -e $p ]] || continue
+    [[ -d $p ]] || exit 9
+    if [[ $p == */skills ]]; then
+        shopt -s nullglob dotglob
+        for entry in "$p"/*; do
+            if [[ -L $entry ]]; then
+                [[ $(readlink -- "$entry") == "../../skills/${entry##*/}" ]] || exit 9
+                continue
+            fi
+            [[ -d $entry ]] || exit 9
+            git ls-files --error-unmatch -- "$entry/SKILL.md" >/dev/null
+            legacy+=("$entry")
+        done
+    else
+        git ls-files --error-unmatch -- "$p" >/dev/null
+        legacy+=("$p")
+    fi
+done
+for p in "${legacy[@]}"; do
+    bad=$(find -P "$p" \( -name target -type d -prune \) -o \( -type l -o -name .git \) -print -quit)
+    [[ -z $bad ]] || exit 9
+    ignored=$(git ls-files --others --ignored --exclude-standard -- "$p" ':(exclude)**/target/**' ':(exclude)**/__pycache__/**')
+    [[ -z $ignored ]] || { echo "[sync] unknown ignored legacy files under $p" >&2; exit 9; }
+done
+if [[ $1 == apply && ${#legacy[@]} -gt 0 ]]; then
+    backup=$(mktemp -d .git/legacy-single.XXXXXXXX)
+    echo "[sync] legacy backup $backup"
+    for p in "${legacy[@]}"; do
+        mkdir -p "$backup/${p%/*}"
+        mv -T -- "$p" "$backup/$p"
+    done
+fi
+LAYOUT
+}
+
+verify_single_links() {
+    local st link name
+    st="$(staging_dir single)"
+    for link in "$st"/.agents/skills/* "$st"/.claude/skills/*; do
+        name="${link##*/}"
+        [[ $name =~ ^[a-zA-Z0-9_-]+$ && -L $link && $(readlink "$link") == "../../skills/$name" ]] || return 9
+        printf '%s\n' "${link#"$st/"}"
+    done | sub_run 'set -e; while read -r link; do test "$(readlink "$link")" = "../../skills/${link##*/}"; test -f "$link/SKILL.md"; done'
+}
+
 deliver_overlay() {  # $1=topology $2=dry
     local st; st="$(staging_dir "$1")"
     [ -d "$st" ] || { echo "[sync] (info) 스테이징 없음($st) — render 선행 필요"; return 0; }
@@ -2373,7 +2451,7 @@ verify_destination_host_safety_modes() {
 }
 
 # Permission surfaces (Claude settings.local · managed-settings · Codex config.toml · sub.rules) are rendered into
-# .claude/permission_staging/<topology>/ and delivered with the overlay; the overlay never writes their active paths.
+# permission_staging/<topology>/ and delivered with the overlay; the overlay never writes their active paths.
 # A human connected to the sub installs them (plan_26121207 G3·G6·G9), so this script neither reads nor replaces
 # an installed permission file — the former HITL ② installed-hash path is retired with it.
 
@@ -2461,7 +2539,7 @@ if [ "$MODE" = "dryrun" ]; then
             fi
             echo "  --- [$t] dirty 체크(fail-closed) → checkout → render → band단언 → rsync(빌드+오버레이) → [sync] 커밋 ---"
             render_topology "$t"
-            echo "  [$t] 권한면: .claude/permission_staging/$t/ 스테이징만 배달 · 활성 경로 설치는 사람(plan_26121207)"
+            echo "  [$t] 권한면: permission_staging/$t/ 스테이징만 배달 · 활성 경로 설치는 사람(plan_26121207)"
             # 2026-08-13: parity 는 apply 경로(preflight_topology)에만 있었다 — dry-run 이 **HITL 미리보기**인데
             #   사람이 승인 판단을 내리는 화면에서 이 게이트가 보이지 않았다. 검증되지 않은 tripwire 는 없는
             #   것과 같다(같은 날 verify_distribution 의 존재-단언이 3주 부패를 은폐한 것과 동형).
@@ -2707,8 +2785,15 @@ for t in "${TARGETS[@]}"; do
     #   바꾼다: stash(휘발) 가 아니라 **commit(보존)** 이라 히스토리에 영구 남고, 서브 git 을 둔 목적
     #   (메인의 서브 이력 추적)에 오히려 부합한다. 보존에 실패하면 그때는 fail-closed 한다 —
     #   보존 없는 배달만이 진짜 소실 위험이기 때문이다.
+    if [[ $t == single && $OVERLAY_ONLY == 1 ]]; then
+        migrate_single_layout check || { echo "[sync] STOP: unsafe single layout" >&2; exit 9; }
+    fi
     DIRT="$(sub_dirty)" \
         || { echo "[sync] STOP(F1): 서브 git status 판독 실패 — dirty 여부를 모르면 배달하지 않는다(소실 방지)." >&2; exit 8; }
+    if [[ $t == single && $OVERLAY_ONLY == 1 && -n $DIRT ]]; then
+        echo "[sync] STOP: single overlay requires a clean sub" >&2
+        exit 8
+    fi
     if [ -n "$DIRT" ]; then
         echo "[sync] [$t] 서브 트리 dirty — 덮어쓰기 前 [improve] 커밋으로 보존한다(소실 방지)." >&2
         printf '%s\n' "$DIRT" | sed -n '1,20s/^/    /p' >&2
@@ -2735,7 +2820,13 @@ for t in "${TARGETS[@]}"; do
     fi
     # 배달 직전에 대조한다 — 배달 뒤에는 차이가 사라져 무엇이 바뀌었는지 알 수 없다(M1-③).
     plan_sub_rebuild "$t" 0 || { echo "[sync] FAIL: sub-rebuild 계획 판독 실패($t) — 배달 전 중단"; exit 9; }
+    if [[ $t == single && $OVERLAY_ONLY == 1 ]]; then
+        migrate_single_layout apply || exit 9
+    fi
     deliver_overlay "$t" 0
+    if [[ $t == single && $OVERLAY_ONLY == 1 ]]; then
+        verify_single_links || exit 9
+    fi
     echo "[sync] 체크섬 검증($t)..."; verify_checksums "$t" "$SKIP_BUILDKIT" || { echo "[sync] FAIL: 체크섬 불일치($t)"; exit 2; }
     # (3b) 배달 뒤 관측·판정 — 둘 다 여기서 끝내지 않는다(#2b · M1-② · 종료는 거래 마감 뒤).
     observe_sub_env_mode "$t"
@@ -2756,10 +2847,13 @@ for t in "${TARGETS[@]}"; do
     #   브랜치에서는 위 dirty 보존 커밋(git add -A)이 이 파일을 추적물로 실어 버린다 — 그러면 브랜치를 떠날 때 파일이
     #   지워지고 돌아올 때 낡은 사본으로 되돌아간다(2026-12-12 H10 실측: multi→single 전환 뒤 원장 부재). 새 .gitignore 가
     #   배달된 지금 인덱스에서만 뺀다(파일은 그대로). 추적돼 있지 않으면 아무 일도 없다.
-    sub_run "git rm --cached -q --ignore-unmatch -- output/registered_external_spaces.yaml output/permission_surface_measured.json" \
+    [[ $OVERLAY_ONLY == 1 ]] || sub_run "git rm --cached -q --ignore-unmatch -- output/registered_external_spaces.yaml output/permission_surface_measured.json" \
         || { echo "[sync] FAIL: 공통층 런타임 데이터 추적 해제 실패($t) — commit 전 중단" >&2; exit 8; }
     # (5) [sync] 스크립트저작 커밋 (변경분만)
     sub_run "git add -A"
+    if [[ $t == single && $OVERLAY_ONLY == 1 ]]; then
+        sub_run 'git diff --cached --quiet -- .claude/worktrees .claude/settings.local.json .agents/agy-settings.local.json .agents/hooks.json .codex output envs campaigns' || exit 9
+    fi
     if sub_run "git diff --cached --quiet"; then
         echo "[sync] [$t] 변경 없음 — 커밋 skip."
     else

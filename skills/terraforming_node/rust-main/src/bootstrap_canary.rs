@@ -42,7 +42,7 @@ pub const DEFAULT_CANARY_MODEL: &str = "sonnet";
 /// The permission probe, by its launcher (relative to the target's work_dir).
 pub const PROBE_REL: &str = "skills/terraforming_node/scripts/harness_permission_probe.sh";
 pub const PLAN_PREFIX: &str = "HARNESS_CANARY_PLAN=";
-const KNOWN_PROVIDERS: [&str; 2] = ["claude_code", "codex_cli"];
+const KNOWN_PROVIDERS: [&str; 3] = ["claude_code", "codex_cli", "agy"];
 
 /// Caller plane (C): the narrow delegation rules the main harness must carry (the string authority; harness_environment.md
 /// describes this list). (harness, installable, rules).
@@ -219,6 +219,7 @@ fn resolve_sub_mode(topology: &str, manifest: &str) -> Res<(String, String)> {
 /// The provider adapter's `BACKEND_DEFAULT_MODEL` (first entry = default backend), read from its owner.
 fn backend_defaults(provider: &str) -> &'static [(&'static str, &'static str)] {
     match provider {
+        "agy" => crate::provider_agy::BACKEND_DEFAULT_MODEL,
         crate::provider_codex_cli::PROVIDER_NAME => crate::provider_codex_cli::BACKEND_DEFAULT_MODEL,
         _ => crate::provider_claude_code::BACKEND_DEFAULT_MODEL,
     }
@@ -606,6 +607,13 @@ fn tool_receipts(result: &Value, argv: &Value) -> Vec<String> {
     for e in &events {
         if !matches!(e, Value::Object(_)) {
             continue;
+        }
+        if is_str(provider, "agy") {
+            if let Some((command, output)) = crate::provider_agy::tool_output(e) {
+                if command_matches(Some(&s(command)), argv) {
+                    receipts.push(output.to_owned());
+                }
+            }
         }
         let item = get(e, "item");
         if is_str(provider, "codex_cli") && is_str(get(e, "type"), "item.completed") {
@@ -1151,7 +1159,8 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         }
     }
     let codex = o.provider == "codex_cli";
-    let unit = if codex { "wall_time" } else { "native_turns" };
+    let wall_time = codex || o.provider == "agy";
+    let unit = if wall_time { "wall_time" } else { "native_turns" };
     let bud = crate::relay::core::request_budget(
         &o.max_turns,
         &o.timeout_seconds,
@@ -1211,7 +1220,7 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         }
     };
     let mut req = dict(vec![
-        ("schema_version", Value::from(if codex { 2 } else { 1 })),
+        ("schema_version", Value::from(if wall_time { 2 } else { 1 })),
         ("provider", s(&o.provider)),
         ("intent", s("bootstrap_canary")),
         ("model", s(&model)),
@@ -1235,8 +1244,10 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
     if let Some(r) = &o.reasoning_effort {
         set(&mut req, "reasoning_effort", s(r));
     }
-    if codex {
+    if wall_time {
         set(&mut req, "budget_unit", s(unit));
+    }
+    if codex {
         if nonempty_option(&o.sandbox_mode) && nonempty_option(&o.permission_profile) {
             return Err(Exit::msg(
                 "[canary] FAIL: choose sandbox_mode OR permission_profile",
@@ -1453,6 +1464,17 @@ fn self_test() -> i32 {
             && get(&req, "source").is_none(),
         "turn 예산이 **선언**으로 들어오고 출처는 요청 밖에 남는다(등급표 ✗)",
     );
+    let agy = RequestOpts {
+        timeout_seconds: Value::from(90),
+        budget_source: Some("per invocation".into()),
+        provider: "agy".into(),
+        ..Default::default()
+    };
+    chk(build_request("multi", &mp, &agy).is_ok_and(|c|
+        c["budget_unit"] == "wall_time" && c["max_turns"].is_null()
+            && c["model"] == crate::provider_agy::BACKEND_DEFAULT_MODEL[0].1
+            && crate::agent_control::request_schema_violations(&c).is_empty()),
+        "AGY wall time and model binding");
     for legacy in [None, Some(3)] {
         let co = RequestOpts {
             timeout_seconds: Value::from(90),
@@ -1628,7 +1650,7 @@ fn self_test() -> i32 {
 
 // ── CLI ──────────────────────────────────────────────────────────────────────────────────────
 
-const PROVIDERS: &[&str] = &["claude_code", "codex_cli"];
+const PROVIDERS: &[&str] = &["claude_code", "codex_cli", "agy"];
 
 fn spec(backends: Vec<String>) -> &'static Spec {
     let choices: &'static [&'static str] = Box::leak(
@@ -1701,7 +1723,7 @@ fn run(args: &[String]) -> Res<i32> {
         let evidence = a.text(23).filter(|x| !x.is_empty()).ok_or_else(|| Exit::msg("[canary] --record-surface 는 --evidence <testlog 경로> 가 필요하다"))?;
         // No default: the verified file does not name its harness, so a silent default recorded a Codex run as
         // claude_code rows (multi R6, 2026-12-12).
-        let harness = a.text(11).filter(|x| !x.is_empty()).ok_or_else(|| Exit::msg("[canary] --record-surface 는 --provider <claude_code|codex_cli> 가 필요하다(검증 파일에 하네스가 없다)"))?;
+        let harness = a.text(11).filter(|x| !x.is_empty()).ok_or_else(|| Exit::msg("[canary] --record-surface 는 --provider <claude_code|codex_cli|agy> 가 필요하다(검증 파일에 하네스가 없다)"))?;
         let verified = load_json_file(v)?;
         let path = record_surface(&repo(), harness, &verified, evidence, a.text(24))?;
         println!("[canary] 권한면 실측 기록 → {path} (다음 렌더가 카드에 반영한다)");

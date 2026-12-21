@@ -294,7 +294,7 @@ fn slice12_permission_record_preserves_field_diagnostics() {
     std::fs::create_dir_all(temp.path().join("policies")).unwrap();
     for file in [
         "policies/registry.yaml",
-        &format!("{sub}/CLAUDE.template.md"),
+        &format!("{sub}/AGENTS.template.md"),
     ] {
         std::fs::copy(root.join(file), temp.path().join(file)).unwrap();
     }

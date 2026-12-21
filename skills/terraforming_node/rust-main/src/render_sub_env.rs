@@ -1677,7 +1677,7 @@ fn load_json(path: &str) -> Res<OpenJson> {
 /// Root of the human-install staging for one topology's permission surfaces (plan_26121207 G3·G9).
 /// The single shared physical sub keeps one staging per topology; the overlay is additive, so the
 /// other topology's staging survives a delivery.
-pub const PERMISSION_STAGING_ROOT: &str = ".claude/permission_staging";
+pub const PERMISSION_STAGING_ROOT: &str = "permission_staging";
 /// Placeholder carrying the card's permission-surface extension params (JSON).
 pub const PERMISSION_SURFACE_PH: &str = "PERMISSION_SURFACE_JSON";
 pub const STAGED_CLAUDE_SETTINGS: &str = "settings.local.json";
@@ -1685,8 +1685,8 @@ pub const STAGED_MANAGED_SETTINGS: &str = "managed-settings.json";
 pub const STAGED_CODEX_CONFIG: &str = "codex/config.toml";
 pub const STAGED_CODEX_RULES: &str = "codex/rules/sub.rules";
 /// Active permission paths the overlay must never write; a human installs them from the staging.
-pub const ACTIVE_PERMISSION_PATHS: [&str; 3] =
-    [".claude/settings.local.json", ".codex/config.toml", ".codex/rules/sub.rules"];
+pub const ACTIVE_PERMISSION_PATHS: [&str; 5] =
+    [".agents/agy-settings.local.json", ".agents/hooks.json", ".claude/settings.local.json", ".codex/config.toml", ".codex/rules/sub.rules"];
 
 pub fn permission_staging_dir(topology: &str) -> Res<String> {
     match topology {
@@ -1783,6 +1783,11 @@ pub fn render_tree(
     // connected to the sub installs them (plan_26121207 G3·G6·G9). Agents render, diff and judge only.
     let topology_for_staging = ph.get("TOPOLOGY").map(String::as_str).unwrap_or_default();
     let staging = permission_staging_dir(topology_for_staging)?;
+    if ph.get("WORKSPACE_PATH").is_some_and(|w| w.contains('\'')) {
+        return Err(sys("single quote in hook workspace path"));
+    }
+    render_file("agy-settings.template.json", &format!("{staging}/agy/agy-settings.local.json"), "json", &mut produced)?;
+    render_file("agy-hooks.template.json", &format!("{staging}/agy/hooks.json"), "json", &mut produced)?;
     render_file(
         "settings.local.template.json",
         &format!("{staging}/{STAGED_CLAUDE_SETTINGS}"),

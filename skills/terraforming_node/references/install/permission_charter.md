@@ -16,7 +16,7 @@
    `sub_node/settings.local.template.json`, `sub_node/codex.sub.rules`,
    `sub_node/managed-settings.template.json`(permissions 항목만), 쓰기 루트라면 `sub_node/write_roots.tsv`
    (Claude `Edit(...)`·Codex 서브 프로필 공통 선언) 중 해당 정본을 편집한 뒤
-   렌더하고 공식 sync로 배달한다. 서브 권한 파일은 `.claude/permission_staging/<topology>/` 스테이징으로만
+   렌더하고 공식 sync로 배달한다. 서브 권한 파일은 `permission_staging/<topology>/` 스테이징으로만
    배달되며 활성 경로 설치는 사람이 한다(§2.5.2 서브 권한면 사람 설치 · plan_26121207). 스테이징은 두 토폴로지가 같은
    바이트이고 등록 외부 공간을 담지 않는다 — 설치는 이 정본들이 바뀐 빌드 때만이고, 공간 등록·칸 조정·해제와 브랜치
    전환은 런타임이라 설치가 없다(plan_26121214). managed 파일의

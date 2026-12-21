@@ -1,0 +1,16 @@
+{
+  "space_gate": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash '{{ WORKSPACE_PATH }}/skills/terraforming_node/scripts/space_gate.sh' --workspace '{{ WORKSPACE_PATH }}' || printf '%s' '{\"decision\":\"deny\",\"reason\":\"space_gate unavailable\"}'",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

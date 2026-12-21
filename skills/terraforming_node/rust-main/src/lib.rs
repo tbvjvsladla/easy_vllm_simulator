@@ -21,6 +21,7 @@ pub mod provider_claude_code;
 pub mod native_probes;
 pub mod permission_surface;
 pub mod provider_codex_cli;
+pub mod provider_agy;
 pub mod registered_spaces;
 pub mod publish_install_request;
 pub mod relay;

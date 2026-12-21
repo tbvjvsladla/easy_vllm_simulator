@@ -49,12 +49,12 @@ Rust 실행환경 지원분은 `scripts/rust_bootstrap.sh`·`scripts/rust_toolch
 
 | 경로(서브 루트) | 내용 | 전달타입 |
 |---|---|---|
-| `CLAUDE.md` | 페르소나(Karpathy B1–B4, **노드정체성 bake**, 자율 triplet 저작 + 자기교정) | 렌더(gitignored) |
+| `AGENTS.md` | 페르소나(Karpathy B1부터 B4까지, **노드정체성 bake**, 자율 triplet 저작 + 자기교정) | 렌더(gitignored) |
 | `AGENTS.md` | 같은 역할 헌법·통신·리포트로 연결하는 Codex 진입문서 | 역할별 렌더 |
 | `.agents/skills/*/SKILL.md` | canonical `skills`를 가리키는 얇은 발견 wrapper | `node_role_contract.tool_plane`이 지목한 스킬만 복제 |
-| `.codex/config.toml` · `.codex/rules/sub.rules` | main/sub 공통 `:danger-full-access` 기본값·직접 argv 차단 보조층 · a2a-agent 는 named `c22-b-sub`(쓰기 루트 = `sub_node/write_roots.tsv` ∪ 등록 외부 공간) | 렌더 → `.claude/permission_staging/<t>/codex/` 스테이징만 · 활성 경로 설치는 사람 |
+| `.codex/config.toml` · `.codex/rules/sub.rules` | main/sub 공통 `:danger-full-access` 기본값·직접 argv 차단 보조층 · a2a-agent 는 named `c22-b-sub`(쓰기 루트 = `sub_node/write_roots.tsv` ∪ 등록 외부 공간) | 렌더 → `permission_staging/<t>/codex/` 스테이징만 · 활성 경로 설치는 사람 |
 | `Agent_Card.json` | A2A 능력카드(skills[]·노드정체성) | 렌더(gitignored) |
-| `.claude/settings.local.json` | **스코프드** 권한(블랭킷 ✗ · `Edit(...)` 쓰기 루트는 `sub_node/write_roots.tsv` ∪ 등록 외부 공간에서 렌더) | 렌더 → `.claude/permission_staging/<t>/` 스테이징만 · 활성 경로 설치는 사람(§2.5.2 서브 권한면 사람 설치) |
+| `.claude/settings.local.json` | **스코프드** 권한(블랭킷 ✗ · `Edit(...)` 쓰기 루트는 `sub_node/write_roots.tsv` ∪ 등록 외부 공간에서 렌더) | 렌더 → `permission_staging/<t>/` 스테이징만 · 활성 경로 설치는 사람(§2.5.2 서브 권한면 사람 설치) |
 | `skills/vllm-recipe-explorer/` | 런타임블럭(git-tracked만) | 복제 |
 | `skills/hint-publisher/` · `hints/{HINT_ISSUANCE_CONTRACT.md,vocab.json}` · 엔진 의존(`completion_gate.sh`·`evidence_publisher.sh`·스키마 3·명명 런처 `policies/runtime/doc_naming.sh` → 정본 `wiki-desk/rust/src/doc_naming.rs`) · `check_sub_hint_equip.sh` | single 서브 hint 엔진(엔진 의존은 hint-publisher 크레이트의 `RepoInput::runtime` 선언에서 파생 · 색인·카탈로그·역할 마커는 `HINT_NEVER_DELIVER` 로 영구 미배달) | 복제(a2a-agent 만) |
 | `rules/comms.md` | 통신 정적계약 | 복제 |
@@ -64,7 +64,7 @@ Rust 실행환경 지원분은 `scripts/rust_bootstrap.sh`·`scripts/rust_toolch
 | `docs/{plan,devlog,testlog,simlog}/example.md` | 발행 스켈레톤(D12, 서브 insight 문서) | 복제(메인 docs/*/example.md) |
 | `campaigns/_template/**` · `campaigns/_bootstrap/relay/` | 캠페인 뼈대 + 릴레이 원장 스캐폴드(파일=세션) | 메인 뼈대 복제 + 빈 디렉토리 |
 
-추적 템플릿·정적자산은 `sub_node/`(CLAUDE.template.md·Agent_Card.template.json·settings.local.template.json·comms.md·task-report.schema.json·gitignore.template), **PII-free**(IP·호스트 비박음, 렌더 시 manifest 에서 치환). (`docs.md`·`docs/*/example.md` 는 메인 정본을 D12 복제, sub_node/ 외부 원천.)
+추적 템플릿·정적자산은 `sub_node/`(AGENTS.template.md·Agent_Card.template.json·settings.local.template.json·comms.md·task-report.schema.json·gitignore.template), **PII-free**(IP·호스트 비박음, 렌더 시 manifest 에서 치환). (`docs.md`·`docs/*/example.md` 는 메인 정본을 D12 복제, sub_node/ 외부 원천.)
 
 ### 2.3 렌더-온-메인 → 전달 (결정론 + HITL)
 - **렌더**(결정론): `bash scripts/render_sub_env.sh --topology multi` → manifest 노드정체성을 템플릿에 치환,
@@ -115,7 +115,7 @@ turn 예산은 **선언**이다. 등급표가 사라졌으므로 부르는 쪽�
 서브 미등록·`__REQUIRED__` 센티넬 잔존 시 **조립 자체를 거부**한다(틀린 계정/경로로 접속하지 않는다).
 이전 판본은 이 자리에 `bootstrap_canary()` 라고만 적혀 있었고 **생산자가 0개**였다(실행자 없는 금지, §2.7.1 위반).
 (실행문법 = `references/orchestration/agent-control-adapter.md` §2)
-→ 서브가 새 CLAUDE.md+런타임블럭+settings+comms 로드, **phase=inspect·status=completed + self_verification** 의 schema-valid 리포트 반환.
+→ 서브가 새 AGENTS.md+런타임블럭+settings+comms 로드, **phase=inspect·status=completed + self_verification** 의 schema-valid 리포트 반환.
 이로써 "구성된 환경이 프로토콜대로 작동함"을 전체로서 증명(권한행·skill YAML·페르소나 비준수 포착, 체크섬이 못 잡는 것). 실패 시 max-turns→Model-C. **카나리 미통과 시 done 선언 금지.**
 
 - 카나리 통과 → **호스트 안전체계 세션 최종 Y/N**(§2.6, 양노드) 수행 후 온보딩 완료.
@@ -251,4 +251,4 @@ bwrap/AppArmor 설치를 요구하지 않는다. bwrap 기동 실패는 실제 �
 
 ## 서브 템플릿 (옛 §4 에서 이관)
 
-- `sub_node/`. 추적 PII-free 템플릿·정적계약: `CLAUDE.template.md`·`Agent_Card.template.json`·`settings.local.template.json`·`comms.md`·`task-report.schema.json`·`gitignore.template`. (옛 `library-exchange.schema.json` 은 2026-10-19 은퇴, 서브는 서고 접근자로 직접 조회한다 · §2.7.8)
+- `sub_node/`. 추적 PII-free 템플릿·정적계약: `AGENTS.template.md`·`Agent_Card.template.json`·`settings.local.template.json`·`comms.md`·`task-report.schema.json`·`gitignore.template`. (옛 `library-exchange.schema.json` 은 2026-10-19 은퇴, 서브는 서고 접근자로 직접 조회한다 · §2.7.8)

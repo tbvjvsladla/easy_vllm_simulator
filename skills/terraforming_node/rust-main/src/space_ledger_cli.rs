@@ -22,7 +22,7 @@
 //! manifest. Every other action refuses while such a copy remains, so no copy is ever silently ignored.
 //!
 //! `--render-main-staging` writes the main's own Claude permission staging
-//! (`R/.claude/permission_staging/main/settings.local.json`, ignored by git) from the main node's ledger entries: the
+//! (`R/permission_staging/main/settings.local.json`, ignored by git) from the main node's ledger entries: the
 //! `scoped_rm` door, the rules each rung needs, the model-store layer (read, no edit) and the edit floor. A human
 //! installs it as `.claude/settings.local.json`; `harness_permission_probe.sh --permission-drift --surface claude`
 //! compares the two. Bare `rm` is not denied here: the main's workspace deletion policy is unchanged (plan_26121209;
@@ -271,9 +271,13 @@ pub fn main(args: &[String]) -> i32 {
                 return EXIT_REFUSED;
             }
         };
-        let out = repo.join(".claude/permission_staging/main/settings.local.json");
+        let out = repo.join("permission_staging/main/settings.local.json");
         if let Err(e) = out.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&out, json::pretty(&staged) + "\n")) {
             eprintln!("[space_ledger] {}: {e}", out.display());
+            return EXIT_REFUSED;
+        }
+        if let Err(e) = stage_main_harnesses(&repo) {
+            eprintln!("[space_ledger] permission staging: {e}");
             return EXIT_REFUSED;
         }
         println!("{}", out.display());
@@ -396,4 +400,33 @@ mod tests {
         assert!(strs("allow").contains(&"Read(//mnt/llm/Model/**)".to_string()) && strs("deny").contains(&"Edit(//mnt/llm/Model/**)".to_string()));
         assert!(!strs("allow").iter().any(|r| r.contains("/data/other")));
     }
+}
+
+fn stage_main_harnesses(repo: &std::path::Path) -> std::io::Result<()> {
+    use std::io::Error;
+    let stage = repo.join("permission_staging/main");
+    std::fs::create_dir_all(stage.join("agy"))?;
+    std::fs::create_dir_all(stage.join("codex/rules"))?;
+    for rel in ["config.toml", "rules/main.rules"] {
+        let output = std::process::Command::new("git").current_dir(repo)
+            .args(["show", &format!("HEAD:.codex/{rel}")]).output()?;
+        if !output.status.success() {
+            return Err(Error::other(format!("missing committed .codex/{rel}")));
+        }
+        std::fs::write(stage.join("codex").join(rel), output.stdout)?;
+    }
+    let workspace = repo.canonicalize()?;
+    let path = workspace.to_str().ok_or_else(|| Error::other("workspace is not UTF-8"))?;
+    if path.contains('\'') { return Err(Error::other("single quote in hook path")); }
+    for (template, active) in [("agy-settings", "agy-settings.local.json"), ("agy-hooks", "hooks.json")] {
+        let text = std::fs::read_to_string(repo.join(format!("skills/terraforming_node/sub_node/{template}.template.json")))?;
+        let rendered = text.replace("{{ WORKSPACE_PATH }}", path);
+        let mut value: agent_runtime_support::serde_json::Value = agent_runtime_support::serde_json::from_str(&rendered)?;
+        if let Some(denies) = value["permissions"]["deny"].as_array_mut() {
+            // Only the sub is local-Git-only.
+            denies.retain(|d| !d.as_str().is_some_and(|s| s.starts_with("command(git ")));
+        }
+        std::fs::write(stage.join("agy").join(active), json::pretty(&value) + "\n")?;
+    }
+    Ok(())
 }
