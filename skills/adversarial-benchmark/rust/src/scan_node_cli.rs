@@ -618,6 +618,54 @@ fn say(stderr: &RefCell<String>, line: &str) {
     stderr.borrow_mut().push_str(line);
 }
 
+/// Only a supervised single-node sub may use the short branch name for a local scan.
+/// Multi workers do not assemble this manifest. Emission remains a main operation.
+fn installed_sub_path(root: &Path, emit: bool, explicit: Option<&Path>) -> Option<PathBuf> {
+    if emit || explicit.is_some() || !root.is_absolute() {
+        return None;
+    }
+    Some(role_contract::manifest_path_for(root, "single"))
+}
+
+fn confirmed_single_sub(
+    root: &Path,
+    emit: bool,
+    explicit: Option<&Path>,
+    files: &dyn Files,
+) -> bool {
+    let Some(installed) = installed_sub_path(root, emit, explicit) else {
+        return false;
+    };
+    if installed.canonicalize().as_ref().ok() != Some(&installed) || !installed.is_file() {
+        return false;
+    }
+    files
+        .read(installed.as_os_str().as_bytes())
+        .is_ok_and(|bytes| yaml::from_slice(&bytes).is_ok_and(|doc| single_sub_ready(root, &doc)))
+}
+
+fn single_sub_ready(root: &Path, doc: &Value) -> bool {
+    let Some(nodes) = doc["nodes"].as_array() else {
+        return false;
+    };
+    let mut subs = nodes.iter().filter(|node| node["role"] == "sub");
+    let Some(sub) = subs.next() else {
+        return false;
+    };
+    doc["self_role"] == "sub"
+        && doc["terraforming"]["confirmed_at"]
+            .as_str()
+            .is_some_and(|at| !at.trim().is_empty())
+        && subs.next().is_none()
+        && nodes.iter().filter(|node| node["role"] == "main").count() == 1
+        && sub["sub_mode"] == role_contract::sub_mode_by_topology("single")
+        && sub["work_dir"]
+            .as_str()
+            .is_some_and(|dir| Path::new(dir) == root)
+        && role_contract::manifest_gate::evaluate_manifest_value(doc, &Value::from("single"))
+            .is_ok_and(|evaluation| evaluation.flag())
+}
+
 #[allow(clippy::too_many_lines)]
 fn scan_flow(
     a: &Parsed,
@@ -787,6 +835,16 @@ fn scan_flow(
     let branch_topo = match branch.as_deref() {
         Some("single-node") => Some("single"),
         Some("multi-node") => Some("multi"),
+        Some("single")
+            if confirmed_single_sub(
+                &local.cwd()?,
+                a.emit_manifest,
+                a.manifest.as_deref(),
+                files,
+            ) =>
+        {
+            Some("single")
+        }
         _ => None,
     };
     let mani_path = match a
@@ -1163,4 +1221,51 @@ fn build_local_scan_result(
     );
     out.set("interconnect_present", interconnect_present.into());
     Ok(out)
+}
+
+#[cfg(test)]
+mod sub_branch_tests {
+    use super::*;
+    use agent_runtime_support::serde_json::json;
+
+    #[test]
+    fn only_the_installed_sub_manifest_can_authorize_a_read_only_scan() {
+        let root = Path::new("/sub");
+        assert_eq!(
+            installed_sub_path(root, false, None),
+            Some(root.join("output/single/manifest.yaml"))
+        );
+        assert!(installed_sub_path(root, true, None).is_none());
+        assert!(installed_sub_path(root, false, Some(Path::new("/other/manifest.yaml"))).is_none());
+        assert!(installed_sub_path(Path::new("."), false, None).is_none());
+    }
+
+    #[test]
+    fn single_requires_a_confirmed_local_sub() {
+        let root = Path::new("/sub");
+        let doc = json!({
+            "topology": "single", "self_role": "sub", "gpus_per_node": 1,
+            "model_source": "managed",
+            "nodes": [{"role":"main"}, {"role":"sub", "work_dir":"/sub", "sub_mode":"a2a-agent"}],
+            "terraforming": {"complete": true, "branch_verified": true, "issued_by":"sub",
+                             "confirmed_by":"main", "confirmed_at":"2026-01-01T00:00:00Z"}
+        });
+        assert!(single_sub_ready(root, &doc));
+        assert!(!single_sub_ready(Path::new("/other"), &doc));
+        for (path, invalid) in [
+            ("/self_role", json!("main")),
+            ("/topology", json!("multi")),
+            ("/nodes/0/role", json!("sub")),
+            ("/nodes/1/sub_mode", json!("ray-worker")),
+            ("/terraforming/issued_by", json!("main")),
+            ("/terraforming/confirmed_by", Value::Null),
+            ("/terraforming/confirmed_at", json!(" ")),
+            ("/terraforming/complete", json!(false)),
+            ("/terraforming/branch_verified", json!(false)),
+        ] {
+            let mut bad = doc.clone();
+            *bad.pointer_mut(path).unwrap() = invalid;
+            assert!(!single_sub_ready(root, &bad), "{path}");
+        }
+    }
 }
