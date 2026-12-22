@@ -128,23 +128,16 @@ pub(crate) fn guard_scoped(
     spaces: &Result<Vec<Space>, String>,
     input: &agent_runtime_support::serde_json::Value,
 ) -> Result<(), String> {
-    if !command.contains("skills/terraforming_node/scripts/scoped_rm.sh") {
+    if !command.contains("scoped_rm.sh") {
         return Ok(());
     }
     let manifest = ledger::read_manifest(&workspace.join("output/single/manifest.yaml"))?;
-    if manifest["self_role"] == "main" {
-        return Ok(());
-    }
-    if manifest["self_role"] != "sub" || manifest["topology"] != "single" {
+    if manifest["topology"] != "single"
+        || !matches!(manifest["self_role"].as_str(), Some("main" | "sub"))
+    {
         return Err("unknown scoped_rm node role".into());
     }
-    if !command.contains("bash")
-        && !command
-            .trim_start()
-            .starts_with("skills/terraforming_node/scripts/scoped_rm.sh")
-    {
-        return Ok(());
-    }
+    let target = scoped_target(command)?;
     spaces.as_ref().map_err(Clone::clone)?;
     let args = &input["toolCall"]["args"];
     for cwd in [
@@ -167,19 +160,8 @@ pub(crate) fn guard_scoped(
     if !launcher.is_file() || launcher.canonicalize().as_ref().ok() != Some(&launcher) {
         return Err("missing or redirected scoped_rm launcher".into());
     }
-    let target = command
-        .strip_prefix(SCOPED_PREFIX)
-        .and_then(|path| path.strip_prefix('/'))
-        .ok_or("invalid scoped_rm invocation")?;
     let mut parent = Path::new("/").to_path_buf();
     for part in target.split('/') {
-        if part.trim_matches('.').is_empty()
-            || !part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        {
-            return Err("invalid scoped_rm path".into());
-        }
         parent.push(part);
         match parent.symlink_metadata() {
             Ok(meta) if !meta.is_symlink() => (),
@@ -188,4 +170,36 @@ pub(crate) fn guard_scoped(
         }
     }
     Ok(())
+}
+
+// The launcher still decides allow, held or forbidden from the live ledger.
+fn scoped_target(command: &str) -> Result<&str, String> {
+    let target = command
+        .strip_prefix(SCOPED_PREFIX)
+        .and_then(|path| path.strip_prefix('/'))
+        .ok_or("invalid scoped_rm invocation")?;
+    for part in target.split('/') {
+        if part.trim_matches('.').is_empty()
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        {
+            return Err("invalid scoped_rm path".into());
+        }
+    }
+    Ok(target)
+}
+
+#[test]
+fn scoped_target_requires_one_literal_absolute_path() {
+    assert_eq!(
+        scoped_target(&format!("{SCOPED_PREFIX}/one/.two")),
+        Ok("one/.two")
+    );
+    for path in [
+        "relative", "/", "/a/../b", "/a//b", "/a /b", "/a;id", "/a$HOME", "/a\n",
+    ] {
+        assert!(scoped_target(&format!("{SCOPED_PREFIX}{path}")).is_err());
+    }
+    assert!(scoped_target(&format!("sh {SCOPED_PREFIX}/one")).is_err());
 }

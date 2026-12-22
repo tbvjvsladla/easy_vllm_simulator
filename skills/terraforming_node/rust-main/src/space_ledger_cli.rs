@@ -440,6 +440,9 @@ fn stage_main_harnesses(repo: &std::path::Path, manifest: &agent_runtime_support
         }
         if manifest["topology"] == "single" && template == "agy-settings" {
             crate::bootstrap_canary::stage_agy_canary(&mut value, path, "main").map_err(Error::other)?;
+            if manifest["self_role"] == "main" {
+                crate::bootstrap_canary::stage_agy_scoped(&mut value).map_err(Error::other)?;
+            }
             let spaces = ledger::from_manifest(manifest, &ledger::self_node_id(manifest)).map_err(Error::other)?;
             crate::bootstrap_canary::stage_agy_directory(&mut value, path, &spaces, &ledger::model_store_roots(manifest))
                 .map_err(Error::other)?;

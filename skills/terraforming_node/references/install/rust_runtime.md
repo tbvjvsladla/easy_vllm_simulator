@@ -38,6 +38,17 @@ main 및 등록된 sub가 각자 실행하며, topology별 서브 역할·기존
 )
 ```
 
+### single 메인의 agy 삭제 규칙 갱신
+
+기존 등록을 유지한다. 메인 사용자가 `space_gate`, `scoped_rm`, `space_ledger`를 같은 버전으로 빌드하고
+위 렌더 명령과 `bash skills/terraforming_node/scripts/space_ledger.sh --check-main-staging`을 실행한다.
+아래 공통 명령으로 설치하기 전에 agy 설정의 차이와 훅 경로를 확인한다.
+이 변경만 적용할 때는 `bash skills/terraforming_node/scripts/scoped_rm.sh -- <절대경로 하나>`의
+허용 규칙과 추가 인자 차단 규칙만 생긴다. 프로젝트 루트에서만 호출한다. 훅은 링크를 거부하고
+런처는 기존 원장으로 삭제 여부를 판정한다. 미등록은 held, 보호 경로는 forbidden이다.
+다른 차이가 있으면 중단한다. 복구할 때는 이전 버전으로 다시 렌더하고 같은 절차로 비교 후 적용한다.
+적용 후 미리보기에서 변경이 없는지 확인한다.
+
 ### 양쪽 공통 명령
 
 ```bash
