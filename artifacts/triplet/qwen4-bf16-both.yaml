@@ -1,0 +1,23 @@
+# ⚠ generated-unverified — 셀 이름의 측정 기록은 이 파일의 당시 바이트를 증명하지 않는다 · 생성: renderer
+# models/Qwen4-35B-A3B 서빙 설정 (vllm-recipe-explorer 생성)
+# 레시피: quant=none max_model_len=1048576 gpu_mem_util=0.9
+# 출처(explorer 각인): max-num-seqs ← batch_source=declared-requirement · gpu-memory-utilization ← gmu_source=hand
+# ── VRAM 분해 (Phase 2 절대 KV 클램프 기준) ──
+#   weights: 65.44 GiB
+#   kv_cache: 24.0 GiB
+#   budget: 121.67205429077148 GiB
+model: /app/models/Qwen4-35B-A3B
+host: 0.0.0.0
+port: 8000
+# gpu-memory-utilization = startup free-memory 게이트(기동 전 free ≥ ceil(total×gmu) · 통합메모리 ≤0.90) + 총량 cap 은 관측된 작용(한 셀 관측 · 유효맥락 kv-clamp.md §1 · vLLM 소스에서 기전 미확정); 실제 KV·이식성은 kv-cache-memory-bytes 절대 클램프가 제어
+gpu-memory-utilization: 0.9
+dtype: bfloat16
+kv-cache-dtype: bfloat16
+max-model-len: 1048576
+max-num-seqs: 1
+kv-cache-memory-bytes: 25769803776
+tokenizer: /app/models/Qwen4-35B-A3B/tokenizer-compat
+language-model-only: true
+engram-config: {"disk_offload":true}
+
+speculative-config: {"method":"mtp","num_speculative_tokens":1}

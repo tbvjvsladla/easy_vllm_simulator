@@ -1,0 +1,1104 @@
+{
+  "agent_requests": [],
+  "applied_set": {
+    "excluded": [
+      {
+        "file": ".gitkeep",
+        "phase": "post",
+        "why": "known-non-patch(패치가 아님 — 명시적 건너뜀)"
+      },
+      {
+        "file": ".gitkeep",
+        "phase": "pre",
+        "why": "known-non-patch(패치가 아님 — 명시적 건너뜀)"
+      }
+    ],
+    "patches": [
+      {
+        "file": "strip-hoist",
+        "ledger_result_source": "status-file",
+        "phase": "inline",
+        "reason": "register_opaque_type accepts hoist / opaque_object 부재",
+        "result": "skipped",
+        "result_source": "build-ledger"
+      }
+    ],
+    "probes": [
+      {
+        "ref": "output/single/benchlog/attestation_qwen4-bf16-both.json(부재)",
+        "result": "absent",
+        "tier": "attestation"
+      },
+      {
+        "image": "sha256:1a896b5765dbf23446cb1697798fd94b7defb1725d10e360390276f58811d8e4",
+        "image_source": "measured image_digest(evidence.build_identity · 내용 권위)",
+        "method": "docker create+cp(시작 ✗)",
+        "result": "observed",
+        "tier": "local-image"
+      }
+    ],
+    "source": "docker-image(main-local):sha256:1a896b5765dbf23446cb1697798fd94b7defb1725d10e360390276f58811d8e4:/opt/easy-vllm/build_ledger.json · 빌드 시 원장(후속 이미지 층은 별도 관측)",
+    "status": "observed"
+  },
+  "approval": {
+    "approved_by": "사용자: hint태그 hint publish 스킬을 통해서 발행하는 태그는 푸시까지 진행해줘",
+    "approved_utc": "2026-12-22T14:16:06Z",
+    "source": "cli:--approved-by"
+  },
+  "attestation_scope": null,
+  "bench_definition": {
+    "bench_tool": "guidellm",
+    "bench_tool_source": "bench_report(bench_report_26121719_qwen4-35b-a3b_GB10_0.35.0.md)",
+    "current_full_definition": "full 계측(lite 게이트 → `GuideLLM × 반복 ≥3` · lite ⊂ full)",
+    "meets_current_full": true,
+    "reasons": [
+      "판정점 반복 3 ≥ 3 · 도구 guidellm"
+    ],
+    "repeats_requested": 3,
+    "repeats_source": "측정 구성 표 repeats_completed(완주 · bench_report(bench_report_26121719_qwen4-35b-a3b_GB10_0.35.0.md))",
+    "required_legs": [
+      "lite",
+      "GuideLLM"
+    ],
+    "required_repeats": 3,
+    "source": ".claude/rules/docs.md",
+    "source_line": 42,
+    "this_repeats": 3,
+    "verdict_level": 1
+  },
+  "build": {
+    "cpu_arch": "arm64",
+    "cuda": "13.4.1.012",
+    "dockerfile": "Dockerfile.source-build",
+    "driver": "580.178.04",
+    "driver_by_node": null,
+    "driver_check": {
+      "declared": "580.178.04",
+      "observation_scope": "이 측정에 결속된 구조화 드라이버 관측 입력",
+      "observed": null,
+      "sources": {
+        "declared": "sweep_index.meta.driver_version(output/single/benchlog/sweep_qwen4_bf16_sm121_261217 · 측정 시 조립 — sweep_bench.sh 가 manifest 에서 읽는다) (manifest 선언 옮김)",
+        "observed": null
+      },
+      "verdict": "unpaired"
+    },
+    "driver_conflict": null,
+    "image_digest": "sha256:1a896b5765dbf23446cb1697798fd94b7defb1725d10e360390276f58811d8e4",
+    "image_tag": "easy-vllm:0.35.0-cu134-aarch64-source-gb10-bf16",
+    "ngc": "26.09",
+    "os": null,
+    "source": {
+      "cpu_arch": "docker image inspect Architecture",
+      "cuda": "docker image inspect Config.Env CUDA_VERSION",
+      "dockerfile": "build-ledger.dockerfile",
+      "driver": "sweep_index.meta.driver_version(output/single/benchlog/sweep_qwen4_bf16_sm121_261217 · 측정 시 조립 — sweep_bench.sh 가 manifest 에서 읽는다) (manifest 선언 옮김)",
+      "driver_by_node": "이 측정에 결속된 노드별 구조화 관측 입력 없음(다른 시점 관측의 부재를 뜻하지 않음)",
+      "image_digest": "sweep_index.meta.image_digest(measured(docker inspect .Image))",
+      "image_tag": "셀 env(output/single/envs/.env.qwen4-bf16-both) IMAGE_TAG",
+      "ngc": "docker image inspect Config.Env NVIDIA_PYTORCH_VERSION",
+      "os": "미관측(attestation·인증서·스윕 meta·manifest 에 ['os', 'os_release', 'os_name', 'os_version', 'kernel', 'kernel_release'] 키 없음 — 지어내지 않는다)",
+      "torch": "docker image inspect Config.Env PYTORCH_VERSION",
+      "track": "artifacts 선택자(build-ledger.dockerfile)",
+      "vllm_describe": "빌드 원장(docker-image(main-local):sha256:1a896b5765dbf23446cb1697798fd94b7defb1725d10e360390276f58811d8e4:/opt/easy-vllm/build_ledger.json · 빌드 시 원장(후속 이미지 층은 별도 관측) · measured(build-time, in-image)) vllm.describe(git describe --tags · 빌드 시점)",
+      "vllm_ref": "docker history build-arg VLLM_REF",
+      "vllm_repo": "docker history build-arg VLLM_REPO",
+      "vllm_sha": "빌드 원장(docker-image(main-local):sha256:1a896b5765dbf23446cb1697798fd94b7defb1725d10e360390276f58811d8e4:/opt/easy-vllm/build_ledger.json · 빌드 시 원장(후속 이미지 층은 별도 관측) · measured(build-time, in-image)) vllm.git_sha(resolved.json 미바인딩 또는 to_sha 없음)"
+    },
+    "torch": "2.14.0a0+b2c75dd",
+    "track": "source-build",
+    "vllm_describe": "v0.35.0",
+    "vllm_prev_pin": null,
+    "vllm_ref": "v0.35.0",
+    "vllm_repo": "https://github.com/vllm-project/vllm.git",
+    "vllm_sha": "4cc0dd4cb95e7cbe783e2532778520cfda95b914"
+  },
+  "build_context_map": [
+    {
+      "basis": "compose env_file envs/.env.${CONFIG_FILE}(셀 env)",
+      "context_path": "envs/.env.qwen4-bf16-both",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/triplet/.env.qwen4-bf16-both"
+    },
+    {
+      "basis": "compose volumes ./configs:/app/configs",
+      "context_path": "configs/qwen4-bf16-both.sh",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/triplet/qwen4-bf16-both.sh"
+    },
+    {
+      "basis": "compose volumes ./configs:/app/configs",
+      "context_path": "configs/qwen4-bf16-both.yaml",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/triplet/qwen4-bf16-both.yaml"
+    },
+    {
+      "basis": "compose volumes ./configs:/app/configs",
+      "context_path": "configs/qwen4_hermes_parser.py",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/triplet/qwen4_hermes_parser.py"
+    },
+    {
+      "basis": "이 zip 재현 예시: docker build -f output/single/Dockerfile.source-build · 컨텍스트 output/single(현재 토폴로지 통로; 실린 바이트 이력 출처 output/multi/Dockerfile.source-build). 실린 compose 파일만 단독 사용하고 override가 없는 구성은 output/single/의 기본 통로와 대조한다. 실제 원본·후속층 실행 경로는 별도 실행 기록에서 확인한다.",
+      "context_path": "Dockerfile.source-build",
+      "context_root": "output/single",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/build_recipe/Dockerfile.source-build"
+    },
+    {
+      "basis": "Dockerfile.source-build COPY requirements.txt",
+      "context_path": "requirements.txt",
+      "context_root": "output/single",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/build_recipe/requirements.txt"
+    },
+    {
+      "basis": "명시적 파생 Dockerfile 후보 기반 재현 예시; 원래 빌드 컨텍스트 정체는 미확인",
+      "context_path": "Dockerfile",
+      "context_root": "artifacts/build_recipe/derivative-0",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/build_recipe/derivative-0/Dockerfile",
+      "stage": "derivative-0"
+    },
+    {
+      "basis": "명시적 파생 Dockerfile 후보 기반 재현 예시; 원래 빌드 컨텍스트 정체는 미확인",
+      "context_path": "configs/qwen4_mtp_runtime_compat.py",
+      "context_root": "artifacts/build_recipe/derivative-0",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/build_recipe/derivative-0/configs/qwen4_mtp_runtime_compat.py",
+      "stage": "derivative-0"
+    },
+    {
+      "basis": "명시적 파생 Dockerfile 후보 기반 재현 예시; 원래 빌드 컨텍스트 정체는 미확인",
+      "context_path": "Dockerfile",
+      "context_root": "artifacts/build_recipe/derivative-1",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/build_recipe/derivative-1/Dockerfile",
+      "stage": "derivative-1"
+    },
+    {
+      "basis": "명시적 파생 Dockerfile 후보 기반 재현 예시; 원래 빌드 컨텍스트 정체는 미확인",
+      "context_path": "build_patches_src/10-bf16.sh",
+      "context_root": "artifacts/build_recipe/derivative-1",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/build_recipe/derivative-1/build_patches_src/10-bf16.sh",
+      "stage": "derivative-1"
+    },
+    {
+      "basis": "명시적 파생 Dockerfile 후보 기반 재현 예시; 원래 빌드 컨텍스트 정체는 미확인",
+      "context_path": "build_patches_src/checksums",
+      "context_root": "artifacts/build_recipe/derivative-1",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/build_recipe/derivative-1/build_patches_src/checksums",
+      "stage": "derivative-1"
+    },
+    {
+      "basis": "명시적 파생 Dockerfile 후보 기반 재현 예시; 원래 빌드 컨텍스트 정체는 미확인",
+      "context_path": "build_patches_src/gemm.diff",
+      "context_root": "artifacts/build_recipe/derivative-1",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/build_recipe/derivative-1/build_patches_src/gemm.diff",
+      "stage": "derivative-1"
+    },
+    {
+      "basis": "명시적 파생 Dockerfile 후보 기반 재현 예시; 원래 빌드 컨텍스트 정체는 미확인",
+      "context_path": "build_patches_src/qsa.diff",
+      "context_root": "artifacts/build_recipe/derivative-1",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/build_recipe/derivative-1/build_patches_src/qsa.diff",
+      "stage": "derivative-1"
+    },
+    {
+      "basis": "빌드 컨텍스트 입력 아님(Dockerfile COPY · compose 참조 밖)",
+      "context_path": null,
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/build_recipe/derivative-notice-0/vllm-LICENSE"
+    },
+    {
+      "basis": "compose 변수치환 프로젝트 .env(${…} 참조)",
+      "context_path": ".env",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/compose/.env.template"
+    },
+    {
+      "basis": "compose 파일(빌드 컨텍스트 루트)",
+      "context_path": "docker-compose.yaml",
+      "context_scope": "reconstruction_example",
+      "slot_path": "artifacts/compose/docker-compose.yaml"
+    },
+    {
+      "basis": "Dockerfile.source-build COPY build_patches_src/ · 실린 패치 없음 — 빈 디렉터리를 만든다(없으면 COPY 단계에서 빌드가 멈춘다) · 빌드 원장 context_inventory.build_patch_pre = ['.gitkeep']",
+      "context_path": "build_patches_src/",
+      "context_root": "output/single",
+      "context_scope": "reconstruction_example",
+      "create": "empty-dir",
+      "inventory": [
+        ".gitkeep"
+      ],
+      "slot_path": null
+    },
+    {
+      "basis": "Dockerfile.source-build COPY build_patches/ · 실린 패치 없음 — 빈 디렉터리를 만든다(없으면 COPY 단계에서 빌드가 멈춘다) · 빌드 원장 context_inventory.build_patch_post = ['.gitkeep']",
+      "context_path": "build_patches/",
+      "context_root": "output/single",
+      "context_scope": "reconstruction_example",
+      "create": "empty-dir",
+      "inventory": [
+        ".gitkeep"
+      ],
+      "slot_path": null
+    }
+  ],
+  "campaign": {
+    "cell": "qwen4-bf16-both",
+    "id": null,
+    "membership": {
+      "id": "_bootstrap",
+      "source": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/sweep_index.json bench_knobs.campaign = null · campaign_pins_note '활성 캠페인 없음(_bootstrap)'(측정 시점 ACTIVE 해소 · repeat_axis)",
+      "status": "outside"
+    },
+    "mode": "publication-replay",
+    "node": "main"
+  },
+  "cell_grade": "full",
+  "dataset_provenance": {
+    "dataset_column_map": null,
+    "dataset_duplicate_sampling": null,
+    "dataset_id": null,
+    "dataset_kind": "synthetic",
+    "dataset_preprocess_strategy": null,
+    "dataset_provenance": null,
+    "dataset_revision": null,
+    "dataset_seed": null,
+    "dataset_source": null,
+    "dataset_source_sha256": null,
+    "dataset_tokenizer": null,
+    "source": "bench_report(bench_report_26121719_qwen4-35b-a3b_GB10_0.35.0.md) 측정 구성 표",
+    "status": "recorded"
+  },
+  "evidence_pointers": [
+    {
+      "cell_id": "qwen4-bf16-both",
+      "kind": "bench_report",
+      "node_id": "main",
+      "path": "docs/benchmark/bench_report_26121719_qwen4-35b-a3b_GB10_0.35.0.md"
+    },
+    {
+      "cell_id": "qwen4-bf16-both",
+      "kind": "devlog",
+      "node_id": "main",
+      "path": "docs/devlog/devlog_26122220_08_57_qwen4_bf16_261217_v2.md"
+    },
+    {
+      "cell_id": "qwen4-bf16-both",
+      "kind": "plan",
+      "node_id": "main",
+      "path": "docs/plan/plan_26122220_08_57_qwen4_bf16_261217_v2.md"
+    },
+    {
+      "cell_id": "qwen4-bf16-both",
+      "kind": "simlog",
+      "node_id": "main",
+      "path": "docs/simlog/26122220_08_57_qwen4_bf16_261217_v2"
+    },
+    {
+      "cell_id": "qwen4-bf16-both",
+      "kind": "testlog",
+      "node_id": "main",
+      "path": "docs/testlog/testlog_26122220_08_57_qwen4_bf16_261217_v2.md"
+    }
+  ],
+  "factcheck": {
+    "author": "발행 저작 Agent",
+    "checked_utc": "2026-12-22T12:48:11Z",
+    "checker": "독립 검증 Agent",
+    "claims_checked": 554,
+    "fixed": 17,
+    "items": 17,
+    "open": [],
+    "reason_code": null,
+    "source": "inputs/factcheck.json",
+    "status": "passed"
+  },
+  "format": "hint-payload/v7",
+  "generated_utc": "2026-12-22T11:08:57Z",
+  "identity": {
+    "base_model": null,
+    "base_slug": "qwen4-35b-a3b",
+    "gpu": "NVIDIA GB10",
+    "hf_repo": null,
+    "hf_revision": null,
+    "model": "qwen4-35b-a3b",
+    "quant": "bf16",
+    "quant_composition": [
+      {
+        "dtype": "bfloat16",
+        "scope": "기본 dtype(비양자화 가중치·계산)",
+        "source": "/app/models/Qwen4-35B-A3B → <manifest.custom_model_paths.Qwen4-35B-A3B>/config.json text_config dtype"
+      }
+    ],
+    "source": {
+      "base_model": "README 머리 YAML 에 base_model 없음(/app/models/Qwen4-35B-A3B → <manifest.custom_model_paths.Qwen4-35B-A3B>)",
+      "base_slug": "model(qwen4-35b-a3b) − vocab quant_suffixes(naming.base_slug)",
+      "gpu": "sweep_index.meta(output/single/benchlog/sweep_qwen4_bf16_sm121_261217)",
+      "hf_repo": "체크포인트 .git/config 부재(/app/models/Qwen4-35B-A3B → <manifest.custom_model_paths.Qwen4-35B-A3B>) — HF repo 미관측",
+      "hf_revision": "체크포인트 .git/HEAD 부재(/app/models/Qwen4-35B-A3B → <manifest.custom_model_paths.Qwen4-35B-A3B>) — revision 미관측",
+      "model": "sweep_index.meta(output/single/benchlog/sweep_qwen4_bf16_sm121_261217)",
+      "quant": "naming-axis(q) — 측정 identity quantization 미관측(sweep_index.meta(output/single/benchlog/sweep_qwen4_bf16_sm121_261217)) · q 축 = /app/models/Qwen4-35B-A3B → <manifest.custom_model_paths.Qwen4-35B-A3B>/config.json quantization_config·hf_quant_config.json 부재 관측 → 비양자화 · vocab quant[bf16]←'none'",
+      "quant_composition": "/app/models/Qwen4-35B-A3B → <manifest.custom_model_paths.Qwen4-35B-A3B>/config.json(+hf_quant_config.json) 관측 칸(evidence._quant_composition 닫힌 목록)",
+      "topology": "sweep_index.meta(output/single/benchlog/sweep_qwen4_bf16_sm121_261217)",
+      "tp": "sweep_index.meta(output/single/benchlog/sweep_qwen4_bf16_sm121_261217)",
+      "vllm": "sweep_index.meta(output/single/benchlog/sweep_qwen4_bf16_sm121_261217)"
+    },
+    "topology": "single",
+    "tp": 1,
+    "vllm": "0.35.0"
+  },
+  "measurement": {
+    "accept_len": "1.6858407079646018",
+    "benchmark_mode": "full",
+    "decode_tps_conc1": "38.74",
+    "floor_tps": "16.0",
+    "generated_utc": "2026-12-17T10:50:35Z",
+    "levels": [
+      {
+        "accept_len": 1.6858407079646018,
+        "accept_len_source": "sweep_index.measured.spec_axis_source: inherited(lite_warm_qwen4-bf16-both.json) — 이 레벨에서 직접 측정한 값이 아닌 승계값",
+        "completed": 17,
+        "decode_tps": 38.74,
+        "decode_tps_mean": 38.85,
+        "failed": 0,
+        "itl_ms_median": 24.19020989361931,
+        "level": 1,
+        "max_concurrency": 1,
+        "measurement_ok": true,
+        "output_throughput": 38.827402945095535,
+        "status": "ok",
+        "tpot_ms_median": 25.810382328927517,
+        "ttft_ms_median": 435.9984397888184
+      }
+    ],
+    "lite": {
+      "cold_ttft_ms": 292.0,
+      "engine_kv_gib": 24.0,
+      "engine_kv_tokens": 1089193,
+      "engine_reserved_total_gib": 91.08,
+      "engine_weights_gib": 67.08,
+      "gen_src": "median_tpot",
+      "gen_tps": 41.54,
+      "kv_gib": 24.0
+    },
+    "measured_utc": "2026-12-17T10:50:35Z",
+    "primary_source": "expected_achievable(roofline×MBU)",
+    "primary_tps": "18.82",
+    "ratio_M_over_primary": "2.058",
+    "rubric_authority": "explore",
+    "source": "판정 원천(verdict.json) + sweep_index(output/single/benchlog/sweep_qwen4_bf16_sm121_261217 · output)",
+    "sources": {
+      "accept_len": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/verdict.json(output · verdict_rule 출력) measured_accept_len · 같은 값의 판정점 sweep_index.measured.spec_axis_source: inherited(lite_warm_qwen4-bf16-both.json) — 이 레벨에서 직접 측정한 값이 아닌 승계값",
+      "benchmark_mode": "measurement_config.bench_mode(bench_report(bench_report_26121719_qwen4-35b-a3b_GB10_0.35.0.md))",
+      "decode_tps_conc1": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/verdict.json(output · verdict_rule 출력) measured_decode_tps",
+      "floor_tps": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/verdict.json(output · verdict_rule 출력) rubric.floor",
+      "levels": "sweep_index(output/single/benchlog/sweep_qwen4_bf16_sm121_261217 · output)",
+      "lite": "sweep_index.lite(output/single/benchlog/sweep_qwen4_bf16_sm121_261217)",
+      "lite.engine_kv_gib": "sweep_index.lite(output/single/benchlog/sweep_qwen4_bf16_sm121_261217) — 서빙 yaml `kv-cache-memory-bytes: 25769803776`(24.0 GiB)의 **선언 클램프를 엔진이 되읽은 값**(측정 아님 · output/single/configs/qwen4-bf16-both.yaml)",
+      "lite.kv_gib": "sweep_index.lite(output/single/benchlog/sweep_qwen4_bf16_sm121_261217) — 서빙 yaml `kv-cache-memory-bytes: 25769803776`(24.0 GiB)의 **선언 클램프를 엔진이 되읽은 값**(측정 아님 · output/single/configs/qwen4-bf16-both.yaml)",
+      "measured_utc": "sweep_index.generated_utc(output/single/benchlog/sweep_qwen4_bf16_sm121_261217)",
+      "primary_source": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/verdict.json(output · verdict_rule 출력) rubric.source",
+      "primary_tps": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/verdict.json(output · verdict_rule 출력) rubric.primary",
+      "ratio_M_over_primary": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/verdict.json(output · verdict_rule 출력) rubric.ratio_M_over_primary",
+      "rubric_authority": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/verdict.json(output · verdict_rule 출력) rubric.authority",
+      "spec_on": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/verdict.json(output · verdict_rule 출력) measured_spec_on",
+      "tolerance": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/verdict.json(output · verdict_rule 출력) rubric.tolerance",
+      "verdict": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/verdict.json(output · verdict_rule 출력) verdict",
+      "verdict_point_level": "sweep_index(output/single/benchlog/sweep_qwen4_bf16_sm121_261217 · output)"
+    },
+    "spec_on": "true",
+    "tolerance": "0.15",
+    "verdict": "PASS",
+    "verdict_point_level": 1
+  },
+  "measurement_config": {
+    "bench_mode": "full",
+    "bench_mode_kind": "full",
+    "bench_tool": "guidellm",
+    "bench_tool_version": "0.9.0",
+    "downgrade_reason": null,
+    "repeats": 3,
+    "repeats_completed": 3,
+    "source": "bench_report(bench_report_26121719_qwen4-35b-a3b_GB10_0.35.0.md)"
+  },
+  "measurement_env_observed": [],
+  "missing": [
+    "HINT_MISSING_CAMPAIGN_INSTANCE",
+    "HINT_MISSING_RESOLVE",
+    "HINT_MISSING_SWEEP_LEVELS"
+  ],
+  "missing_reasons": {
+    "HINT_MISSING_CAMPAIGN_INSTANCE": "캠페인 밖 측정 — purge 된 인스턴스가 아니라 이 측정의 인스턴스는 애초에 없다(output/single/benchlog/sweep_qwen4_bf16_sm121_261217/sweep_index.json bench_knobs.campaign = null · campaign_pins_note '활성 캠페인 없음(_bootstrap)'(측정 시점 ACTIVE 해소 · repeat_axis))"
+  },
+  "naming": {
+    "axes": {
+      "gpus_per_node": {
+        "source": "output/single/manifest.yaml(manifest_contract 로더) gpu_model·gpus_per_node·nodes[] · 발행 노드 축(발행 인자 --node) · sweep meta gpu_model 일치 · target: output/single/benchlog/sweep_qwen4_bf16_sm121_261217/roofline.json gpu_model — 루브릭 계산 HW(측정 호스트 manifest) · 캠페인 밖 측정(측정 시점 ACTIVE=_bootstrap · 이 측정의 캠페인 인스턴스 없음) 로 타겟 선언 미관측(재생 전용 대체 · 선언 아님)",
+        "value": "1"
+      },
+      "hw": {
+        "source": "output/single/manifest.yaml(manifest_contract 로더) gpu_model·gpus_per_node·nodes[] · 발행 노드 축(발행 인자 --node) · sweep meta gpu_model 일치 · target: output/single/benchlog/sweep_qwen4_bf16_sm121_261217/roofline.json gpu_model — 루브릭 계산 HW(측정 호스트 manifest) · 캠페인 밖 측정(측정 시점 ACTIVE=_bootstrap · 이 측정의 캠페인 인스턴스 없음) 로 타겟 선언 미관측(재생 전용 대체 · 선언 아님) · vocab hw[gb10]←'NVIDIA GB10'",
+        "value": "gb10"
+      },
+      "kv": {
+        "source": "서빙 yaml kv-cache-dtype(output/single/configs/qwen4-bf16-both.yaml) · vocab kv[bf16]←'bfloat16'",
+        "value": "bf16"
+      },
+      "len": {
+        "source": "서빙 yaml max-model-len(output/single/configs/qwen4-bf16-both.yaml)",
+        "value": "1048576"
+      },
+      "nodes": {
+        "source": "output/single/manifest.yaml(manifest_contract 로더) gpu_model·gpus_per_node·nodes[] · 발행 노드 축(발행 인자 --node) · sweep meta gpu_model 일치 · target: output/single/benchlog/sweep_qwen4_bf16_sm121_261217/roofline.json gpu_model — 루브릭 계산 HW(측정 호스트 manifest) · 캠페인 밖 측정(측정 시점 ACTIVE=_bootstrap · 이 측정의 캠페인 인스턴스 없음) 로 타겟 선언 미관측(재생 전용 대체 · 선언 아님)",
+        "value": "1"
+      },
+      "plane": {
+        "source": "artifacts.plane_of → cell-env(IMAGE_TAG|BUILD_DOCKERFILE) · vocab plane[docker]→''",
+        "token": "",
+        "value": "docker"
+      },
+      "q": {
+        "source": "/app/models/Qwen4-35B-A3B → <manifest.custom_model_paths.Qwen4-35B-A3B>/config.json quantization_config·hf_quant_config.json 부재 관측 → 비양자화 · vocab quant[bf16]←'none'",
+        "value": "bf16"
+      },
+      "role": {
+        "source": "output/single/manifest.yaml(manifest_contract 로더) gpu_model·gpus_per_node·nodes[] · 발행 노드 축(발행 인자 --node) · sweep meta gpu_model 일치 · target: output/single/benchlog/sweep_qwen4_bf16_sm121_261217/roofline.json gpu_model — 루브릭 계산 HW(측정 호스트 manifest) · 캠페인 밖 측정(측정 시점 ACTIVE=_bootstrap · 이 측정의 캠페인 인스턴스 없음) 로 타겟 선언 미관측(재생 전용 대체 · 선언 아님)",
+        "value": "main"
+      },
+      "target": {
+        "source": "output/single/manifest.yaml(manifest_contract 로더) gpu_model·gpus_per_node·nodes[] · 발행 노드 축(발행 인자 --node) · sweep meta gpu_model 일치 · target: output/single/benchlog/sweep_qwen4_bf16_sm121_261217/roofline.json gpu_model — 루브릭 계산 HW(측정 호스트 manifest) · 캠페인 밖 측정(측정 시점 ACTIVE=_bootstrap · 이 측정의 캠페인 인스턴스 없음) 로 타겟 선언 미관측(재생 전용 대체 · 선언 아님) · target_gpu 'NVIDIA GB10' = 호스트 hw → native",
+        "value": "native"
+      }
+    },
+    "grammar": "v7",
+    "segments": {
+      "arch": {
+        "source": "derived(hw·gpus_per_node·nodes·role·target·plane)",
+        "value": "gb10-1g1n-main-native"
+      },
+      "model": {
+        "source": "서빙 yaml model(output/single/configs/qwen4-bf16-both.yaml) · model_path basename(Qwen4-35B-A3B) 소문자 = 인증서 model 키 규칙",
+        "value": "qwen4-35b-a3b"
+      },
+      "recipe": {
+        "source": "derived(q·len·kv) + tail(agent · naming.tail[] 근거)",
+        "value": "qbf16-len1048576-kvbf16-spec1"
+      },
+      "vllm": {
+        "source": "track=선택자 Dockerfile.source-build(docker history build-arg 관측) · ref=docker history build-arg VLLM_REF · version=VLLM_VERSION 미관측 · repo=docker history build-arg VLLM_REPO · sha=빌드 원장(docker-image(main-local):sha256:1a896b5765dbf23446cb1697798fd94b7defb1725d10e360390276f58811d8e4:/opt/easy-vllm/build_ledger.json · 빌드 시 원장(후속 이미지 층은 별도 관측) · measured(build-time, in-image)) vllm.git_sha(resolved.json 미바인딩 또는 to_sha 없음) · exact_tag=미관측 · VLLM_REF=v0.35.0(업스트림 릴리스 태그 · v 제거)",
+        "value": "0.35.0"
+      }
+    },
+    "tail": [
+      {
+        "evidence": {
+          "file": "output/single/configs/qwen4-bf16-both.yaml",
+          "key": "speculative-config.num_speculative_tokens",
+          "value": "1"
+        },
+        "meaning": "MTP 제안 토큰 1개",
+        "token": "spec1"
+      }
+    ],
+    "timestamp": null,
+    "vllm_build_input": {
+      "kind": "release",
+      "prev_release": null,
+      "ref": "v0.35.0",
+      "sha": "4cc0dd4cb95e7cbe783e2532778520cfda95b914"
+    },
+    "vllm_observed": {
+      "certificate_vllm_version": null,
+      "certificate_vllm_version_producer": "absent",
+      "certificate_vllm_version_source": "인증서 vllm_version 없음",
+      "engine_self_report": "0.35.0",
+      "engine_self_report_basis": "this-measurement",
+      "engine_self_report_source": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/lite_engine_head_qwen4-bf16-both.log:82 · 기동 2026-12-17T10:30:34Z(컨테이너 시계 UTC 가정) · docs/logs/main/sessions/serve-qwen4-bf16-both-20261217T103008Z.json — 측정 창을 포함한 현재 serve 세션 안·첫 측정 이전 기동 배너 · 같은 값의 다른 로그 3건",
+      "source": "칸별 출처는 *_source — engine_self_report=this-measurement · certificate_vllm_version=absent · wheel_meta=관측",
+      "wheel_meta": "0.35.0+cu134",
+      "wheel_meta_basis": null,
+      "wheel_meta_label": "vLLM 설치 distribution 메타(출처별 관측 · 다운로드 wheel 증명 아님)",
+      "wheel_meta_source": "빌드 원장(docker-image(main-local):sha256:1a896b5765dbf23446cb1697798fd94b7defb1725d10e360390276f58811d8e4:/opt/easy-vllm/build_ledger.json · 빌드 시 원장(후속 이미지 층은 별도 관측) · measured(build-time, in-image)) vllm.dist_version(빌드 시점 measured · 이미지 안 배포 메타)"
+    }
+  },
+  "native_source": null,
+  "plane": "docker",
+  "prior_approval": null,
+  "publication": {
+    "manifest_ref": "docs/_evidence/qwen4_bf16_261217_v2.work-manifest.json",
+    "task_class": "full_benchmark",
+    "topic": "qwen4_bf16_261217_v2"
+  },
+  "qualification": {
+    "health_200": true,
+    "inference_observed": true,
+    "method": "post_health+guidellm(parse_guidellm completed = request_totals.successful)",
+    "sources": [
+      "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/level_01/post_health_qwen4-bf16-both.json",
+      "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/level_01/guidellm_qwen4-bf16-both.json"
+    ]
+  },
+  "schema_version": 3,
+  "slots": {
+    "build_patch_post": {
+      "applicable": false,
+      "confidence": "1-signal",
+      "evidence": {
+        "kind": "build-ledger",
+        "note": "원장 관측",
+        "ref": "docker-image(main-local):sha256:1a896b5765dbf23446cb1697798fd94b7defb1725d10e360390276f58811d8e4:/opt/easy-vllm/build_ledger.json · 빌드 시 원장(후속 이미지 층은 별도 관측)"
+      },
+      "excluded": [
+        {
+          "file": ".gitkeep",
+          "phase": "post",
+          "why": "known-non-patch(패치가 아님 — 명시적 건너뜀)"
+        }
+      ],
+      "file_records": [],
+      "files": [],
+      "machine_reason": "적용 판정 없음 — 원장 관측",
+      "rationale": null
+    },
+    "build_patch_pre": {
+      "applicable": false,
+      "confidence": "1-signal",
+      "evidence": {
+        "kind": "build-ledger",
+        "note": "원장 관측",
+        "ref": "docker-image(main-local):sha256:1a896b5765dbf23446cb1697798fd94b7defb1725d10e360390276f58811d8e4:/opt/easy-vllm/build_ledger.json · 빌드 시 원장(후속 이미지 층은 별도 관측)"
+      },
+      "excluded": [
+        {
+          "file": ".gitkeep",
+          "phase": "pre",
+          "why": "known-non-patch(패치가 아님 — 명시적 건너뜀)"
+        }
+      ],
+      "file_records": [],
+      "files": [],
+      "machine_reason": "적용 판정 없음 — 원장 관측",
+      "rationale": null
+    },
+    "build_recipe": {
+      "applicable": true,
+      "confidence": "3-signal",
+      "evidence": {
+        "derivative_candidates": [
+          {
+            "candidate": "output/single/Dockerfile.qwen4-mtp-compat",
+            "context_file": "configs/qwen4_mtp_runtime_compat.py",
+            "image_bytes_match": true,
+            "image_path": "/opt/easy-vllm/qwen4_patch.py",
+            "result": "image-bytes-match"
+          },
+          {
+            "candidate": "output/single/bf16-sm121/Dockerfile",
+            "context_file": "build_patches_src/10-bf16.sh",
+            "image_bytes_match": true,
+            "image_path": "/opt/sm121/10-bf16.sh",
+            "result": "image-bytes-match"
+          },
+          {
+            "candidate": "output/single/bf16-sm121/Dockerfile",
+            "context_file": "build_patches_src/checksums",
+            "image_bytes_match": true,
+            "image_path": "/opt/sm121/checksums",
+            "result": "image-bytes-match"
+          },
+          {
+            "candidate": "output/single/bf16-sm121/Dockerfile",
+            "context_file": "build_patches_src/gemm.diff",
+            "image_bytes_match": true,
+            "image_path": "/opt/sm121/gemm.diff",
+            "result": "image-bytes-match"
+          },
+          {
+            "candidate": "output/single/bf16-sm121/Dockerfile",
+            "context_file": "build_patches_src/qsa.diff",
+            "image_bytes_match": true,
+            "image_path": "/opt/sm121/qsa.diff",
+            "result": "image-bytes-match"
+          }
+        ],
+        "derivative_note": "명시 후보의 Dockerfile 원본 정체는 미검증; 이미지 안 COPY 파일의 바이트만 대조했다.",
+        "derivative_notices": [
+          {
+            "artifact": "artifacts/build_recipe/derivative-notice-0/vllm-LICENSE",
+            "basis": "명시된 고지 원본과 일치",
+            "source": "output/single/bf16-sm121/vllm-LICENSE"
+          }
+        ],
+        "kind": "build-ledger",
+        "note": "requirements.txt: Dockerfile.source-build 이 COPY → /etc/pip/constraint.txt(제약 천장 · wheel 설치 입력 아님)",
+        "recipe_vs_image": [
+          {
+            "checkout_path": "output/single/Dockerfile.source-build",
+            "history_match": {
+              "matched": 16,
+              "total": 22
+            },
+            "image_created_utc": "2026-12-17T07:38:54Z",
+            "last_commit_kind": "실린 개정 커밋",
+            "last_commit_utc": "2026-12-09T21:02:58Z",
+            "path": "output/multi/Dockerfile.source-build",
+            "selection_method": "git log --all -- output/*/Dockerfile.source-build · ff145454f35c:output/multi/Dockerfile.source-build 가 docker history RUN·COPY 와 가장 잘 맞는 이력 개정(16/22 · 전수 일치 개정 없음 · 불일치 레시피에만: RUN echo \"ERROR: source-build key (26.09-py3 x vLLM 0.35.0) has NO validated patch set.\" && echo \" -> this is UNVALIDATE | 이미지에만: RUN cd /workspace/vllm-src && bash /opt/sm121/10-bf16.sh | 이미지에만: COPY build_patches_src/ /opt/sm121/ | 이미지에만: COPY configs/qwen4_mtp_runtime_compat.py /opt/easy-vllm/qwen4_patch.py | 이미지에만: RUN python3 -c 'import pathlib,sysconfig; pathlib.Path(sysconfig.get_paths()[\"purelib\"], \"zzz_qwen4_candidate.pth\").writ | 이미지에만: COPY qwen4_patch.py /opt/easy-vllm/qwen4_patch.py · 작업트리 14/24) — 이 체크아웃 통로(output/single/Dockerfile.source-build) 밖 — 이 개정의 바이트를 싣는다(git cat-file)",
+            "shipped": "git:ff145454f35cbc7e865ce6b3d21e1979491b9a24",
+            "tracked": true,
+            "warning": "실린 바이트(git:ff145454f35cbc7e865ce6b3d21e1979491b9a24)가 측정 이미지 docker history 의 RUN·COPY 와 전수 일치하지 않는다(16/22)",
+            "worktree_equals_head": null
+          },
+          {
+            "image_created_utc": "2026-12-17T07:38:54Z",
+            "last_commit_utc": "2026-12-09T05:25:17Z",
+            "path": "output/single/requirements.txt",
+            "selection_method": "worktree(이미지 안 바이트와 다르고 이미지 Created 이전 개정도 같지 않다 — recipe_vs_image 경고 · 이미지 sha256 74a244e16e40d83c)",
+            "shipped": "worktree",
+            "tracked": true,
+            "warning": "이미지 안 COPY 대상 바이트가 실린 작업트리 바이트와 다르다(일치하는 개정 없음)",
+            "worktree_equals_head": true
+          }
+        ],
+        "ref": "build-ledger.dockerfile",
+        "selected_revision": {
+          "candidates": [
+            {
+              "matched": 14,
+              "revision": "worktree",
+              "total": 24
+            }
+          ],
+          "commit": "ff145454f35cbc7e865ce6b3d21e1979491b9a24",
+          "history_match": {
+            "matched": 16,
+            "total": 22
+          },
+          "method": "git log --all -- output/*/Dockerfile.source-build · ff145454f35c:output/multi/Dockerfile.source-build 가 docker history RUN·COPY 와 가장 잘 맞는 이력 개정(16/22 · 전수 일치 개정 없음 · 불일치 레시피에만: RUN echo \"ERROR: source-build key (26.09-py3 x vLLM 0.35.0) has NO validated patch set.\" && echo \" -> this is UNVALIDATE | 이미지에만: RUN cd /workspace/vllm-src && bash /opt/sm121/10-bf16.sh | 이미지에만: COPY build_patches_src/ /opt/sm121/ | 이미지에만: COPY configs/qwen4_mtp_runtime_compat.py /opt/easy-vllm/qwen4_patch.py | 이미지에만: RUN python3 -c 'import pathlib,sysconfig; pathlib.Path(sysconfig.get_paths()[\"purelib\"], \"zzz_qwen4_candidate.pth\").writ | 이미지에만: COPY qwen4_patch.py /opt/easy-vllm/qwen4_patch.py · 작업트리 14/24) — 이 체크아웃 통로(output/single/Dockerfile.source-build) 밖 — 이 개정의 바이트를 싣는다(git cat-file)",
+          "path": "output/single/Dockerfile.source-build"
+        },
+        "selected_revisions": [
+          {
+            "commit": "ff145454f35cbc7e865ce6b3d21e1979491b9a24",
+            "history_match": {
+              "matched": 16,
+              "total": 22
+            },
+            "method": "git log --all -- output/*/Dockerfile.source-build · ff145454f35c:output/multi/Dockerfile.source-build 가 docker history RUN·COPY 와 가장 잘 맞는 이력 개정(16/22 · 전수 일치 개정 없음 · 불일치 레시피에만: RUN echo \"ERROR: source-build key (26.09-py3 x vLLM 0.35.0) has NO validated patch set.\" && echo \" -> this is UNVALIDATE | 이미지에만: RUN cd /workspace/vllm-src && bash /opt/sm121/10-bf16.sh | 이미지에만: COPY build_patches_src/ /opt/sm121/ | 이미지에만: COPY configs/qwen4_mtp_runtime_compat.py /opt/easy-vllm/qwen4_patch.py | 이미지에만: RUN python3 -c 'import pathlib,sysconfig; pathlib.Path(sysconfig.get_paths()[\"purelib\"], \"zzz_qwen4_candidate.pth\").writ | 이미지에만: COPY qwen4_patch.py /opt/easy-vllm/qwen4_patch.py · 작업트리 14/24) — 이 체크아웃 통로(output/single/Dockerfile.source-build) 밖 — 이 개정의 바이트를 싣는다(git cat-file)",
+            "origin_commit_utc": "2026-12-09T21:02:58Z",
+            "origin_path": "output/multi/Dockerfile.source-build",
+            "path": "output/single/Dockerfile.source-build",
+            "shipped": "git:ff145454f35cbc7e865ce6b3d21e1979491b9a24",
+            "verified": false
+          },
+          {
+            "commit": null,
+            "history_match": null,
+            "method": "worktree(이미지 안 바이트와 다르고 이미지 Created 이전 개정도 같지 않다 — recipe_vs_image 경고 · 이미지 sha256 74a244e16e40d83c)",
+            "path": "output/single/requirements.txt",
+            "shipped": "worktree",
+            "verified": false
+          }
+        ]
+      },
+      "file_records": [
+        {
+          "bytes_observed": false,
+          "generated_by": "renderer",
+          "header": {
+            "line": 2,
+            "style": "comment",
+            "text": "# ⚠ generated-unverified — 실린 Dockerfile.source-build(git:ff145454f35cbc7e865ce6b3d21e1979491b9a24) · docker history RUN·COPY 16/22 일치 — Dockerfile 전체 원본 바이트의 동일성은 확인하지 못했다 · 생성: renderer",
+            "why_line_2": "Dockerfile 파서 지시자 보존"
+          },
+          "path": "artifacts/build_recipe/Dockerfile.source-build",
+          "relevance": "unknown",
+          "relevance_basis": "파일의 실행 당시 바이트가 확인되지 않았다(generated-unverified · 생성 renderer) — 이 표시만으로 경로 실행 여부나 필요 여부를 판정하지 않는다(참고 형상)",
+          "sha256": "abe2de0f9c05065ec66588f7be61c6847243020b80ee7bf02e762b90b0abc154",
+          "verification": "generated-unverified",
+          "verification_basis": "실린 Dockerfile.source-build(git:ff145454f35cbc7e865ce6b3d21e1979491b9a24) · docker history RUN·COPY 16/22 일치 — Dockerfile 전체 원본 바이트의 동일성은 확인하지 못했다(_select_dockerfile · git log --all -- output/*/Dockerfile.source-build · ff145454f35c:output/multi/Dockerfile.source-build 가 docker history RUN·COPY 와 가장 잘 맞는 이력 개정(16/22 · 전수 일치 개정 없음 · 불일치 레시피에만: RUN echo \"ERROR: source-build key (26.09-py3 x vLLM 0.35.0) has NO validated patch set.\" && echo \" -> this is UNVALIDATE | 이미지에만: RUN cd /workspace/vllm-src && bash /opt/sm121/10-bf16.sh | 이미지에만: COPY build_patches_src/ /opt/sm121/ | 이미지에만: COPY configs/qwen4_mtp_runtime_compat.py /opt/easy-vllm/qwen4_patch.py | 이미지에만: RUN python3 -c 'import pathlib,sysconfig; pathlib.Path(sysconfig.get_paths()[\"purelib\"], \"zzz_qwen4_candidate.pth\").writ | 이미지에만: COPY qwen4_patch.py /opt/easy-vllm/qwen4_patch.py · 작업트리 14/24) — 이 체크아웃 통로(output/single/Dockerfile.source-build) 밖 — 이 개정의 바이트를 싣는다(git cat-file))"
+        },
+        {
+          "bytes_observed": false,
+          "generated_by": "renderer",
+          "header": {
+            "line": 1,
+            "style": "comment",
+            "text": "# ⚠ generated-unverified — 실린 requirements.txt(worktree · sha256 347ce61d3390a2cb)이 측정 이미지 안 COPY 대상 바이트와 다르다 — 이 이미지를 지은 바이트임을 관측으로 확인하지 못했다(참고 형상) · 생성: renderer"
+          },
+          "path": "artifacts/build_recipe/requirements.txt",
+          "relevance": "unknown",
+          "relevance_basis": "파일의 실행 당시 바이트가 확인되지 않았다(generated-unverified · 생성 renderer) — 이 표시만으로 경로 실행 여부나 필요 여부를 판정하지 않는다(참고 형상)",
+          "sha256": "dd4858176babe282add33b6cd318036b49fcd6e655974f227608564d551cd3f5",
+          "verification": "generated-unverified",
+          "verification_basis": "실린 requirements.txt(worktree · sha256 347ce61d3390a2cb)이 측정 이미지 안 COPY 대상 바이트와 다르다 — 이 이미지를 지은 바이트임을 관측으로 확인하지 못했다(참고 형상)(_select_copied · worktree(이미지 안 바이트와 다르고 이미지 Created 이전 개정도 같지 않다 — recipe_vs_image 경고 · 이미지 sha256 74a244e16e40d83c))"
+        },
+        {
+          "generated_by": "renderer",
+          "header": {
+            "line": 1,
+            "style": "comment",
+            "text": "# ⚠ generated-unverified — 사람이 지정한 파생 Dockerfile 후보 — 측정 당시 빌드 원본 여부는 미확인 · 생성: renderer"
+          },
+          "path": "artifacts/build_recipe/derivative-0/Dockerfile",
+          "relevance": "unknown",
+          "relevance_basis": "파생 빌드 후보 또는 이미지 안 파일 사본 — 바이트 일치는 해당 빌드에서의 실행·필요성을 증명하지 않는다",
+          "sha256": "a8b720362c165b4d5f9b684da6b82576653d8f8ca8ac7365ad2c652cdc598e51",
+          "verification": "generated-unverified",
+          "verification_basis": "사람이 지정한 파생 Dockerfile 후보 — 측정 당시 빌드 원본 여부는 미확인"
+        },
+        {
+          "generated_by": "renderer",
+          "path": "artifacts/build_recipe/derivative-0/configs/qwen4_mtp_runtime_compat.py",
+          "relevance": "unknown",
+          "relevance_basis": "파생 빌드 후보 또는 이미지 안 파일 사본 — 바이트 일치는 해당 빌드에서의 실행·필요성을 증명하지 않는다",
+          "sha256": "dd6a905799875098ad1506a4ec624ef6080d191fb03d15e8fc4b6ad06faedad1",
+          "verification": "verified",
+          "verification_basis": "측정 이미지 /opt/easy-vllm/qwen4_patch.py 추출 바이트와 일치; 빌드 입력 경로 및 실행 여부는 미확인"
+        },
+        {
+          "generated_by": "renderer",
+          "header": {
+            "line": 1,
+            "style": "comment",
+            "text": "# ⚠ generated-unverified — 사람이 지정한 파생 Dockerfile 후보 — 측정 당시 빌드 원본 여부는 미확인 · 생성: renderer"
+          },
+          "path": "artifacts/build_recipe/derivative-1/Dockerfile",
+          "relevance": "unknown",
+          "relevance_basis": "파생 빌드 후보 또는 이미지 안 파일 사본 — 바이트 일치는 해당 빌드에서의 실행·필요성을 증명하지 않는다",
+          "sha256": "24f5fda34442118166a206f9bfa0d79a833807893aa779a689674f34fe77aeee",
+          "verification": "generated-unverified",
+          "verification_basis": "사람이 지정한 파생 Dockerfile 후보 — 측정 당시 빌드 원본 여부는 미확인"
+        },
+        {
+          "generated_by": "renderer",
+          "path": "artifacts/build_recipe/derivative-1/build_patches_src/10-bf16.sh",
+          "relevance": "unknown",
+          "relevance_basis": "파생 빌드 후보 또는 이미지 안 파일 사본 — 바이트 일치는 해당 빌드에서의 실행·필요성을 증명하지 않는다",
+          "sha256": "3e369d1c59c5ce80b4ceee434d8e4afbdac3def352f3f7ea180a8dc8935cce23",
+          "verification": "verified",
+          "verification_basis": "측정 이미지 /opt/sm121/10-bf16.sh 추출 바이트와 일치; 빌드 입력 경로 및 실행 여부는 미확인"
+        },
+        {
+          "generated_by": "renderer",
+          "path": "artifacts/build_recipe/derivative-1/build_patches_src/checksums",
+          "relevance": "unknown",
+          "relevance_basis": "파생 빌드 후보 또는 이미지 안 파일 사본 — 바이트 일치는 해당 빌드에서의 실행·필요성을 증명하지 않는다",
+          "sha256": "85760cb499c1562dffe586021c01e62115aa293349497912a7350cbcb0706403",
+          "verification": "verified",
+          "verification_basis": "측정 이미지 /opt/sm121/checksums 추출 바이트와 일치; 빌드 입력 경로 및 실행 여부는 미확인"
+        },
+        {
+          "generated_by": "renderer",
+          "path": "artifacts/build_recipe/derivative-1/build_patches_src/gemm.diff",
+          "relevance": "unknown",
+          "relevance_basis": "파생 빌드 후보 또는 이미지 안 파일 사본 — 바이트 일치는 해당 빌드에서의 실행·필요성을 증명하지 않는다",
+          "sha256": "746e6f65c1625f111994d5c82d0f441f58bdb93bc1a9c635baae3e848c2486d7",
+          "verification": "verified",
+          "verification_basis": "측정 이미지 /opt/sm121/gemm.diff 추출 바이트와 일치; 빌드 입력 경로 및 실행 여부는 미확인"
+        },
+        {
+          "generated_by": "renderer",
+          "path": "artifacts/build_recipe/derivative-1/build_patches_src/qsa.diff",
+          "relevance": "unknown",
+          "relevance_basis": "파생 빌드 후보 또는 이미지 안 파일 사본 — 바이트 일치는 해당 빌드에서의 실행·필요성을 증명하지 않는다",
+          "sha256": "c8d8219f99b586f6727f102e5c88c11de42224f87c44e8807260e43fb5607045",
+          "verification": "verified",
+          "verification_basis": "측정 이미지 /opt/sm121/qsa.diff 추출 바이트와 일치; 빌드 입력 경로 및 실행 여부는 미확인"
+        },
+        {
+          "generated_by": "renderer",
+          "path": "artifacts/build_recipe/derivative-notice-0/vllm-LICENSE",
+          "relevance": "unknown",
+          "relevance_basis": "명시된 고지 원본과 일치 — 이미지 바이트나 빌드 실행 여부는 미확인",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "verification": "verified",
+          "verification_basis": "명시된 고지 원본과 바이트 일치; 이미지 바이트나 빌드 실행 여부는 미확인"
+        }
+      ],
+      "files": [
+        "artifacts/build_recipe/Dockerfile.source-build",
+        "artifacts/build_recipe/requirements.txt",
+        "artifacts/build_recipe/derivative-0/Dockerfile",
+        "artifacts/build_recipe/derivative-0/configs/qwen4_mtp_runtime_compat.py",
+        "artifacts/build_recipe/derivative-1/Dockerfile",
+        "artifacts/build_recipe/derivative-1/build_patches_src/10-bf16.sh",
+        "artifacts/build_recipe/derivative-1/build_patches_src/checksums",
+        "artifacts/build_recipe/derivative-1/build_patches_src/gemm.diff",
+        "artifacts/build_recipe/derivative-1/build_patches_src/qsa.diff",
+        "artifacts/build_recipe/derivative-notice-0/vllm-LICENSE"
+      ],
+      "machine_reason": "쓰인 Dockerfile 선택자 Dockerfile.source-build(build-ledger.dockerfile) + 그것이 COPY 하는 파일",
+      "rationale": "세 파일 모두 이미지 안 사본과 바이트가 일치한다. GEMM diff는 SM121 모델 형상 지원을, QSA diff는 SM121 BF16 조건을 다룬다(W2). checksums는 이 두 diff의 입력 검증용이다. 이미지 사본 확인은 적용 또는 독립 재현 성공과 구별한다. 출처는 각각 vLLM PR #71974와 #74416의 계획에 기록된 고정 커밋이다. · 이미지 원본에서 추출한 vLLM 라이선스 고지 사본은 `artifacts/build_recipe/derivative-notice-0/vllm-LICENSE`에 실었다. 이 고지와 수집된 원본의 바이트가 일치하며, 위 표대로 이미지 바이트나 빌드 실행 여부는 이 고지의 판정 범위 밖이다. 파생 diff별 추가 고지가 필요한지는 별도 확인해야 한다."
+    },
+    "compose": {
+      "applicable": true,
+      "confidence": "2-signal",
+      "evidence": {
+        "kind": "file",
+        "measured_utc": "2026-12-17T10:50:35Z",
+        "note": "서빙 러너 [] · env 형상 실림 1/1",
+        "post_measurement_regenerated": [],
+        "ref": "output/single/docker-compose.yaml",
+        "selected_revision": {
+          "basis": "mtime≤measured",
+          "commit": null,
+          "commits_after_measurement": [],
+          "cross_check": [
+            "측정 뒤 커밋 0",
+            "작업트리 수정본(HEAD 대비 미커밋)"
+          ],
+          "history_match": null,
+          "measured_utc": "2026-12-17T10:50:35Z",
+          "method": "worktree(mtime 2026-12-17T05:00:22Z ≤ 측정 2026-12-17T10:50:35Z(sweep_index.generated_utc) · 측정 전 마지막 커밋 24868afe377a 와 다르다 — 측정 당시 바이트는 미검증)",
+          "mtime_utc": "2026-12-17T05:00:22Z",
+          "path": "output/single/docker-compose.yaml",
+          "shipped": "worktree",
+          "verified": false
+        },
+        "selected_revisions": [
+          {
+            "basis": "mtime≤measured",
+            "commit": null,
+            "commits_after_measurement": [],
+            "cross_check": [
+              "측정 뒤 커밋 0",
+              "작업트리 수정본(HEAD 대비 미커밋)"
+            ],
+            "history_match": null,
+            "measured_utc": "2026-12-17T10:50:35Z",
+            "method": "worktree(mtime 2026-12-17T05:00:22Z ≤ 측정 2026-12-17T10:50:35Z(sweep_index.generated_utc) · 측정 전 마지막 커밋 24868afe377a 와 다르다 — 측정 당시 바이트는 미검증)",
+            "mtime_utc": "2026-12-17T05:00:22Z",
+            "path": "output/single/docker-compose.yaml",
+            "shipped": "worktree",
+            "verified": false
+          }
+        ]
+      },
+      "excluded": [
+        {
+          "file": "arm_patch.sh",
+          "why": "not-armed(output/single/configs/qwen4-bf16-both_patch.py 없음(CONFIG_FILE) — arm_patch.sh 는 no-op · arm_patch.sh 측정 당시 개정(c8bb20e77e52) `_cfg=` 키 체인 RUNTIME_PATCH_STEM > CONFIG_FILE > 'default')"
+        }
+      ],
+      "file_records": [
+        {
+          "generated_by": "renderer",
+          "header": {
+            "line": 1,
+            "style": "comment",
+            "text": "# ⚠ generated-unverified — 환경값을 치환한 형상 사본이며 측정 시 실행된 파일 바이트는 확인되지 않았다 · 생성: renderer"
+          },
+          "path": "artifacts/compose/.env.template",
+          "relevance": "unknown",
+          "relevance_basis": "파일의 실행 당시 바이트가 확인되지 않았다(generated-unverified · 생성 renderer) — 이 표시만으로 경로 실행 여부나 필요 여부를 판정하지 않는다(참고 형상)",
+          "sha256": "52ce5a8d099f62c5ad79ebebea30bed0c096f05cb7fc200b094e5d551e24738c",
+          "verification": "generated-unverified",
+          "verification_basis": "환경값을 치환한 형상 사본이며 측정 시 실행된 파일 바이트는 확인되지 않았다"
+        },
+        {
+          "bytes_observed": false,
+          "generated_by": "renderer",
+          "header": {
+            "line": 1,
+            "style": "comment",
+            "text": "# ⚠ generated-unverified — docker-compose.yaml: worktree(mtime 2026-12-17T05:00:22Z ≤ 측정 2026-12-17T10:50:35Z(sweep_index.generated_utc) · 측정 전 마지막 커밋 24868afe377a 와 다르다 — 측정 당시 바이트는 미검증) — 측정 당시 실행 바이트는 별도 관측되지 않았다 · 생성: renderer"
+          },
+          "path": "artifacts/compose/docker-compose.yaml",
+          "relevance": "unknown",
+          "relevance_basis": "파일의 실행 당시 바이트가 확인되지 않았다(generated-unverified · 생성 renderer) — 이 표시만으로 경로 실행 여부나 필요 여부를 판정하지 않는다(참고 형상)",
+          "sha256": "8ab878d947397038e8a87ebb774843fe2929f4b874f5f7d2a0bbd8d02fe60504",
+          "verification": "generated-unverified",
+          "verification_basis": "docker-compose.yaml: worktree(mtime 2026-12-17T05:00:22Z ≤ 측정 2026-12-17T10:50:35Z(sweep_index.generated_utc) · 측정 전 마지막 커밋 24868afe377a 와 다르다 — 측정 당시 바이트는 미검증) — 측정 당시 실행 바이트는 별도 관측되지 않았다"
+        }
+      ],
+      "files": [
+        "artifacts/compose/.env.template",
+        "artifacts/compose/docker-compose.yaml"
+      ],
+      "machine_reason": "single 서빙 경로의 compose · 러너 · env 형상 후보 — 파일별 측정 당시 바이트 확인 여부와 선택 근거는 검증 표 참조",
+      "rationale": "서빙 YAML·런처·env와 compose는 경로, 모델 설정, 스위치와 컨테이너 실행 형상을 전달한다. 기능 스모크와 측정의 셀 이름 및 설정값은 관측됐지만, 실린 트리플렛 후보와 compose 재구성 형상이 측정 당시 바이트와 동일한지는 확인되지 않았다. strip-hoist는 원장에서 skipped로 기록됐다."
+    },
+    "fork_pin": {
+      "applicable": false,
+      "confidence": "1-signal",
+      "evidence": {
+        "kind": "none",
+        "note": "VARIANT 줄 부재 = stock",
+        "ref": ".claude/policies/arch_variant_ledger.json"
+      },
+      "file_records": [],
+      "files": [],
+      "machine_reason": "셀 env 에 VARIANT 줄 없음 = stock(workflow.md §변종 좌표의 거처)",
+      "rationale": null
+    },
+    "runtime_patch": {
+      "applicable": false,
+      "confidence": "1-signal",
+      "evidence": {
+        "kind": "none",
+        "note": "런타임 패치 파일 없음",
+        "ref": "output/single/configs/qwen4-bf16-both_patch.py"
+      },
+      "file_records": [],
+      "files": [],
+      "machine_reason": "output/single/configs/qwen4-bf16-both_patch.py 없음 — arm_patch.sh 는 no-op(런타임 패치 불해당)",
+      "rationale": null
+    },
+    "triplet": {
+      "applicable": true,
+      "confidence": "2-signal",
+      "evidence": {
+        "kind": "file",
+        "measured_utc": "2026-12-17T10:50:35Z",
+        "note": "스윕 색인의 config 이름은 이 셀과 일치하나 트리플렛 파일 바이트를 증명하지 않는다",
+        "observed": "output/single/benchlog/sweep_qwen4_bf16_sm121_261217/sweep_index.json#config",
+        "post_measurement_regenerated": [],
+        "ref": "output/single/configs/qwen4-bf16-both.yaml"
+      },
+      "file_records": [
+        {
+          "generated_by": "renderer",
+          "header": {
+            "line": 1,
+            "style": "comment",
+            "text": "# ⚠ generated-unverified — 셀 이름의 측정 기록은 이 파일의 당시 바이트를 증명하지 않는다 · 생성: renderer"
+          },
+          "path": "artifacts/triplet/.env.qwen4-bf16-both",
+          "relevance": "unknown",
+          "relevance_basis": "파일의 실행 당시 바이트가 확인되지 않았다(generated-unverified · 생성 renderer) — 이 표시만으로 경로 실행 여부나 필요 여부를 판정하지 않는다(참고 형상)",
+          "sha256": "8c99ed06c0315074ef59ebd144846365661d9d0fb44c3d1295cd66b7cfbd423a",
+          "verification": "generated-unverified",
+          "verification_basis": "셀 이름의 측정 기록은 이 파일의 당시 바이트를 증명하지 않는다"
+        },
+        {
+          "generated_by": "renderer",
+          "header": {
+            "line": 2,
+            "style": "comment",
+            "text": "# ⚠ generated-unverified — 셀 이름의 측정 기록은 이 파일의 당시 바이트를 증명하지 않는다 · 생성: renderer",
+            "why_line_2": "shebang 보존"
+          },
+          "path": "artifacts/triplet/qwen4-bf16-both.sh",
+          "relevance": "unknown",
+          "relevance_basis": "파일의 실행 당시 바이트가 확인되지 않았다(generated-unverified · 생성 renderer) — 이 표시만으로 경로 실행 여부나 필요 여부를 판정하지 않는다(참고 형상)",
+          "sha256": "6bcea3e172b8def75b58ac00d52846295e19535be5e15dc15fc04d923e520650",
+          "verification": "generated-unverified",
+          "verification_basis": "셀 이름의 측정 기록은 이 파일의 당시 바이트를 증명하지 않는다"
+        },
+        {
+          "generated_by": "renderer",
+          "header": {
+            "line": 1,
+            "style": "comment",
+            "text": "# ⚠ generated-unverified — 셀 이름의 측정 기록은 이 파일의 당시 바이트를 증명하지 않는다 · 생성: renderer"
+          },
+          "path": "artifacts/triplet/qwen4-bf16-both.yaml",
+          "relevance": "unknown",
+          "relevance_basis": "파일의 실행 당시 바이트가 확인되지 않았다(generated-unverified · 생성 renderer) — 이 표시만으로 경로 실행 여부나 필요 여부를 판정하지 않는다(참고 형상)",
+          "sha256": "cf030836c04a049e57314b82bd25e61f1ae722b10c40ddf4d964c7adcdce9d84",
+          "verification": "generated-unverified",
+          "verification_basis": "셀 이름의 측정 기록은 이 파일의 당시 바이트를 증명하지 않는다"
+        },
+        {
+          "generated_by": "renderer",
+          "header": {
+            "line": 1,
+            "style": "comment",
+            "text": "# ⚠ generated-unverified — 셀 이름의 측정 기록은 이 파일의 당시 바이트를 증명하지 않는다 · 생성: renderer"
+          },
+          "path": "artifacts/triplet/qwen4_hermes_parser.py",
+          "relevance": "unknown",
+          "relevance_basis": "파일의 실행 당시 바이트가 확인되지 않았다(generated-unverified · 생성 renderer) — 이 표시만으로 경로 실행 여부나 필요 여부를 판정하지 않는다(참고 형상)",
+          "sha256": "b6c640274f1ef0671c092ced086b0a76ecba3174c7bfec8899667516b5520be3",
+          "verification": "generated-unverified",
+          "verification_basis": "셀 이름의 측정 기록은 이 파일의 당시 바이트를 증명하지 않는다"
+        }
+      ],
+      "files": [
+        "artifacts/triplet/.env.qwen4-bf16-both",
+        "artifacts/triplet/qwen4-bf16-both.sh",
+        "artifacts/triplet/qwen4-bf16-both.yaml",
+        "artifacts/triplet/qwen4_hermes_parser.py"
+      ],
+      "machine_reason": "셀 id qwen4-bf16-both = 트리플렛 이름(configs/qwen4-bf16-both.yaml · .sh · envs/.env.qwen4-bf16-both)",
+      "rationale": null
+    }
+  },
+  "tag": "hint/0.35.0/qwen4-35b-a3b/gb10-1g1n-main-native/qbf16-len1048576-kvbf16-spec1",
+  "tool_snapshots": [
+    {
+      "driver_note": "그 판본의 .claude/skills/adversarial-benchmark/scripts/ 안에서 sweep_bench.sh 를 부르는 드라이버: broad_search.sh 후보(미검증)",
+      "git_rev": "71a9ed185ad85ad461f313243685b0d58dfac2b0",
+      "git_rev_note": null,
+      "git_rev_utc": "2026-12-09T12:03:18Z",
+      "head_at_measurement": "96d2c7163ca9f56edb619137b58c06c189f7a4d7",
+      "name": "sweep_bench.sh",
+      "next_rev": null,
+      "next_rev_basis": "96d2c7163ca9..HEAD 경로 이력에 변경 없음(지금 HEAD 까지 같은 바이트)",
+      "next_rev_utc": null,
+      "repo_path": ".claude/skills/adversarial-benchmark/scripts/sweep_bench.sh",
+      "rev_method": "reflog HEAD@{1797211713}(2026-12-14T01:28:33Z) = 측정 시각 2026-12-17T10:50:35Z 직전 체크아웃",
+      "role": "sweep",
+      "snapshot_rel": "inputs/sources/sweep_bench.sh@71a9ed185ad8",
+      "why": "스윕 색인 조립자(output/single/benchlog/sweep_qwen4_bf16_sm121_261217/sweep_index.json · generated_utc = measured_utc 조인)",
+      "worktree_note": "측정 시각의 워킹트리(미커밋 편집)는 관측 대상 밖 — 이 바이트는 그때의 **커밋된** 판본이다"
+    },
+    {
+      "driver_note": null,
+      "git_rev": "e7433b41cfdfa3f4a5c1b8e9c174768e1f9aced9",
+      "git_rev_note": null,
+      "git_rev_utc": "2026-12-08T11:22:30Z",
+      "head_at_measurement": "96d2c7163ca9f56edb619137b58c06c189f7a4d7",
+      "name": "run_bench.sh",
+      "next_rev": null,
+      "next_rev_basis": "96d2c7163ca9..HEAD 경로 이력에 변경 없음(지금 HEAD 까지 같은 바이트)",
+      "next_rev_utc": null,
+      "repo_path": ".claude/skills/adversarial-benchmark/scripts/run_bench.sh",
+      "rev_method": "reflog HEAD@{1797211713}(2026-12-14T01:28:33Z) = 측정 시각 2026-12-17T10:50:35Z 직전 체크아웃",
+      "role": "bench",
+      "snapshot_rel": "inputs/sources/run_bench.sh@e7433b41cfdf",
+      "why": "그 판본 sweep_bench.sh 가 레벨마다 부른다(`\"$SDIR/run_bench.sh\"`) · 색인에 레벨 기록",
+      "worktree_note": "측정 시각의 워킹트리(미커밋 편집)는 관측 대상 밖 — 이 바이트는 그때의 **커밋된** 판본이다"
+    },
+    {
+      "driver_note": null,
+      "git_rev": "71a9ed185ad85ad461f313243685b0d58dfac2b0",
+      "git_rev_note": null,
+      "git_rev_utc": "2026-12-09T12:03:18Z",
+      "head_at_measurement": "96d2c7163ca9f56edb619137b58c06c189f7a4d7",
+      "name": "lite_bench.sh",
+      "next_rev": null,
+      "next_rev_basis": "96d2c7163ca9..HEAD 경로 이력에 변경 없음(지금 HEAD 까지 같은 바이트)",
+      "next_rev_utc": null,
+      "repo_path": ".claude/skills/adversarial-benchmark/scripts/lite_bench.sh",
+      "rev_method": "reflog HEAD@{1797211713}(2026-12-14T01:28:33Z) = 측정 시각 2026-12-17T10:50:35Z 직전 체크아웃",
+      "role": "lite",
+      "snapshot_rel": "inputs/sources/lite_bench.sh@71a9ed185ad8",
+      "why": "그 판본 sweep_bench.sh 가 lite 레그로 부른다(`\"$SDIR/lite_bench.sh\"`) · 색인에 lite 기록",
+      "worktree_note": "측정 시각의 워킹트리(미커밋 편집)는 관측 대상 밖 — 이 바이트는 그때의 **커밋된** 판본이다"
+    },
+    {
+      "driver_note": null,
+      "git_rev": "e7433b41cfdfa3f4a5c1b8e9c174768e1f9aced9",
+      "git_rev_note": null,
+      "git_rev_utc": "2026-12-08T11:22:30Z",
+      "head_at_measurement": "96d2c7163ca9f56edb619137b58c06c189f7a4d7",
+      "name": "broad_search.sh",
+      "next_rev": null,
+      "next_rev_basis": "96d2c7163ca9..HEAD 경로 이력에 변경 없음(지금 HEAD 까지 같은 바이트)",
+      "next_rev_utc": null,
+      "repo_path": ".claude/skills/adversarial-benchmark/scripts/broad_search.sh",
+      "rev_method": "reflog HEAD@{1797211713}(2026-12-14T01:28:33Z) = 측정 시각 2026-12-17T10:50:35Z 직전 체크아웃",
+      "role": "driver-candidate",
+      "snapshot_rel": "inputs/sources/broad_search.sh@e7433b41cfdf",
+      "why": "그 판본에서 sweep_bench.sh 를 부르는 스크립트 · 넘기는 --tool 상수 ['guidellm'] 가 이 측정과 어긋나지 않는다 — 이 선택기는 호출 기록을 조회하지 않는다(정적 소스 기반 후보이며 실제 드라이버 여부는 이 선택기에서 미검증). 별도 호출 관측과 이 판본의 실제 실행 바이트 결속은 구분한다",
+      "worktree_note": "측정 시각의 워킹트리(미커밋 편집)는 관측 대상 밖 — 이 바이트는 그때의 **커밋된** 판본이다"
+    }
+  ]
+}
