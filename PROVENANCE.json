@@ -1,0 +1,27 @@
+{
+  "assembly_branch": "single-node",
+  "generated_utc": "2026-12-22T14:28:58Z",
+  "payload_files": [
+    "00-hint.md",
+    "01-artifacts.md",
+    "02-narrative.md",
+    "03-benchmark.md",
+    "LINEAGE.json",
+    "PAYLOAD.json",
+    "PROVENANCE.json",
+    "README.md",
+    "artifacts/build_recipe/Dockerfile",
+    "artifacts/build_recipe/requirements.txt",
+    "artifacts/compose/.env.template",
+    "artifacts/compose/arm_patch.sh",
+    "artifacts/compose/docker-compose.yaml",
+    "artifacts/runtime_patch/muse-glimmer-15-30b-len1048576-dflash2_patch.py",
+    "artifacts/triplet/.env.muse-glimmer-15-30b-len1048576-dflash2",
+    "artifacts/triplet/muse-glimmer-15-30b-len1048576-dflash2.sh",
+    "artifacts/triplet/muse-glimmer-15-30b-len1048576-dflash2.yaml"
+  ],
+  "schema_version": 2,
+  "source_anchor": "5936c4a169fd14b11cf40d2357a32409dbdb4dce",
+  "source_anchor_is_head": false,
+  "tag": "hint/0.35.0/muse-glimmer-1.5-30b-nvfp4/rtx4090-1g1n-main-native/qnvfp4a16-len1048576-kvnvfp4-dflash15"
+}

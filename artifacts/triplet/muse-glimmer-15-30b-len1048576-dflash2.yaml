@@ -1,0 +1,15 @@
+# hand-authored (provenance=hand-authored) 1M 컨텍스트 + DFlash-2 최종 · 계획 plan_26122221_44_00 · 런타임 패치 muse-glimmer-15-30b-len1048576-dflash2_patch.py 필수
+model: /app/models/meta-models/Muse-Glimmer-1.5-30B-NVFP4
+host: 0.0.0.0
+port: 8000
+gpu-memory-utilization: 0.95
+max-model-len: 1048576
+max-num-seqs: 4
+language-model-only: true
+kv-cache-memory-bytes: 4700000000
+max-num-batched-tokens: 2048
+speculative-config: '{"method":"dflash","model":"/app/models/meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant","num_speculative_tokens":15,"attention_backend":"TRITON_ATTN","kv_cache_dtype":"bfloat16","draft_sample_method":"probabilistic","rejection_sample_method":"block"}'
+kv-cache-dtype: nvfp4
+kv-cache-dtype-skip-layers: ["sliding_window"]
+block-size: 256
+attention-config: '{"backend":"FLASHINFER","backend_per_kind":{"sliding_window":"TRITON_ATTN"}}'
