@@ -1,0 +1,30 @@
+{
+  "assembly_branch": "single-node",
+  "generated_utc": "2026-12-22T11:08:57Z",
+  "payload_files": [
+    "00-hint.md",
+    "01-artifacts.md",
+    "02-narrative.md",
+    "03-benchmark.md",
+    "LINEAGE.json",
+    "PAYLOAD.json",
+    "PROVENANCE.json",
+    "README.md",
+    "artifacts/build_recipe/Dockerfile.source-build",
+    "artifacts/build_recipe/derivative-0/Dockerfile",
+    "artifacts/build_recipe/derivative-0/build_patches_src/10-inkling.sh",
+    "artifacts/build_recipe/derivative-0/build_patches_src/gb10.patch",
+    "artifacts/build_recipe/derivative-notice-0/LICENSE",
+    "artifacts/build_recipe/derivative-notice-1/NOTICE.md",
+    "artifacts/build_recipe/requirements.txt",
+    "artifacts/compose/.env.template",
+    "artifacts/compose/docker-compose.yaml",
+    "artifacts/triplet/.env.inkling-combo",
+    "artifacts/triplet/inkling-combo.sh",
+    "artifacts/triplet/inkling-combo.yaml"
+  ],
+  "schema_version": 2,
+  "source_anchor": "96d2c7163ca9f56edb619137b58c06c189f7a4d7",
+  "source_anchor_is_head": false,
+  "tag": "hint/0.35.0/inkling-2-mini/gb10-1g1n-main-native/qnvfp4-len1048576-kvbf16-draftall-wide1"
+}

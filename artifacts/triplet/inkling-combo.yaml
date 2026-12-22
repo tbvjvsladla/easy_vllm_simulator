@@ -1,0 +1,19 @@
+# ⚠ generated-unverified — 셀 이름의 측정 기록은 이 파일의 당시 바이트를 증명하지 않는다 · 생성: renderer
+# models/Inkling-2-Mini 서빙 설정 (vllm-recipe-explorer 생성)
+# 레시피: quant=modelopt max_model_len=1048576 gpu_mem_util=0.85
+# 출처(explorer 각인): max-num-seqs ← batch_source=declared-requirement · gpu-memory-utilization ← gmu_source=hand
+model: /app/models/Inkling-2-Mini
+host: 0.0.0.0
+port: 8000
+# gpu-memory-utilization = startup free-memory 게이트(기동 전 free ≥ ceil(total×gmu) · 통합메모리 ≤0.90) + 총량 cap 은 관측된 작용(한 셀 관측 · 유효맥락 kv-clamp.md §1 · vLLM 소스에서 기전 미확정); 실제 KV·이식성은 kv-cache-memory-bytes 절대 클램프가 제어
+gpu-memory-utilization: 0.85
+max-model-len: 1048576
+max-num-seqs: 1
+kv-cache-memory-bytes: 64424509440
+# ModelOpt mixed NVFP4 + MXFP8 detected by Inkling loader
+dtype: bfloat16
+kv-cache-dtype: bfloat16
+max-num-batched-tokens: 4096
+speculative-config: {"method":"dspark","num_speculative_tokens":7,"draft_sample_method":"probabilistic","kv_cache_dtype":"bfloat16"}
+safetensors-load-strategy: eager
+moe-backend: humming
