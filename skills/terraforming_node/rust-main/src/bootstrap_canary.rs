@@ -1145,6 +1145,74 @@ fn token_hex16() -> Res<String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
+fn main_scratch(man: &Value, workspace: &Path) -> Result<Option<String>, String> {
+    use role_contract::space_ledger as ledger;
+
+    if man["self_role"] != "main" {
+        return Ok(None);
+    }
+    let Some(nodes) = man["nodes"].as_array() else {
+        return Ok(None);
+    };
+    let mut mains = nodes.iter().filter(|node| node["role"] == "main");
+    let Some(main) = mains.next() else {
+        return Ok(None);
+    };
+    // The ledger defaults missing identifiers to the role. A deletion probe needs an explicit binding.
+    let id = ledger::self_node_id(man);
+    if mains.next().is_some()
+        || main["node_id"] != id
+        || nodes.iter().filter(|node| node["node_id"] == id).count() != 1
+        || main["work_dir"].as_str().map(Path::new) != Some(workspace)
+    {
+        return Ok(None);
+    }
+    let spaces = ledger::from_manifest(man, &id)?;
+    let stores = ledger::model_store_roots(man);
+    let Some(root) = terraforming_runtime::agy_canary::scratch(&spaces, workspace, &stores)? else {
+        return Ok(None);
+    };
+    if !spaces
+        .iter()
+        .any(|space| space.path == root && space.level == ledger::Level::Delete)
+    {
+        return Ok(None);
+    }
+    Ok(Some(root.to_owned()))
+}
+
+fn main_probe_context(
+    mut man: Value,
+    manifest: &Path,
+    workspace: &Path,
+    topology: &str,
+    nonce: &str,
+) -> Result<Option<crate::native_probes::Ctx>, String> {
+    use role_contract::space_ledger as ledger;
+
+    let Some(ws) = ledger::workspace_of(&std::path::absolute(manifest).map_err(|e| e.to_string())?)
+    else {
+        return Ok(None);
+    };
+    if ws.canonicalize().as_deref().ok() != Some(workspace) || workspace != Path::new(&repo()) {
+        return Ok(None);
+    }
+    ledger::overlay_common(&mut man, workspace)?;
+    let Some(scratch) = main_scratch(&man, workspace)? else {
+        return Ok(None);
+    };
+    let root = Path::new(&scratch);
+    if !root.is_dir() || root.canonicalize().as_deref().ok() != Some(root) {
+        return Err("canary root unavailable or redirected".into());
+    }
+    Ok(Some(crate::native_probes::Ctx {
+        scratch,
+        nonce: nonce.to_owned(),
+        topology: topology.to_owned(),
+        model_store: ledger::model_store_roots(&man).into_iter().next(),
+    }))
+}
+
 /// `build_request(topology, manifest_path, **opts)` → the request dict (key order as the original builds it).
 pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Res<Value> {
     if !Path::new(manifest_path).exists() {
@@ -1323,15 +1391,28 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
                 "[canary] FAIL: permissions phase requires :danger-full-access, no legacy sandbox",
             ));
         }
-        let node = if want_sub { sub.clone() } else { None };
-        let node_id = node.as_ref().map(|n| display_opt(get(n, "node_id"))).unwrap_or_default();
         let nonce = token_hex16()?;
-        let ctx = if node_id.is_empty() || node_id == "None" {
-            None
+        let ctx = if want_sub {
+            let id = sub
+                .as_ref()
+                .map(|n| display_opt(get(n, "node_id")))
+                .unwrap_or_default();
+            if id.is_empty() || id == "None" {
+                Ok(None)
+            } else {
+                crate::native_probes::canary_ctx(manifest_path, &id, topology, &nonce)
+            }
         } else {
-            crate::native_probes::canary_ctx(manifest_path, &node_id, topology, &nonce)
-                .map_err(|e| Exit::msg(format!("[canary] FAIL: {e}")))?
-        };
+            let workspace = display_opt(get(&target, "work_dir"));
+            main_probe_context(
+                man,
+                Path::new(manifest_path),
+                Path::new(&workspace),
+                topology,
+                &nonce,
+            )
+        }
+        .map_err(|e| Exit::msg(format!("[canary] FAIL: {e}")))?;
         let t = permission_task(topology, &target, &nonce, &o.provider, ctx.as_ref());
         set(&mut req, "task", s(&t));
         set(
@@ -1922,6 +2003,56 @@ pub fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use role_contract::turn_budget::schema_cap_at;
+
+    #[test]
+    fn main_probe_requires_unique_identity_and_delete_registration() -> Result<(), String> {
+        use agent_runtime_support::serde_json::json;
+        let space = json!({"path":"/srv/test-canary", "level":"delete", "purpose":"regression-canary",
+                           "source":"user", "reason":"fixture", "approval":"fixture"});
+        let main = json!({"role":"main","node_id":"alpha","work_dir":"/srv/ws"});
+        let manifest = json!({"self_role":"main","nodes":[main,{"role":"sub","node_id":"beta"}],
+            "registered_external_spaces":{"alpha":[space],"beta":[space]}});
+        let scratch = |m: &Value| main_scratch(m, Path::new("/srv/ws"));
+        assert_eq!(scratch(&manifest)?.as_deref(), Some("/srv/test-canary"));
+        let mut altered = manifest.clone();
+        altered["registered_external_spaces"]["alpha"] = json!([]);
+        assert_eq!(scratch(&altered)?, None);
+        for (field, value) in [("level", "modify"), ("purpose", "model-root")] {
+            let mut altered = manifest.clone();
+            altered["registered_external_spaces"]["alpha"][0][field] = json!(value);
+            assert_eq!(scratch(&altered)?, None);
+        }
+        for (field, value) in [
+            ("role", "sub"),
+            ("node_id", "beta"),
+            ("work_dir", "/srv/other"),
+        ] {
+            let mut altered = manifest.clone();
+            altered["nodes"][0][field] = json!(value);
+            assert_eq!(scratch(&altered)?, None);
+        }
+        let mut altered = manifest.clone();
+        altered["nodes"][1]["role"] = json!("main");
+        assert_eq!(scratch(&altered)?, None);
+        let mut altered = manifest.clone();
+        altered["self_role"] = json!("sub");
+        assert_eq!(scratch(&altered)?, None);
+        let mut altered = manifest.clone();
+        altered["registered_external_spaces"]["alpha"] = json!([space, space]);
+        altered["registered_external_spaces"]["alpha"][1]["path"] = json!("/srv/other");
+        assert!(scratch(&altered).is_err());
+        for path in [
+            "/srv/ws/inside",
+            "/etc/system",
+            "/srv/test;unsafe",
+            "/srv/../ambiguous",
+        ] {
+            let mut altered = manifest.clone();
+            altered["registered_external_spaces"]["alpha"][0]["path"] = json!(path);
+            assert!(scratch(&altered).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn agy_rules_bind_the_launcher_workspace_and_role() {
