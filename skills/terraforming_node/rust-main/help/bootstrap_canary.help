@@ -1,6 +1,6 @@
 usage: bootstrap_canary.sh [-h] [--topology {single,multi}]
                            [--manifest MANIFEST]
-                           [--phase {discovery,permissions,caller}]
+                           [--phase {discovery,work,permissions,caller}]
                            [--caller-harness {claude_code,codex_cli,agy}]
                            [--target {main,sub}]
                            [--main-work-dir MAIN_WORK_DIR]
@@ -23,7 +23,7 @@ options:
   -h, --help            show this help message and exit
   --topology {single,multi}
   --manifest MANIFEST   기본 output/<topology>/manifest.yaml
-  --phase {discovery,permissions,caller}
+  --phase {discovery,work,permissions,caller}
                         기존 읽기 discovery · 실제 native 도구 업무권한 관측 · 호출자 평면 설치물 정적
                         판정
   --caller-harness {claude_code,codex_cli,agy}

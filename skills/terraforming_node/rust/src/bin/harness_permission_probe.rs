@@ -4,8 +4,14 @@ mod install;
 
 fn main() {
     let args = terraforming_runtime::argp::argv();
-    let status = if args.first().is_some_and(|s| s == "--record-verified") {
-        match terraforming_runtime::permission_measurement::record(&args[1..]) {
+    use terraforming_runtime::permission_measurement;
+    let recorder = match args.first().map(String::as_str) {
+        Some("--record-verified") => Some(permission_measurement::record as fn(&[String]) -> _),
+        Some("--record-work") => Some(permission_measurement::record_work as fn(&[String]) -> _),
+        _ => None,
+    };
+    let status = if let Some(record) = recorder {
+        match record(&args[1..]) {
             Ok(path) => {
                 println!("{path}");
                 0

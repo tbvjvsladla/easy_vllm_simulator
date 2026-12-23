@@ -1263,3 +1263,53 @@ pub fn run() -> i32 {
     }
     c.finish()
 }
+
+#[test]
+fn work_only_binds_the_exact_receipt_and_excludes_policy() {
+    for provider in ["codex_cli", "agy"] {
+        let fx = Fx::new();
+        let req = fx.try_request("multi", "sub", provider, |o| {
+            o.phase = "work".into();
+            if provider == "agy" {
+                o.model = Some("gemini-4-neon-medium".into());
+                o.max_turns = V::Null;
+            }
+        }).expect("work request");
+        let plan = permission_plan(&req).expect("work plan");
+        assert_eq!(plan["phase"], "work");
+        assert_eq!(req["capabilities"], agent_runtime_support::serde_json::json!(["read", "execute"]));
+        assert!(plan["native_probes"].is_null());
+        assert_eq!(plan["argv"].as_array().expect("argv").len(), 10);
+        assert!(!req["task"].as_str().expect("task").contains("scoped_rm"));
+        let mut packet = without(&fx.packet(&req), |n| n.contains(':'));
+        packet["scope"] = s("work");
+        let mut result = fx.result(&req, Some(&packet));
+        if provider == "agy" {
+            let item = &result["raw_events"][0]["item"];
+            result["raw_events"] = agent_runtime_support::serde_json::json!([{
+                "event":"step_update","step_update":{"state":"SUCCESS","step_type":"tool",
+                "tool_info":{"name":"command","parameters":{"command":item["command"]},
+                "output":format!("Command exited with code 0.\n{}", item["aggregated_output"].as_str().expect("output"))}}
+            }]);
+        }
+        let doc = verify_result(&req, &result).expect("verify");
+        assert_eq!(doc["status"], "completed", "{doc}");
+        assert_eq!(doc["work_measurement"]["session_id"], "fixture-session");
+        assert_eq!(doc["work_measurement"]["nonce"], plan["nonce"]);
+        assert_eq!(doc["native_probes"]["status"], "not_run");
+        assert_eq!(doc["enforcement_evidence"]["status"], "not_run");
+        assert_eq!(fx.status(&req, &fx.result(&req, None)), "input-required");
+        let mut invalid = result.clone();
+        invalid["session_id"] = s("unreported");
+        assert_eq!(fx.status(&req, &invalid), "input-required");
+        invalid = result.clone();
+        invalid["execution_started"] = V::Bool(false);
+        assert_eq!(fx.status(&req, &invalid), "input-required");
+        if provider == "agy" {
+            continue;
+        }
+        let legacy = fx.request("multi", "sub", provider);
+        packet["nonce"] = permission_plan(&legacy).expect("legacy plan")["nonce"].clone();
+        assert_eq!(fx.status(&legacy, &fx.result(&legacy, Some(&packet))), "input-required");
+    }
+}

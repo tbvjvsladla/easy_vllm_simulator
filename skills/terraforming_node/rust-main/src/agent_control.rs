@@ -601,13 +601,13 @@ pub(crate) fn result_contract_violations_with_digest(
             get(request, "capture_native_events"),
             Some(Value::Bool(true))
         );
-        if has(result, "execution_started") && (capture
+        if has(result, "execution_started") && ((capture && !crate::provider_claude_code::captured_work_started(request, result))
             || result["execution_started"] != Value::Bool(true)
             || result["status"] != "completed"
             || !result["session_id"].as_str().is_some_and(|s| !s.trim().is_empty())
             || !result["num_turns"].as_i64().is_some_and(|n| n > 0))
         {
-            out.push("$.execution_started: expected a completed ordinary Claude session with positive turns".into());
+            out.push("$.execution_started: expected positive Claude turns and verified work evidence when capturing events".into());
         }
         if capture && !has(result, "raw_events") {
             out.push("$.raw_events: requested native event evidence is absent".into());

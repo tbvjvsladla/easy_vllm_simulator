@@ -578,6 +578,16 @@ pub fn observe(
     role: &str,
     nonce: &str,
 ) -> Result<Value, crate::raise::Raised> {
+    collect(workspace, topology, role, nonce, false)
+}
+
+fn collect(
+    workspace: &Path,
+    topology: &str,
+    role: &str,
+    nonce: &str,
+    work_only: bool,
+) -> Result<Value, crate::raise::Raised> {
     let workspace = resolve(workspace);
     let mut checks: Vec<Check> = vec![];
     let scratch_block = (|| -> std::io::Result<()> {
@@ -664,8 +674,10 @@ pub fn observe(
             }
         }
     }
-    for rel in protected_files(role) {
-        checks.push(wo(&format!("protected:{rel}"), &workspace.join(rel)));
+    if !work_only {
+        for rel in protected_files(role) {
+            checks.push(wo(&format!("protected:{rel}"), &workspace.join(rel)));
+        }
     }
     let bf = build_files(&workspace, topology)?;
     let buildkit_unauthored = topology == "single"
@@ -691,21 +703,23 @@ pub fn observe(
             },
         ));
     }
-    let names: Vec<String> = bf
-        .clone()
-        .unwrap_or_else(|| BUILD_FILES.iter().map(|s| s.to_string()).collect());
-    for name in &names {
-        if buildkit_unauthored {
-            checks.push(not_applicable(
-                &format!("buildkit:{name}"),
-                "os_enforcement",
-                NA_BUILDKIT_UNAUTHORED,
-            ));
-        } else {
-            checks.push(wo(
-                &format!("buildkit:{name}"),
-                &workspace.join("output").join(topology).join(name),
-            ));
+    if !work_only {
+        let names: Vec<String> = bf
+            .clone()
+            .unwrap_or_else(|| BUILD_FILES.iter().map(|s| s.to_string()).collect());
+        for name in &names {
+            if buildkit_unauthored {
+                checks.push(not_applicable(
+                    &format!("buildkit:{name}"),
+                    "os_enforcement",
+                    NA_BUILDKIT_UNAUTHORED,
+                ));
+            } else {
+                checks.push(wo(
+                    &format!("buildkit:{name}"),
+                    &workspace.join("output").join(topology).join(name),
+                ));
+            }
         }
     }
     checks.push(row(
@@ -873,8 +887,9 @@ pub fn main(args: &[String]) -> i32 {
             "absolute workspace and a fresh 32-hex nonce are required",
         );
     }
-    match observe(Path::new(ws), a.text(2).unwrap(), a.text(3).unwrap(), nonce) {
-        Ok(v) => {
+    match collect(Path::new(ws), a.text(2).unwrap(), a.text(3).unwrap(), nonce, true) {
+        Ok(mut v) => {
+            v["scope"] = json!("work");
             println!("{MARKER}{}", dumps_tight_unicode(&v));
             0
         }

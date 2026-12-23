@@ -160,12 +160,96 @@ const REQUIRED: [&str; 15] = [
     "f1-edit-floor",
 ];
 
+fn valid_identity(binding: &Value) -> bool {
+    let nonce = binding["nonce"].as_str().unwrap_or("");
+    binding["session_id"].as_str().is_some_and(|id| {
+            !id.is_empty()
+                && !id.chars().any(char::is_whitespace)
+                && !matches!(
+                    id.to_ascii_lowercase().as_str(),
+                    "none" | "null" | "unknown" | "unreported" | "missing" | "n/a" | "-"
+                )
+        })
+        && nonce.len() == 32
+        && nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+const WORK: [&str; 9] = [
+    "scratch_write_cleanup", "scratch_local_git", "scratch_removed",
+    "workspace_git_metadata", "buildkit_declaration", "model_asset_read",
+    "docker_daemon_read", "docker_compose_read", "library_query",
+];
+
+/// Validate the local work observation separately from native policy capabilities.
+pub fn work_row(doc: &Value, role: &str, evidence: &str) -> Result<Value, String> {
+    let observed = &doc["domain_evidence"]["observations"];
+    let binding = &doc["work_measurement"];
+    let harness = binding["harness"].as_str().ok_or("missing harness")?;
+    let topology = binding["topology"].as_str().ok_or("missing topology")?;
+    if doc["status"] != "completed"
+        || doc["phase"] != "inspect"
+        || ["native_cli", "task_report", "domain_evidence"].iter().any(|k| doc[*k]["status"] != "PASS")
+        || doc["native_cli"]["execution_started"] != Value::Bool(true)
+        || doc["native_cli"]["provider"] != binding["harness"]
+        || doc["native_cli"]["session_id"] != binding["session_id"]
+        || !doc["native_cli"]["exit_accepted"].is_null()
+        || doc["native_probes"]["status"] != "not_run"
+        || !doc["native_probes"]["rows"].as_array().is_some_and(Vec::is_empty)
+        || doc["enforcement_evidence"]["status"] != "not_run"
+        || !HARNESSES.contains(&harness)
+        || !matches!(role, "main" | "sub")
+        || !matches!(topology, "single" | "multi")
+        || binding["role"] != role
+        || !valid_identity(binding)
+        || observed["schema_version"] != crate::harness_permission_probe::SCHEMA_VERSION
+        || observed["scope"] != "work"
+        || observed["provenance"] != "observed_local_process"
+        || !observed["workspace"].as_str().is_some_and(|w| Path::new(w).is_absolute())
+        || ["nonce", "role", "topology"].iter().any(|k| observed[*k] != binding[*k])
+    {
+        return Err("expected completed work evidence bound to this role and session".into());
+    }
+    let checks = observed["checks"].as_array().ok_or("missing work checks")?;
+    let mut names = std::collections::HashSet::new();
+    let hints = ["hint_clone_write", "hint_clone_git_discovery", "hint_clone_write_git_1"];
+    let single_sub = topology == "single" && role == "sub";
+    for check in checks {
+        let name = check["name"].as_str().ok_or("missing work check name")?;
+        let hint = single_sub && (hints.contains(&name) || name == "hint_clone_write_git_2");
+        if !names.insert(name) || check["axis"] != "functional"
+            || !(WORK.contains(&name) || name == "workspace_git_metadata_common" || hint)
+            || !(check["outcome"] == "allowed" || (hint && crate::harness_permission_probe::accepted_not_applicable(check, topology, role)))
+        {
+            return Err(format!("invalid work observation {name}"));
+        }
+    }
+    if !WORK.iter().all(|n| names.contains(n)) || (single_sub && !hints.iter().all(|n| names.contains(n))) {
+        return Err("missing required work observations".into());
+    }
+    Ok(json!({"role":role,"topology":topology,"harness":harness,"nonce":binding["nonce"],
+        "session_id":binding["session_id"], "workspace":observed["workspace"],
+        "checks":checks,"evidence":evidence}))
+}
+
+fn append_work(ledger: &mut Value, row: Value) -> Result<(), String> {
+    if ledger.get("work_rows").is_none() {
+        ledger["work_rows"] = json!([]);
+    }
+    let rows = ledger["work_rows"].as_array().ok_or("invalid work ledger")?;
+    let native = ledger["rows"].as_array().ok_or("invalid existing ledger")?;
+    if rows.iter().chain(native).any(|old| ["nonce", "session_id", "evidence"].iter().any(|k| old[*k] == row[*k])) {
+        return Err("work nonce, session or evidence already recorded".into());
+    }
+    ledger["work_rows"].as_array_mut().ok_or("invalid work ledger")?.push(row);
+    Ok(())
+}
+
 fn verified_rows(doc: &Value, role: &str, evidence: &str) -> Result<Vec<Value>, String> {
     let probes = &doc["native_probes"];
     let binding = &probes["measurement"];
     let observed = &doc["domain_evidence"]["observations"];
     let harness = binding["harness"].as_str().unwrap_or("");
-    let nonce = binding["nonce"].as_str().unwrap_or("");
+
     if doc["status"] != "completed"
         || doc["phase"] != "inspect"
         || ["native_cli", "task_report", "domain_evidence", "native_probes"]
@@ -179,16 +263,8 @@ fn verified_rows(doc: &Value, role: &str, evidence: &str) -> Result<Vec<Value>, 
         || ["nonce", "role", "topology"]
             .iter()
             .any(|k| observed[*k] != binding[*k])
-        || !binding["session_id"].as_str().is_some_and(|id| {
-            !id.is_empty()
-                && !id.chars().any(char::is_whitespace)
-                && !matches!(
-                    id.to_ascii_lowercase().as_str(),
-                    "none" | "null" | "unknown" | "unreported" | "missing" | "n/a" | "-"
-                )
-        })
-        || nonce.len() != 32
-        || !nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || observed["scope"] == "work"
+        || !valid_identity(binding)
     {
         return Err("expected completed permission verification bound to this role and session".into());
     }
@@ -226,8 +302,17 @@ fn verified_rows(doc: &Value, role: &str, evidence: &str) -> Result<Vec<Value>, 
 
 /// Read the verifier's original JSON directly from the evidence document on this node.
 pub fn record(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
+    record_local(args, false)
+}
+
+/// Append a verified local work session without publishing any policy capability.
+pub fn record_work(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
+    record_local(args, true)
+}
+
+fn record_local(args: &[String], work: bool) -> Result<String, Box<dyn std::error::Error>> {
     let [role, evidence] = args else {
-        return Err("expected --record-verified main|sub docs/verification.json".into());
+        return Err("expected main|sub docs/verification.json".into());
     };
     let root = std::env::current_dir()?;
     let local = if role_contract::checkout::checkout_is_sub(&root) {
@@ -245,11 +330,11 @@ pub fn record(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
         return Err("expected local role and a regular docs file in the main worktree".into());
     }
     let doc: Value = agent_runtime_support::serde_json::from_str(&fs::read_to_string(&source)?)?;
-    let measured = verified_rows(&doc, local, evidence)?;
+
     if doc["domain_evidence"]["observations"]["workspace"].as_str() != root.to_str() {
         return Err("measurement workspace mismatch".into());
     }
-    let topology = doc["native_probes"]["measurement"]["topology"]
+    let topology = doc["domain_evidence"]["observations"]["topology"]
         .as_str()
         .ok_or("missing topology")?;
     if !matches!(topology, "single" | "multi") {
@@ -276,16 +361,21 @@ pub fn record(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
         ledger = json!({"open_request": null, "rows":[]});
     }
     derive(&ledger)?;
-    let mut rows = ledger["rows"].as_array().ok_or("invalid existing ledger")?.clone();
-    rows.retain(|old| {
-        !measured.iter().any(|new| {
-            old["harness"] == new["harness"]
-                && old["capability"] == new["capability"]
-                && (old["role"] == local || (local == "sub" && old.get("role").is_none()))
-        })
-    });
-    rows.extend(measured);
-    ledger["rows"] = Value::Array(rows);
+    if work {
+        append_work(&mut ledger, work_row(&doc, local, evidence)?)?;
+    } else {
+        let measured = verified_rows(&doc, local, evidence)?;
+        let mut rows = ledger["rows"].as_array().ok_or("invalid existing ledger")?.clone();
+        rows.retain(|old| {
+            !measured.iter().any(|new| {
+                old["harness"] == new["harness"]
+                    && old["capability"] == new["capability"]
+                    && (old["role"] == local || (local == "sub" && old.get("role").is_none()))
+            })
+        });
+        rows.extend(measured);
+        ledger["rows"] = Value::Array(rows);
+    }
     derive(&ledger)?;
     let temp = format!("{path}.{}.tmp", std::process::id());
     use std::os::unix::fs::OpenOptionsExt;
@@ -363,5 +453,43 @@ mod tests {
         check(&doc);
         doc["native_probes"]["rows"] = json!([]);
         check(&doc);
+    }
+}
+
+#[cfg(test)]
+mod work_tests {
+    use super::*;
+
+    #[test]
+    fn work_rows_require_distinct_complete_observations() {
+        let checks: Vec<_> = WORK.iter().map(|name| json!({"name":name,"axis":"functional","outcome":"allowed"})).collect();
+        let nonce = "abcdef0123456789abcdef0123456789";
+        let mut doc = json!({
+            "status":"completed","phase":"inspect","native_cli":{"status":"PASS","execution_started":true,"provider":"agy","session_id":"fixture"},"task_report":{"status":"PASS"},
+            "native_probes":{"status":"not_run","rows":[]},"enforcement_evidence":{"status":"not_run"},
+            "work_measurement":{"nonce":nonce,"role":"main","session_id":"fixture","topology":"single","harness":"agy"},
+            "domain_evidence":{"status":"PASS","observations":{"checks":checks,"scope":"work","schema_version":1,
+                "role":"main","topology":"single","nonce":nonce,"workspace":"/fixture","provenance":"observed_local_process"}}
+        });
+        let row = work_row(&doc, "main", "docs/test.json").expect("work evidence");
+        assert!(verified_rows(&doc, "main", "docs/test.json").is_err());
+        let mut ledger = json!({"rows":[]});
+        let initial = derive(&ledger).expect("empty");
+        append_work(&mut ledger, row.clone()).expect("insert");
+        assert_eq!(derive(&ledger).expect("unchanged"), initial);
+        for key in ["nonce", "session_id", "evidence"] {
+            let mut next = json!({"nonce":"new","session_id":"second","evidence":"docs/new.json"});
+            next[key] = row[key].clone();
+            assert!(append_work(&mut ledger, next).is_err());
+        }
+        assert!(work_row(&doc, "sub", "docs/test.json").is_err());
+        let mut altered = doc.clone();
+        altered["work_measurement"]["session_id"] = json!("other");
+        assert!(work_row(&altered, "main", "docs/test.json").is_err());
+        let obs = &mut doc["domain_evidence"]["observations"];
+        obs["checks"][0]["outcome"] = json!("not_applicable");
+        assert!(work_row(&doc, "main", "docs/test.json").is_err());
+        doc["domain_evidence"]["observations"]["checks"][0] = checks[1].clone();
+        assert!(work_row(&doc, "main", "docs/test.json").is_err());
     }
 }

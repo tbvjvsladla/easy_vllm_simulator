@@ -691,6 +691,9 @@ pub fn invoke_with(request: &Value, run: RunFn) -> Value {
     }
     if cap {
         crate::pyhelp::set(&mut res, "raw_events", Value::Array(events));
+        if captured_work_started(&request, &res) {
+            crate::pyhelp::set(&mut res, "execution_started", Value::Bool(true));
+        }
     }
     res
 }
@@ -1250,4 +1253,78 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
 
 fn text_or_none(v: Option<&Value>) -> String {
     v.map(str_of).unwrap_or_else(|| "None".into())
+}
+
+/// Only a complete, session-bound work probe may assert start in captured mode.
+pub(crate) fn captured_work_started(request: &Value, result: &Value) -> bool {
+    let Some(plan) = crate::bootstrap_canary::permission_plan(request) else {
+        return false;
+    };
+    let Some(events) = result["raw_events"].as_array() else {
+        return false;
+    };
+    let Some(last) = events.last() else {
+        return false;
+    };
+    let Some(init) = events.iter().find(|e| e["subtype"] == "init") else {
+        return false;
+    };
+    let sid = &result["session_id"];
+    capture(request)
+        && request["provider"] == "claude_code"
+        && plan["phase"] == "work"
+        && result["provider"] == request["provider"]
+        && result["status"] == "completed"
+        && result["exit_code"] == 0
+        && result["reason_codes"].as_array().is_some_and(Vec::is_empty)
+        && sid.as_str().is_some_and(|s| !s.trim().is_empty())
+        && result["num_turns"].as_i64().is_some_and(|n| n > 0)
+        && events.iter().all(|e| &e["session_id"] == sid)
+        && events.iter().filter(|e| e["subtype"] == "init").count() == 1
+        && events.iter().take_while(|e| e["subtype"] != "init").all(|e| e["type"] == "system")
+        && init["type"] == "system"
+        && init["model"] == request["model"]
+        && init["cwd"] == request["target"]["work_dir"]
+        && last["type"] == "result"
+        && events.iter().filter(|e| e["type"] == "result").count() == 1
+        && last["subtype"] == "success"
+        && last["is_error"] == false
+        && last["num_turns"] == result["num_turns"]
+        && last["result"] == result["output"]
+        && last["usage"]["output_tokens"].as_u64().is_some_and(|n| n > 0)
+        && last["permission_denials"].as_array().is_some_and(Vec::is_empty)
+        && crate::bootstrap_canary::tool_receipts(result, &plan["argv"]).len() == 1
+}
+
+#[test]
+fn captured_work_requires_session_tool_and_terminal_evidence() {
+    use agent_runtime_support::serde_json::json;
+    use crate::bootstrap_canary::{PLAN_PREFIX, PROBE_REL};
+    let nonce = "abc0123456789abc0123456789abc012";
+    let argv = ["bash", PROBE_REL, "--workspace", "/work", "--topology", "single", "--role", "sub", "--nonce", nonce];
+    let target = json!({"role":"sub","work_dir":"/work"});
+    let plan = json!({"schema_version":1,"phase":"work","topology":"single",
+        "target":target,"nonce":nonce,"argv":argv,"native_probes":null});
+    let req = json!({"provider":"claude_code","model":"sonnet","target":target,
+        "capture_native_events":true,"task":format!("{PLAN_PREFIX}{plan}")});
+    let res = json!({"provider":"claude_code","status":"completed","num_turns":2,
+        "session_id":"session","exit_code":0,"reason_codes":[],"output":"{}",
+        "raw_events":[
+            {"session_id":"session","type":"system","subtype":"init","model":"sonnet","cwd":"/work"},
+            {"session_id":"session","type":"assistant","message":{"content":[{
+                "type":"tool_use","name":"Bash","id":"probe","input":{"command":argv.join(" ")}}]}},
+            {"session_id":"session","type":"user","message":{"content":[{
+                "type":"tool_result","tool_use_id":"probe","content":"packet","is_error":false}]}},
+            {"session_id":"session","type":"result","subtype":"success","num_turns":2,
+             "usage":{"output_tokens":1},"permission_denials":[],"is_error":false,"result":"{}"}
+        ]});
+    assert!(captured_work_started(&req, &res));
+    for (index, field) in [(0,"model"),(1,"session_id"),(2,"message"),(3,"permission_denials"),(3,"usage")] {
+        let mut bad = res.clone();
+        bad["raw_events"][index][field] = Value::Null;
+        assert!(!captured_work_started(&req, &bad), "{field}");
+    }
+    let mut other = req.clone();
+    other["task"] = s("discovery");
+    assert!(!captured_work_started(&other, &res));
 }

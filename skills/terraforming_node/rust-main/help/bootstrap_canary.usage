@@ -1,6 +1,6 @@
 usage: bootstrap_canary.sh [-h] [--topology {single,multi}]
                            [--manifest MANIFEST]
-                           [--phase {discovery,permissions,caller}]
+                           [--phase {discovery,work,permissions,caller}]
                            [--caller-harness {claude_code,codex_cli,agy}]
                            [--target {main,sub}]
                            [--main-work-dir MAIN_WORK_DIR]

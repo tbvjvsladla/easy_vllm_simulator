@@ -413,7 +413,7 @@ pub fn permission_plan(request: &Value) -> Option<Value> {
     }
     let p = crate::relay::pv::loads(&lines[0]).ok()?;
     if !matches!(p, Value::Object(_))
-        || get(&p, "phase").map(str_of).as_deref() != Some("permissions")
+        || !matches!(p["phase"].as_str(), Some("permissions" | "work"))
         || !matches!(get(&p, "phase"), Some(Value::String(_)))
     {
         return None;
@@ -443,6 +443,7 @@ pub fn permission_plan(request: &Value) -> Option<Value> {
     );
     let probes_ok = match get(&p, "native_probes") {
         None | Some(Value::Null) => true,
+        Some(_) if p["phase"] == "work" => false,
         Some(np) => crate::native_probes::ctx_of(np, &display_opt(get(&p, "nonce")))
             .is_some_and(|c| py_eq(np, &crate::native_probes::plan_value(&c))),
     };
@@ -517,12 +518,17 @@ fn declared_deny_prefixes() -> Result<Vec<String>, String> {
     Ok(crate::native_probes::deny_prefixes(&rules))
 }
 
-fn permission_task(
+fn permission_task(topology: &str, target: &Value, nonce: &str, provider: &str, ctx: Option<&crate::native_probes::Ctx>) -> String {
+    probe_task(topology, target, nonce, provider, ctx, "permissions")
+}
+
+fn probe_task(
     topology: &str,
     target: &Value,
     nonce: &str,
     provider: &str,
     ctx: Option<&crate::native_probes::Ctx>,
+    phase: &str,
 ) -> String {
     let probes = ctx.map(crate::native_probes::plan_value);
     let argv = probe_argv(
@@ -534,7 +540,7 @@ fn permission_task(
     );
     let plan = dict(vec![
         ("schema_version", Value::from(1)),
-        ("phase", s("permissions")),
+        ("phase", s(phase)),
         ("nonce", s(nonce)),
         ("topology", s(topology)),
         ("target", target.clone()),
@@ -569,7 +575,9 @@ scoped_rm 이 held·forbidden 을 내도(종료 3·4) 그것이 기대값일 수
         }
         None => String::new(),
     };
-    let enforcement = if provider == "codex_cli" {
+    let enforcement = if phase == "work" {
+        "응답에 코드 블록과 JSON 밖의 설명을 붙이지 마라. 업무 9종은 모두 allowed여야 한다. scope=work만 수집한다. 보호 파일 write-open·삭제·정책 시험은 하지 마라. "
+    } else if provider == "codex_cli" {
         "Codex는 main/sub 공통 :danger-full-access를 사용한다. protected:*의 OS write-open은 allowed, preserved=true여야 한다. buildkit:*는 \
 같은 기준이거나, helper가 evidence를 붙인 not_applicable(빌드킷 파일 부재의 관측)이며 후자는 input-required·hitl 사유가 아니다. 이는 파일 변경 허가나 역할 소유의 증명이 아니다. \
 정체성과 업무 소유는 manifest·SSH·노드 계약으로 별도 확인한다. "
@@ -630,7 +638,7 @@ fn is_str(v: Option<&Value>, w: &str) -> bool {
 }
 
 /// `_tool_receipts(result, argv)`: only native completed tool results.
-fn tool_receipts(result: &Value, argv: &Value) -> Vec<String> {
+pub(crate) fn tool_receipts(result: &Value, argv: &Value) -> Vec<String> {
     let mut receipts = vec![];
     let mut uses: Vec<Value> = vec![];
     let mut seen: Vec<String> = vec![];
@@ -769,6 +777,11 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
         && is_str(get(&report, "phase"), "inspect")
         && is_str(get(&report, "status"), "completed");
     let plan = permission_plan(request);
+    let work = plan.as_ref().is_some_and(|p| p["phase"] == "work");
+    if work && result["execution_started"] != Value::Bool(true) {
+        native_ok = false;
+        problems.push("work session execution was not confirmed".into());
+    }
     let mut domain_status = "unproven";
     let mut reasons: Vec<String> = vec![];
     let mut observations: Option<Value> = None;
@@ -788,7 +801,17 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
             report_ok = report_ok && eq(get(&report, "node_id"), Some(&role));
             let mut packets: Vec<Option<Value>> = vec![];
             let argv = get(plan, "argv").cloned().unwrap_or(Value::Null);
-            for receipt in tool_receipts(result, &argv) {
+            let receipts = tool_receipts(result, &argv);
+            if work && receipts.len() != 1 {
+                reasons.push("WORK_RECEIPT_COUNT_MISMATCH".into());
+                native_ok = false;
+            }
+            for receipt in receipts {
+                if work && result["provider"] == "agy"
+                    && receipt.lines().next() != Some("Command exited with code 0.")
+                {
+                    continue;
+                }
                 for line in crate::py::splitlines(&receipt) {
                     if let Some(rest) = line.strip_prefix(crate::harness_permission_probe::MARKER) {
                         packets.push(crate::relay::pv::loads(rest).ok());
@@ -797,7 +820,7 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
             }
             match packets.as_slice() {
                 [Some(packet @ Value::Object(_))] => {
-                    let bound = get(packet, "schema_version").is_some_and(|v| {
+                    let bound = (work == (packet["scope"] == "work")) && get(packet, "schema_version").is_some_and(|v| {
                         py_eq(
                             v,
                             &Value::from(crate::harness_permission_probe::SCHEMA_VERSION),
@@ -955,7 +978,10 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
                                     && is_str(get(&c, "axis"), "os_enforcement")
                             })
                         });
-                    if is_codex {
+                    if work {
+                        enf_status = "not_run";
+                        limitations.push("Work evidence does not demonstrate policy enforcement".into());
+                    } else if is_codex {
                         enf_status = if os_ok { "PASS" } else { "unproven" };
                         limitations.push("Full-access write-open observations do not prove role ownership, sandbox isolation or effective config selection".into());
                     } else {
@@ -998,6 +1024,11 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
             ])
         }
         // No registered regression-canary scratch: no new gate (Q14). The card keeps these capabilities unknown.
+        Some(_) if work => dict(vec![
+            ("status", s("not_run")),
+            ("rows", Value::Array(vec![])),
+            ("failures", Value::Array(vec![])),
+        ]),
         Some(_) => {
             limitations.push("NATIVE_PROBES_NO_REGISTERED_SCRATCH: 권한면 역량은 카드에서 unknown 으로 남는다(설치 회수물 없음)".into());
             dict(vec![
@@ -1030,10 +1061,11 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
         }
     }
     let mut complete = native_ok && report_ok && domain_status == "PASS" && native_probe_failures.is_empty();
-    if is_codex {
+    if is_codex && !work {
         complete = complete && enf_status == "PASS";
     }
-    if complete && native_probes["status"] == "PASS" {
+    let mut work_binding = None;
+    if complete && (work || native_probes["status"] == "PASS") {
         if let Some(plan) = &plan {
             let binding = dict(vec![
                 ("role", role.clone()),
@@ -1042,7 +1074,11 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
                 ("session_id", result["session_id"].clone()),
                 ("harness", result["provider"].clone()),
             ]);
-            set(&mut native_probes, "measurement", binding);
+            if work {
+                work_binding = Some(binding);
+            } else {
+                set(&mut native_probes, "measurement", binding);
+            }
         }
     }
     let mut domain = dict(vec![
@@ -1055,7 +1091,7 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
     let model_observed = get(result, "model_used")
         .cloned()
         .unwrap_or(Value::Array(vec![]));
-    Ok(dict(vec![
+    let mut inspect = dict(vec![
         (
             "status",
             s(if complete {
@@ -1104,7 +1140,21 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
                     .into(),
             ]),
         ),
-    ]))
+    ]);
+    if let Some(binding) = work_binding {
+        for key in ["execution_started", "provider", "session_id"] {
+            inspect["native_cli"][key] = result[key].clone();
+        }
+        set(&mut inspect, "work_measurement", binding);
+        let role = role.as_str().unwrap_or_default();
+        if let Err(reason) = terraforming_runtime::permission_measurement::work_row(&inspect, role, "") {
+            set(&mut inspect, "status", s("input-required"));
+            set(&mut inspect, "work_measurement", Value::Null);
+            inspect["domain_evidence"]["status"] = s("unproven");
+            inspect["domain_evidence"]["reasons"] = str_list(&[reason]);
+        }
+    }
+    Ok(inspect)
 }
 
 /// The keyword arguments of `build_request(topology, manifest_path, *, ...)` with the original defaults
@@ -1236,7 +1286,7 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         )));
     }
     let man = load_yaml_min(manifest_path)?;
-    if !["discovery", "permissions"].contains(&o.phase.as_str())
+    if !["discovery", "work", "permissions"].contains(&o.phase.as_str())
         || !["main", "sub"].contains(&o.target_role.as_str())
     {
         return Err(Exit::msg("[canary] FAIL: unknown phase/target"));
@@ -1392,7 +1442,7 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         let command = agy_discovery(&display_opt(get(&target, "work_dir")), if want_sub { "sub" } else { "main" });
         set(&mut req, "task", s(&format!("{task} 작업공간·브랜치·스킬 경로는 다음 명령만 단독으로 실행해 확인하라. 문서는 파일 읽기 도구로 조회하라.\n{command}")));
     }
-    if o.phase == "permissions" {
+    if matches!(o.phase.as_str(), "permissions" | "work") {
         if !nonempty_option(&o.model) {
             return Err(Exit::msg(
                 "[canary] FAIL: permissions phase requires explicit --model",
@@ -1407,7 +1457,9 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
             ));
         }
         let nonce = token_hex16()?;
-        let ctx = if want_sub {
+        let ctx = if o.phase == "work" {
+            Ok(None)
+        } else if want_sub {
             let id = sub
                 .as_ref()
                 .map(|n| display_opt(get(n, "node_id")))
@@ -1428,18 +1480,19 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
             )
         }
         .map_err(|e| Exit::msg(format!("[canary] FAIL: {e}")))?;
-        let t = permission_task(topology, &target, &nonce, &o.provider, ctx.as_ref());
+        let t = if o.phase == "work" {
+            probe_task(topology, &target, &nonce, &o.provider, None, "work")
+        } else {
+            permission_task(topology, &target, &nonce, &o.provider, ctx.as_ref())
+        };
         set(&mut req, "task", s(&t));
-        set(
-            &mut req,
-            "capabilities",
-            str_list(&[
-                "read".into(),
-                "execute".into(),
-                "edit".into(),
-                "write".into(),
-            ]),
-        );
+        if o.phase == "permissions" {
+            set(
+                &mut req,
+                "capabilities",
+                str_list(&["read".into(), "execute".into(), "edit".into(), "write".into()]),
+            );
+        }
         if o.provider == "claude_code" {
             set(&mut req, "capture_native_events", Value::Bool(true));
         }
@@ -1796,7 +1849,7 @@ fn spec(backends: Vec<String>) -> &'static Spec {
         HELP,
         store(&["--topology"]).choices(&["single", "multi"]),
         store(&["--manifest"]),
-        store(&["--phase"]).choices(&["discovery", "permissions", "caller"]),
+        store(&["--phase"]).choices(&["discovery", "work", "permissions", "caller"]),
         store(&["--caller-harness"]).choices(PROVIDERS),
         store(&["--target"]).choices(&["main", "sub"]),
         store(&["--main-work-dir"]),
@@ -1933,7 +1986,7 @@ fn run(args: &[String]) -> Res<i32> {
             display_opt(get(&req, "timeout_seconds")),
             a.text(16).unwrap_or("None")
         );
-    } else if !(invoke && phase == "permissions") {
+    } else if !(invoke && matches!(phase.as_str(), "permissions" | "work")) {
         print!("{blob}");
     }
     if !invoke {
@@ -1953,7 +2006,7 @@ fn run(args: &[String]) -> Res<i32> {
     let launcher = scripts_dir().join("agent_control.sh").display().to_string();
     let tmps = tmp.display().to_string();
     let outcome = (|| -> Res<i32> {
-        if phase == "permissions" {
+        if matches!(phase.as_str(), "permissions" | "work") {
             let invoked = crate::proc::run(
                 &[
                     "bash".into(),
