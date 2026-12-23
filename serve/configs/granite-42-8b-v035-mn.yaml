@@ -1,0 +1,13 @@
+# Granite-4.2/granite-4.2-8b 서빙 설정 (vllm-recipe-explorer 생성)
+# 레시피: quant=bf16 max_model_len=131072 gpu_mem_util=0.85
+model: /app/models/hugging_face_ver_model/IBM/Granite-4.2/granite-4.2-8b
+host: 0.0.0.0
+port: 8914
+gpu-memory-utilization: 0.85
+max-model-len: 131072
+tensor-parallel-size: 2
+distributed-executor-backend: ray
+# 출처(provenance=formula · 실측 아님): 노드당 KV 클램프 = single TP=1 explorer 수렴 클램프 22411814103 B ÷ TP 2 (같은 토큰 용량) — explorer simulate 는 multi TP=2 트라이얼 경로가 없다(run_trial 단일노드) · cc-multi-2 판정은 엔진 보고 KV 로 기재
+kv-cache-memory-bytes: 11205907052
+# 출처(provenance=measured-failure + single 수렴): 기본 FLASH_ATTN(fa2 varlen_fwd)이 이 이미지·드라이버에서 "PTX was compiled with an unsupported toolchain" 으로 기동 실패(docs/simlog/2026121007_cc_multi_2/t1_qwen_r3.log) · 같은 이미지 single 수렴 트리플렛의 값 · Phase 1 estimate 는 이 노브를 랭킹에 싣지 않아 generate 가 내지 못한다
+attention-backend: FLASHINFER
