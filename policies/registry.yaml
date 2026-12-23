@@ -568,7 +568,7 @@
     {
       "policy_id": "HINT_TAG_ACTIVATION_GATE",
       "owner": "hint-publisher",
-      "statement": "Validated serving knowledge is published one cell at a time as hint tags that point at a payload commit whose parent is the hint-branch guide commit (the tag's zip is the reproduction kit), authored on main -- or, for its own approved cells only, by a single-node sub (a2a-agent) from a separate hint clone outside its workspace git with the approval carried by its derived campaign slice, while the catalog stays main-only -- with fail-closed PII scanning (including the synthetic commit/tagger identity) and a fixed map-not-answer revalidation banner, pushed as exactly one tag refspec so local rollback anchors never leak, and activated only by a recorded per-cell human Y/N.",
+      "statement": "Validated serving knowledge is published one cell at a time as hint tags that point at a commit whose parent is the hint-branch guide commit (the tag's zip is what the reader needs), authored on main -- or, for its own approved cells only, by a single-node sub (a2a-agent) from a separate hint clone outside its workspace git with the approval carried by its derived campaign slice, while the catalog stays main-only -- with fail-closed leak scanning (including the synthetic commit/tagger identity), pushed as exactly one tag refspec so local rollback anchors never leak, and only on the user's approval.",
       "scope": [
         "multi-node",
         "single-node"
@@ -579,25 +579,25 @@
           "clause_id": "HINT_TAG_ACTIVATION_GATE.C1",
           "allowed_evidence_kinds": ["file", "predicate"],
           "protected": false,
-          "statement": "A hint tag is an annotated tag on a payload commit whose single parent is the hint-branch guide commit (a README-only commit carrying the branch format marker), never on a source-tree commit: the payload tree is built by plumbing from a closed allowlist (README.md, 00-hint.md..03-benchmark.md, PAYLOAD.json, LINEAGE.json, PROVENANCE.json, artifacts/<slot>/**; a declared lite-only cell -- PAYLOAD.json cell_grade lite -- omits 03-benchmark.md and is labelled lite(기동 가능), never a performance verdict) without touching the main working tree, the index or any ref -- the payload commit is not stacked on the hint branch, only the tag reaches it -- so the tag's archive (zip) is exactly the reproduction kit. The annotation is only a brief (the first paragraph of 00-hint.md §0.1, machine-extracted) + a zip pointer + the 7-field evidence footer v2 (an address with bench_ref + bench_kind, not digests), streamed through stdin with --cleanup=verbatim; the full map lives in 00-hint.md inside the zip. The hint branch itself moves only by a human-approved format transition (hint.sh branch-transition), whose push follows ENV_SECRET_KEY_LEDGER.C3 -- the rule lives there and this clause only points to it; a publication never pushes it."
+          "statement": "A hint tag is an annotated tag on a commit whose single parent is the hint-branch guide commit (the branch holds only the guide README), never on a source-tree commit: the commit tree is the draft's payload folder (README.md, JOURNEY.md and the serving files), written without touching the working tree, the index or a branch, so the tag's archive (zip) is exactly that folder. The guide is not pushed by a publisher command; it goes up with the user's approval, and a publication never pushes a branch."
         },
         {
           "clause_id": "HINT_TAG_ACTIVATION_GATE.C2",
           "allowed_evidence_kinds": ["file", "predicate"],
           "protected": true,
-          "statement": "PII scanning is fail-closed on everything that ships: the payload tree, its file names, the payload commit message and the tag annotation are scanned with the deployment profile (4 generic patterns + the literal terms), and the payload commit's author/committer and the tagger must BE the synthetic project identity (judged by equality, not by PII-list membership) -- a hit or a non-synthetic identity blocks the commit, the seal and the push before the object is created."
+          "statement": "Leak scanning is fail-closed on everything that ships: the payload files and their names, the commit message, the tag name and the tag annotation are scanned with the generic PII patterns, token and key formats, Tailscale addresses and the workspace's own literal terms and manifest values, and the commit's author/committer and the tagger are the synthetic project identity -- a hit blocks before the object is created."
         },
         {
           "clause_id": "HINT_TAG_ACTIVATION_GATE.C3",
           "allowed_evidence_kinds": ["file", "predicate"],
           "protected": false,
-          "statement": "Every hint carries the fixed carry-forward revalidation banner (a map, not an answer; re-verify through the consumer's own smoke; do not copy-paste -- re-plan) as text outside every PROMPT block and comment of the 00-hint template, so sealing cannot remove it; the payload linter blocks a 00-hint.md missing any banner line (HINT_BANNER_ABSENT), so a stale hint can never read as an executable recipe."
+          "statement": "Every hint is a record to read, adjust and serve, not the answer: the payload README tells the reader that it was served on a real machine, is not the answer, and must be checked and edited for their own machine."
         },
         {
           "clause_id": "HINT_TAG_ACTIVATION_GATE.C4",
           "allowed_evidence_kinds": ["file", "predicate"],
           "protected": true,
-          "statement": "Publication is main-only with one exception, the single-node sub (sub_mode a2a-agent) for its own cells (2026-10-11, plan_26101104): the hint engine (hint.sh, the Rust crate hint-publisher/rust) never executes a remote shell or calls the sub delivery/relay tooling; the main-to-sub delivery carries the engine and the hints/ contract+vocabulary only to a sub whose contract-derived runtime-skill plane includes hint-publisher and never carries the catalog (hints/index.json, HINTS.md) or any role marker (hints/.central_authority, hints/.push_authority); a derived campaign slice carries exactly that node's hint_targets with their approvals when the node self-publishes and none otherwise (other nodes' entries, main's included, are cut), and a sub instance holding another node's entry or belonging to a non-self-publishing topology is refused; the sub pushes from a separate hint clone outside its workspace git, holds only the push-role marker, skips the catalog and reports by document -- catalog derivation stays main-only and multi-node subs never author or publish hints. The sub's hint clone fetches and pushes over https only: the equip tool (check_sub_hint_equip.sh --clone) pins its push address remote.origin.pushurl to the credential-free https --remote-url on a new clone and on an equipped one alike and refuses an ssh, scp-like or local --remote-url, and the equip verdict reads the push URLs too -- an ssh or scp-like fetch or push is a violation and an unpinned push address is pushurl_unpinned (not ready; the sub reinstalls). On every sync the main judges, after delivery, the sub's hint-clone push transport (sync_to_sub.sh check_sub_push_transport runs check_sub_hint_equip.sh --push-transport over its sub_run channel): only exit 0 passes; an ssh or scp-like push, an unpinned or non-https push URL, a sub executable that predates the mode, an absent launcher or an unreadable answer is a normal block -- the sync still closes its delivery transaction, so the delivered content stays, and then ends non-zero (sub rebuild, then reinstall, sub_agent_env.md §2.5.1); the main never corrects it, and a ray-worker (multi-node) sub, which has no equip tool, is not applicable and is not called."
+          "statement": "Publication is main-only with one exception, the single-node sub (sub_mode a2a-agent) for its own cells (2026-10-11, plan_26101104): the hint engine (hint.sh, the Rust crate hint-publisher/rust) never executes a remote shell or calls the sub delivery/relay tooling; the main-to-sub delivery carries the engine and the hints/ contract+vocabulary only to a sub whose contract-derived runtime-skill plane includes hint-publisher and never carries the catalog (hints/index.json, HINTS.md) or the catalog authority marker (hints/.central_authority); a derived campaign slice carries exactly that node's hint_targets with their approvals when the node self-publishes and none otherwise (other nodes' entries, main's included, are cut), and a sub instance holding another node's entry or belonging to a non-self-publishing topology is refused; the sub pushes from a separate hint clone outside its workspace git, skips the catalog and reports by document -- catalog derivation stays main-only and multi-node subs never author or publish hints. The sub's hint clone fetches and pushes over https only: the equip tool (check_sub_hint_equip.sh --clone) pins its push address remote.origin.pushurl to the credential-free https --remote-url on a new clone and on an equipped one alike and refuses an ssh, scp-like or local --remote-url, and the equip verdict reads the push URLs too -- an ssh or scp-like fetch or push is a violation and an unpinned push address is pushurl_unpinned (not ready; the sub reinstalls). On every sync the main judges, after delivery, the sub's hint-clone push transport (sync_to_sub.sh check_sub_push_transport runs check_sub_hint_equip.sh --push-transport over its sub_run channel): only exit 0 passes; an ssh or scp-like push, an unpinned or non-https push URL, a sub executable that predates the mode, an absent launcher or an unreadable answer is a normal block -- the sync still closes its delivery transaction, so the delivered content stays, and then ends non-zero (sub rebuild, then reinstall, sub_agent_env.md §2.5.1); the main never corrects it, and a ray-worker (multi-node) sub, which has no equip tool, is not applicable and is not called."
         },
         {
           "clause_id": "HINT_TAG_ACTIVATION_GATE.C5",
@@ -609,7 +609,7 @@
           "clause_id": "HINT_TAG_ACTIVATION_GATE.C6",
           "allowed_evidence_kinds": ["file", "predicate", "approval"],
           "protected": true,
-          "statement": "Activation is proposal-only and per cell: after that cell's serving, measurement and docs are finished, the agent proposes publishing (Y/N) -- unattended auto-tagging is never allowed. The Y/N is a recorded human approval: the campaign declaration's per-cell pre-approval (hint_targets[].approval, written by campaign_init --hint-approve from the declaration popup) or a transcription given to continue (--approved-by/--approved-utc); continue consults it before any branch, tag or push side effect. A published tag is immutable -- a name that already exists locally or on the remote is refused and a revision is a new tag. The tag push that follows an approved Y/N is the agent's standing call (2026-08-24); every branch push, the hint branch included, stays outside publication and remains the user's decision."
+          "statement": "Publishing needs the user's approval and unattended auto-tagging is never allowed: the user's one \"푸시해\" (their words, given to push --approved) or the per-cell list the campaign approved at its start (hint_targets[].approval); push judges it before any tag or push side effect, and the publisher records no approval time of its own. A failed serving is publishable too. A published tag is immutable -- a taken name is never overwritten and a revision is a new tag. Every branch push, the hint branch included, stays outside publication and remains the user's decision."
         }
       ],
       "evidence": [
@@ -619,20 +619,7 @@
             "HINT_TAG_ACTIVATION_GATE.C1"
           ],
           "assertion_ids": [
-            "annotation",
-            "seal",
-            "verify_local"
-          ]
-        },
-        {
-          "path": "skills/hint-publisher/rust/src/branch.rs",
-          "supports": [
-            "HINT_TAG_ACTIVATION_GATE.C1"
-          ],
-          "assertion_ids": [
-            "PAYLOAD_ALLOWLIST_TOP",
-            "commit_payload",
-            "require_payload_anchor"
+            "create_tag"
           ]
         },
         {
@@ -651,17 +638,25 @@
           ],
           "assertion_ids": [
             "GENERIC_PII",
-            "scan_text"
+            "SECRETS"
           ]
         },
         {
-          "path": "skills/hint-publisher/rust/src/branch.rs",
+          "path": "skills/hint-publisher/rust/src/check.rs",
           "supports": [
             "HINT_TAG_ACTIVATION_GATE.C2"
           ],
           "assertion_ids": [
-            "commit_violations",
-            "synthetic_identity"
+            "leaks"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/tag.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C2"
+          ],
+          "assertion_ids": [
+            "SYNTHETIC_NAME"
           ]
         },
         {
@@ -674,21 +669,12 @@
           ]
         },
         {
-          "path": "skills/hint-publisher/rust/src/template/t1.rs",
+          "path": "skills/hint-publisher/rust/src/payload.rs",
           "supports": [
             "HINT_TAG_ACTIVATION_GATE.C3"
           ],
           "assertion_ids": [
-            "REVALIDATION_BANNERS"
-          ]
-        },
-        {
-          "path": "skills/hint-publisher/rust/src/template/t2.rs",
-          "supports": [
-            "HINT_TAG_ACTIVATION_GATE.C3"
-          ],
-          "assertion_ids": [
-            "lint"
+            "make"
           ]
         },
         {
@@ -751,9 +737,7 @@
             "HINT_TAG_ACTIVATION_GATE.C5"
           ],
           "assertion_ids": [
-            "PUSH_SCOPE_ARGS",
-            "git_push_authenticated",
-            "push_tag"
+            "push"
           ]
         },
         {
@@ -766,21 +750,14 @@
           ]
         },
         {
-          "path": "skills/hint-publisher/rust/src/cli/mod.rs",
+          "path": "skills/hint-publisher/rust/src/tag.rs",
           "supports": [
             "HINT_TAG_ACTIVATION_GATE.C6"
           ],
           "assertion_ids": [
-            "HINT_ACTION_FOR_CMD"
-          ]
-        },
-        {
-          "path": "skills/hint-publisher/rust/src/evidence/e4.rs",
-          "supports": [
-            "HINT_TAG_ACTIVATION_GATE.C6"
-          ],
-          "assertion_ids": [
-            "approval_for"
+            "Approval",
+            "check_campaign",
+            "push"
           ]
         },
         {
@@ -790,15 +767,6 @@
           ],
           "assertion_ids": [
             "hint_approval_reason"
-          ]
-        },
-        {
-          "path": "skills/hint-publisher/rust/src/tag.rs",
-          "supports": [
-            "HINT_TAG_ACTIVATION_GATE.C6"
-          ],
-          "assertion_ids": [
-            "name_collision"
           ]
         },
         {
@@ -851,16 +819,34 @@
             "LAST_GOOD_ROLLBACK_ANCHOR.C3"
           ],
           "assertion_ids": [
-            "push_tag"
+            "push"
           ]
         },
         {
-          "path": "skills/hint-publisher/rust/src/cli/mod.rs",
+          "path": "skills/hint-publisher/rust/src/tag.rs",
           "supports": [
             "LAST_GOOD_ROLLBACK_ANCHOR.C3"
           ],
           "assertion_ids": [
-            "build_parser"
+            "push"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/cli.rs",
+          "supports": [
+            "LAST_GOOD_ROLLBACK_ANCHOR.C3"
+          ],
+          "assertion_ids": [
+            "command"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_hint.rs",
+          "supports": [
+            "LAST_GOOD_ROLLBACK_ANCHOR.C3"
+          ],
+          "assertion_ids": [
+            "predicate_LAST_GOOD_ROLLBACK_ANCHOR_C3"
           ]
         },
         {
@@ -871,6 +857,15 @@
           "assertion_ids": [
             "ALLOWLIST",
             "GATE_MODE"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/tag.rs",
+          "supports": [
+            "LAST_GOOD_ROLLBACK_ANCHOR.C1"
+          ],
+          "assertion_ids": [
+            "push"
           ]
         },
         {
@@ -889,15 +884,6 @@
           ],
           "assertion_ids": [
             "predicate_LAST_GOOD_ROLLBACK_ANCHOR_C2"
-          ]
-        },
-        {
-          "path": "rust/policy-predicates/src/claims_hint.rs",
-          "supports": [
-            "LAST_GOOD_ROLLBACK_ANCHOR.C3"
-          ],
-          "assertion_ids": [
-            "predicate_LAST_GOOD_ROLLBACK_ANCHOR_C3"
           ]
         }
       ],
@@ -2488,7 +2474,7 @@
           "clause_id": "ENV_SECRET_KEY_LEDGER.C3",
           "allowed_evidence_kinds": ["file", "predicate"],
           "protected": true,
-          "statement": "GITHUB_TOKEN authenticates only the hint tag push and its remote query; no branch push is ever authenticated with it -- a branch push (the closing-sequence push_branches and the hint branch-transition) runs on main and over an ssh key only."
+          "statement": "GITHUB_TOKEN authenticates only the hint tag push and its remote query; no branch push is ever authenticated with it -- a branch push (the closing-sequence push_branches and the hint-branch guide push) runs on main and over an ssh key only."
         }
       ],
       "evidence": [
@@ -2535,45 +2521,14 @@
           ]
         },
         {
-          "path": "skills/hint-publisher/rust/src/tag.rs",
+          "path": "skills/hint-publisher/rust/src/git.rs",
           "supports": [
             "ENV_SECRET_KEY_LEDGER.C2"
           ],
           "assertion_ids": [
             "TOKEN_KEY",
             "TOKEN_ENV_FILE_REL",
-            "read_push_token"
-          ]
-        },
-        {
-          "path": "skills/hint-publisher/rust/src/branch.rs",
-          "supports": [
-            "ENV_SECRET_KEY_LEDGER.C3"
-          ],
-          "assertion_ids": [
-            "BRANCH_PUSH_TRANSPORTS",
-            "_require_branch_push_ssh",
-            "_require_branch_push_main",
-            "branch_transition"
-          ]
-        },
-        {
-          "path": "skills/hint-publisher/rust/src/tag.rs",
-          "supports": [
-            "ENV_SECRET_KEY_LEDGER.C3"
-          ],
-          "assertion_ids": [
-            "read_push_token",
-            "_remote_env"
-          ]
-        },
-        {
-          "path": "rust/policy-predicates/src/claims_hint.rs",
-          "supports": [
-            "ENV_SECRET_KEY_LEDGER.C1"
-          ],
-          "assertion_ids": [
-            "predicate_ENV_SECRET_KEY_LEDGER_C1"
+            "Git"
           ]
         },
         {
@@ -2586,12 +2541,39 @@
           ]
         },
         {
+          "path": "skills/hint-publisher/rust/src/git.rs",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C3"
+          ],
+          "assertion_ids": [
+            "Git"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/tag.rs",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C3"
+          ],
+          "assertion_ids": [
+            "push"
+          ]
+        },
+        {
           "path": "rust/policy-predicates/src/claims_hint.rs",
           "supports": [
             "ENV_SECRET_KEY_LEDGER.C3"
           ],
           "assertion_ids": [
             "predicate_ENV_SECRET_KEY_LEDGER_C3"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_hint.rs",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C1"
+          ],
+          "assertion_ids": [
+            "predicate_ENV_SECRET_KEY_LEDGER_C1"
           ]
         }
       ],

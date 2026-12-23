@@ -98,20 +98,10 @@ Phase 2 수렴(`none`) + 최종 serve-up 성공 후, **최종 서빙유지 판�
   - **외부검색 평면**: 획득모드와 무관하게 허용(서빙전략 외부 교차검증과 동일 평면). 검색 실패 시 **음성정직 + curl 기본 안내 폴백**.
     **egress-restricted 서브 = 메인 릴레이**.
   - **무답/"아몰랑"**: 외부검색 생략 — **OpenAI-호환 엔드포인트 curl 예시만**.
-- **⑤ hint 태그 발동 신호 (셀 closer · 그 셀의 서빙·측정·문서 완료 후 · 메인 + single 서브 자기 셀)**: ①~④ 마무리가 끝나고 **그 셀의**
-  서빙·측정(lite 이상)·문서(testlog·devlog 발행) 가 끝난 뒤, 이 셀의 파생 이름이 **새 태그**이면 hint 태그 발행을 **제안(Y/N)**
-  한다. 캠페인 완주를 기다리지 않는다(셀 1개 = 태그 1개 · 2026-09-08 "발행을 캠페인 완주와 분리" · plan_26092119 D9).
-  이름은 사람도 recipe 도 짓지 않는다 — 발행기가 전량 파생하고, 미리보기는 읽기 전용
-  `hint.sh name --campaign <id> --cell <cell>` 이다(이미 원격에 있는 이름은 publish 가 `HINT_NAME_COLLISION` 으로 막는다).
-  **recipe 는 트리거·신호만** — 발행은 hint-publisher 단일 진입 `skills/hint-publisher/scripts/hint.sh` 가 소유한다:
-  `hint.sh publish --campaign <id> --cell <cell> --generated-utc <UTC>`(증거·발행 자격 관측·이름·계보·산출물 → 스캐폴드 후 **정지**) → Agent 가 PROMPT
-  절의 서사·hint-event·발췌를 저작 → `hint.sh continue --campaign <id> --cell <cell> --generated-utc <UTC>`(**승인 확인이 먼저**
-  — 없으면 브랜치·태그 부수효과 0 인 채 `HINT_APPROVAL_ABSENT` 로 정지 → 린트 → hint 브랜치 배관 커밋 → 봉인·로컬 검증 →
-  그 태그 1개 push → 원격 SHA 대조 → 카탈로그 재파생). 승인은 캠페인 셀이면 선언 확인 팝업에서 받은 `hint_targets[].approval`
-  (`campaign_init.sh --hint-approve`)이고, 그 밖은 `continue --approved-by "<사람 발화 전사>" --approved-utc <UTC>` 다.
-  셀 문서(testlog·devlog)는 `campaign_init.sh --evidence-add` 로 그 셀의 포인터에 등록돼 있어야 publish 가 발행 기록을 만든다
-  (없으면 `HINT_NARRATIVE_EVIDENCE_ABSENT`).
-  push 는 `refs/tags/hint/<그 태그>` 하나뿐이며 hint 브랜치는 밀지 않는다(무인 자동 태깅 ✗). 캠페인 밖 입력 형태
-  (`--publication <topic> --replay`)와 절차 정본은 hint-publisher SKILL.md 다.
+- **⑤ hint 태그 발동 신호 (셀 closer · 메인 + single 서브 자기 셀)**: ①~④ 마무리가 끝난 셀의 서빙 기록(성공·실패)을 hint 태그로
+  남길지 **제안**한다. 캠페인 완주를 기다리지 않는다(셀 1개 = 태그 1개).
+  **recipe 는 트리거·신호만** — 발행은 `skills/hint-publisher/SKILL.md` 의 절차(`hint.sh make --config <이름>` → `<<작성:` 자리 채움 →
+  `check` → `push`)가 소유한다. 올리는 것은 사용자의 "푸시해"(`push --approved "<한 말>"`) 또는 캠페인의 `hint_targets[].approval`
+  (`push --campaign <id> --cell <셀>`)이 있을 때뿐이고, 태그 ref 하나만 올린다(무인 자동 태깅 ✗).
   멀티 서브(Ray 워커) = 발행 ✗ · single 서브 = 승인된 자기 셀만 별도 hint 클론에서 발행(terraforming_node §2.5.1 장착 ·
   카탈로그는 메인) · 장착이 안 된(egress·토큰 부재) 서브 = 발행 ✗ · 증상만 상향.

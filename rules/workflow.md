@@ -51,7 +51,7 @@ S4 commit   → 스모크 통과분만 로컬 last-good 커밋
 
 - S2 runtime patch는 `validate_runtime_patch.sh`→materialize/arm→S3 순서이며 `policy:RUNTIME_PATCH_NO_CARRY_FORWARD`; 모델 triplet은 `policy:MODEL_TRIPLET_NO_SUB_PROPAGATION`; variant image/serve 입력은 `policy:VARIANT_IMAGE_BUILD_VS_SERVE_PLANE`을 따른다.
 - S3 모델 부재는 `policy:MODEL_ACQUISITION_TERNARY_GATE`; 모든 load/build/cleanup은 `policy:HOST_SAFETY_LAYERED_DEFENSE`; KV 산출은 `policy:KV_ABSOLUTE_CLAMP_PORTABILITY`. 실제 명령·health 판정·cleanup은 각 skill script가 소유한다.
-- S4 뒤 공유 빌딩블럭 동기화는 사람 질의로만 `skills/upstream-version-watch/scripts/sync_branches.sh`; hint 발행은 셀 단위(그 셀의 서빙·측정·문서 완료 후 · 제안 Y/N)이며 `policy:HINT_TAG_ACTIVATION_GATE`를 따른다. 발행 순서는 hint-publisher 스킬(`skills/hint-publisher/scripts/hint.sh`)이 소유하고 그 순서만 허용한다.
+- S4 뒤 공유 빌딩블럭 동기화는 사람 질의로만 `skills/upstream-version-watch/scripts/sync_branches.sh`; hint 발행은 셀 단위(서빙 기록이 남은 셀 · 성공과 실패 모두)이며 사용자의 "푸시해" 또는 캠페인 시작 때의 승인 목록이 있어야 올린다(`policy:HINT_TAG_ACTIVATION_GATE`). 절차는 hint-publisher 스킬(`skills/hint-publisher/SKILL.md`)이 소유한다.
 
 ## 실패 라우팅
 

@@ -12,7 +12,7 @@ export const DATED_DOC_TYPES = ["plan", "devlog", "testlog", "request", "checkli
 export type DatedDocType = (typeof DATED_DOC_TYPES)[number];
 
 // 패턴 원문은 JS·파이썬 공통 문법만 쓴다. 이름 그룹 `(?<x>` 는 파이썬 shim 이 `(?P<x>` 로만 바꿔 같은 문자열을 컴파일한다
-// (hint-publisher lineage 가 그룹 hour·topic 을 읽는다). 전후방 탐색 `(?<=`·`(?<!` 은 쓰지 않는다.
+// 전후방 탐색 `(?<=`·`(?<!` 은 쓰지 않는다.
 export const PATTERNS = {
   topic: "^[A-Za-z0-9_.가-힣]+$",
   dated_doc: "^(?<type>[a-z]+)_(?<hour>\\d{8})(?:_\\d{2}_\\d{2})?_(?<topic>.+)\\.md$",

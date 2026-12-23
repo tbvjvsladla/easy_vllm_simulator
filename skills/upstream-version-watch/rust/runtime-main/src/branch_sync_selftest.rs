@@ -36,9 +36,7 @@ const GATE_ELF_REL: &str = "rust/policy-gate/target/release/completion_gate";
 /// The catalog launcher closing_sequence.sh calls, and its node-built ELF (hint-publisher bundle).
 const CATALOG_SH: &str = "skills/hint-publisher/scripts/hint.sh";
 const HINT_ELF_REL: &str = "skills/hint-publisher/rust/target/release/hint";
-/// The catalog derivation's rule source (its exit-code constant is read from here -- the closing sequence's rule: not written by hand again).
-const CATALOG_RS: &str = "skills/hint-publisher/rust/src/catalog.rs";
-const CATALOG_COMPANIONS: [&str; 2] = ["skills/hint-publisher/scripts/render_bench_section.sh", "hints/vocab.json"];
+const VOCAB_REL: &str = "hints/vocab.json";
 const SCHEMAS: [&str; 3] = ["work-manifest.schema.json", "completion-manifest.schema.json", "side-effect-authorization.schema.json"];
 const LEDGER_REL: &str = "policies/branch_layer_ledger.json";
 const TOPOLOGY_RULES: &str = "rules/strategy.topology.md";
@@ -546,12 +544,12 @@ fn build_sequence_fixture(sb: &Sandbox, o: FxOpts) -> R<Fixture> {
     if reps.len() < 10 {
         return Err(format!("ROOT_RELOCATION_REPLACEMENTS 를 읽지 못했다: {reps:?}"));
     }
-    // the catalog engine is the hint-publisher Rust bundle: its launcher + rule source are copied, its ELF is linked below
-    //   (plan_26111615 D4 -- the retired hintlib/*.py are not needed and not read).
-    let mut rels: std::collections::BTreeSet<String> = sv(&[LAYER_LEDGER_SH, LAYER_LEDGER_RS, INLINE_JSON_SH, SYNC_BRANCHES, CLOSING, PARITY_SH, GATE_SH, CATALOG_SH, CATALOG_RS, ".gitignore"]).into_iter().collect();
+    // the catalog engine is the hint-publisher Rust bundle: its launcher is copied, its ELF is linked below
+    //   (no Python is needed or read).
+    let mut rels: std::collections::BTreeSet<String> = sv(&[LAYER_LEDGER_SH, LAYER_LEDGER_RS, INLINE_JSON_SH, SYNC_BRANCHES, CLOSING, PARITY_SH, GATE_SH, CATALOG_SH, ".gitignore"]).into_iter().collect();
     rels.extend(SCHEMAS.iter().map(|s| format!("schemas/{s}")));
     rels.extend(reps);
-    rels.extend(CATALOG_COMPANIONS.iter().map(|s| s.to_string()));
+    rels.insert(VOCAB_REL.to_string());
     for rel in &rels {
         sb.copy_real(&repo, rel)?;
     }
@@ -736,42 +734,25 @@ fn test_closing_sequence(real: &Path) -> R<()> {
         );
         ck(
             "★S7 종료 시퀀스가 원인을 분류한다: 로컬 태그 오브젝트 부재 · 그 원격(fx)의 fetch 명령 · 기재하고 진행",
-            out.contains("원인: 원격 fx 에만 있는 hint 태그의 **로컬 태그 오브젝트 부재**")
-                && out.contains("[closing]     해소(사람 · 자동 fetch 하지 않는다): git -C")
-                && out.contains("fetch fx 'refs/tags/hint/*:refs/tags/hint/*'")
-                && out.contains("카탈로그는 그 태그를 object: absent-local 행(brief '—')으로 싣고 갱신됐다"),
+            out.contains("받지 않은 태그 1개")
+                && out.contains("git fetch fx 'refs/tags/hint/*:refs/tags/hint/*'"),
             &tail(&out, 1500),
         );
         let idx = sb.git(repo, &["show", "single-node:hints/index.json"]).ok().and_then(|t| loads(&t));
         let row = idx.as_ref().and_then(|i| list(get(i, "hints")).into_iter().find(|h| text(get(h, "tag")).as_deref() == Some(HINT_TAG)));
         ck(
-            "★S7 대상 브랜치 카탈로그가 원격 전용 태그를 `absent-local` 행으로 싣는다(brief 합성 ✗ · X15 --record-missing)",
+            "★S7 대상 브랜치 카탈로그가 원격 전용 태그를 `absent-local` 행으로 싣는다(brief 합성 ✗)",
             row.as_ref().is_some_and(|r| text(get(r, "object")).as_deref() == Some("absent-local") && text(get(r, "brief")).as_deref() == Some("—")),
             &format!("{row:?}"),
         );
-        ck("★S7 파생기 안내도 곧 지워질 임시 워크트리가 아니라 주 워크트리를 가리킨다(두 안내가 같은 저장소)", !out.contains(".wt-single-node fetch") && out.contains(&format!("git -C {} fetch fx", p2s(repo))), &tail(&out, 1500));
         let tag_local = |sb: &Sandbox| sb.git_ok(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/tags/{HINT_TAG}")]);
         ck("★S7 자동 fetch 하지 않는다(원격 전용 태그는 여전히 로컬에 없다)", !tag_local(&sb), "");
-        // default mode (no --record-missing) = the old contract: a missing local object stops with its own exit code, and HintError.render()
-        //   names the fetch command of the remote it queried (main worktree) · 0 writes · no auto fetch. The exit code is read from the
-        //   derivation's constant in its file (not written by hand again -- the closing sequence's rule).
-        //   Rule source = the Rust catalog (`pub const EXIT_LOCAL_TAG_OBJECT_MISSING: i64 = <n>;`).
-        let cat_src = read(&real.join(CATALOG_RS))?;
-        let exit_missing: Option<i32> = cat_src.lines().find_map(|l| {
-            l.trim_start()
-                .strip_prefix("pub const EXIT_LOCAL_TAG_OBJECT_MISSING")
-                .and_then(|r| r.split_once('='))
-                .and_then(|(_, v)| v.split(';').next())
-                .and_then(|v| v.trim().parse().ok())
-        });
-        let idx_p = repo.join("hints/index.json");
-        let idx_before = std::fs::read(&idx_p).ok();
-        // hint-publisher bundle: run as closing_sequence.sh runs it (its launcher hint.sh → the linked node-built ELF · never Python)
+        // The derivation run by hand in the main worktree: the absent tag is counted, not fetched and not a failure.
         let r = sb.run(&sv(&["bash", &p2s(&repo.join(CATALOG_SH)), "--repo", &p2s(repo), "catalog", "derive", "--remote", "fx", "--generated-kst", "2026-09-14T09:00:00"]), repo, &[]);
         ck(
-            "★S7 기본 모드: 로컬 오브젝트 부재 = 전용 종료코드 · render() 가 조회한 원격(fx)의 주 워크트리 fetch 명령을 말한다 · 쓰기 0",
-            exit_missing.is_some_and(|x| r.rc == x) && r.stderr.contains(&format!("git -C {} fetch fx 'refs/tags/hint/*:refs/tags/hint/*'", p2s(repo))) && std::fs::read(&idx_p).ok() == idx_before && !tag_local(&sb),
-            &format!("({}, {exit_missing:?}, {})", r.rc, tail(&r.stderr, 800)),
+            "★S7 직접 파생: 받지 않은 태그가 있어도 rc=0 · 개수와 fetch 명령 출력 · 자동 fetch ✗",
+            r.rc == 0 && r.all().contains("받지 않은 태그 1개") && r.all().contains("git fetch fx 'refs/tags/hint/*:refs/tags/hint/*'") && !tag_local(&sb),
+            &format!("({}, {})", r.rc, tail(&r.all(), 800)),
         );
         let t_rs = sb.git(repo, &["rev-parse", &format!("single-node:{LAYER_LEDGER_RS}")])?;
         let s_rs = sb.git(repo, &["rev-parse", &format!("multi-node:{LAYER_LEDGER_RS}")])?;
@@ -1147,7 +1128,7 @@ pub fn run(argv0: Option<String>, args: &[String]) -> i32 {
         eprintln!("[selftest_branch_sync] FAIL: 저장소 루트를 찾지 못했다");
         return 1;
     };
-    let need = [SYNC_TO_SUB, SYNC_BRANCHES, LAYER_LEDGER_SH, LAYER_LEDGER_RS, CLOSING, PARITY_SH, RENDER, GATE_SH, CATALOG_SH, CATALOG_RS, CATALOG_COMPANIONS[0], CATALOG_COMPANIONS[1]];
+    let need = [SYNC_TO_SUB, SYNC_BRANCHES, LAYER_LEDGER_SH, LAYER_LEDGER_RS, CLOSING, PARITY_SH, RENDER, GATE_SH, CATALOG_SH, VOCAB_REL];
     for rel in need {
         let ok = real.join(rel).is_file();
         if !ok {

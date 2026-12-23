@@ -369,9 +369,7 @@ sync_staging/
 
 # ===========================================
 # hint 배포 레이어 (plan_2026070222_1)
-#   hints/index.json = 추적(HEAD 기계-인덱스, 본문 없음) / hints/.drafts/ = `hint.py publish` 스캐폴드(비추적 ·
-#   draft 마다 payload/·state.json·inputs/). 지도·서사·재현 키트는 태그가 가리키는 hint 브랜치 페이로드 커밋의
-#   zip 안에만 있다(2026-09-22 v6 · annotated 본문은 요약+포인터+footer 뿐) — HEAD엔 레시피 파일 없음.
+#   hints/index.json = 추적(HEAD 기계-인덱스, 본문 없음) / 발행 초안은 temp/hint/(비추적). 파일과 여정은 태그의 zip 안에만 있다.
 # ===========================================
 hints/.drafts/
 
@@ -383,12 +381,8 @@ earlyoom_*.deb
 skills/terraforming_node/scripts/node_blackbox/offline/
 
 # hint 중앙권위 마커 — 배포본에 실리면 안 된다(plan_26082009 D8: 색인·배포는 중앙 전용).
-#   부재가 곧 fail-closed 이므로 Contributor 환경에서는 catalog derive/push 가 자동으로 막힌다(hint.py · 봉인은 --no-push 로 가능).
+#   부재가 곧 fail-closed 이므로 Contributor 환경에서는 catalog derive/push 가 자동으로 막힌다(hint.sh).
 hints/.central_authority
-# hint 태그 push 역할 선언(2026-10-11 · plan_26101104 Step 3) — 카탈로그 권위와 분리된 두 번째 역할 마커. 같은 근거로 비추적이며
-#   배달되지 않는다(render_sub_env HINT_NEVER_DELIVER). single 서브는 자기 워크스페이스에 스스로 선언한다(check_sub_hint_equip.py).
-hints/.push_authority
-
 # full-bench 사용자 프리셋은 비추적(2026-10-16 · plan_26101614) — 배포 대상은 default_preset.yaml 하나다.
 #   만드는 법은 같은 폴더 README.md. 운영자 경로(custom dataset_path)가 배포 평면으로 새지 않게 한다.
 skills/adversarial-benchmark/config/guide-llm/*.yaml

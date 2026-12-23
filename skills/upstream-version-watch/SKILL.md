@@ -75,19 +75,9 @@ description: >-
 
 ## hint 태그 발동 (bump closer) — **소유는 `hint-publisher`**
 
-bump 사이클 안에서 서빙·측정·문서가 끝난 **셀마다**, 그 셀의 파생 이름(`hint.sh name --campaign <id> --cell <cell>` · 캠페인 밖이면 `--publication <topic>`)이 새 태그이면
-hint 발행을 제안한다. 발동 규칙(셀 단위 · 제안 Y/N · 무인 자동 태깅 금지 · 승인 기록)의 정본은 `skills/hint-publisher/SKILL.md`
-§1 이다 — 여기서 다시 적지 않는다. 옛 "bump 전체 종결부" 트리거는 발행을 캠페인 완주와 분리한 2026-09-08 결정과 어긋나 은퇴했다
-(2026-09-21 `plan_26092119` §4.10).
-
-> **2026-08-20 이관**(`plan_26082009`): 절차·엔진·계약·템플릿·린터의 정본은 **스킬 `hint-publisher`** 다.
-> 이 스킬은 **제안 트리거만** 갖는다 — 발행 조건 A(서빙 성공)는 `vllm-recipe-explorer`,
-> B(lite 계측)는 `adversarial-benchmark` 소유이므로 엔진이 여기 있을 이유가 없었다(배치 오류).
-> 넘길 때 함께 전달할 것: 캠페인 id + 셀 id(캠페인 밖이면 발행 기록 토픽). 이름·증거·승격 기록은 `hint.sh publish` 가 셀 증거에서
-> 파생한다(손 JSON ✗ · 2026-09-21).
-
-절차 `skills/hint-publisher/SKILL.md` · 헌법 §hint 배포 레이어 따름정리 §발동 시점 ·
-절차-홈 `workflow.md` S4 · 설계 `plan_26070222`·`plan_26071607`·`plan_26082008`. main-only(서브 미전파).
+bump 사이클 안에서 서빙 기록이 남은 **셀마다** hint 발행을 제안한다. 올리는 것은 사용자의 "푸시해" 또는 캠페인 시작 때의 승인 목록이
+있을 때뿐이다. 절차·엔진·계약의 정본은 **스킬 `hint-publisher`**(`skills/hint-publisher/SKILL.md`)이고 이 스킬은 **제안 트리거만** 갖는다.
+넘길 때 함께 전달할 것: 설정 이름과 토폴로지(캠페인 안이면 캠페인 id + 셀 id).
 
 ## 종료 시퀀스 — 커밋 → 브랜치 동기화 → 서브 전파 (policy:BRANCH_CONSTITUTION_LAYERING)
 

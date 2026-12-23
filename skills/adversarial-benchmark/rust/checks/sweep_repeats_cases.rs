@@ -34,7 +34,7 @@ const PROGRAM_NAME: &str = "selftest_sweep_repeats";
 const CHECK_COUNT: usize = 82;
 
 const RELEASE: &str = "skills/adversarial-benchmark/rust/target/release";
-const READER: &str = hintlib::core::REL_RENDER_BENCH_SECTION;
+const READER: &str = "skills/adversarial-benchmark/scripts/render_bench_section.sh";
 const SWEEP_SCRIPT: &str = "skills/adversarial-benchmark/scripts/sweep_bench.sh";
 
 /// The deployed tree the files are read from (the same default as the other checks).
@@ -154,7 +154,6 @@ fn private_tree(scratch: &Scratch) -> PathBuf {
     for relative in [
         "policies",
         "schemas",
-        "skills/hint-publisher",
         "skills/terraforming_node",
         "skills/wiki-desk",
         "skills/adversarial-benchmark/scripts",
@@ -585,7 +584,7 @@ fn poisoned_interpreters(scratch: &Scratch) -> (PathBuf, PathBuf) {
 
 #[test]
 fn the_hint_reader_check_needs_no_reader_py_and_starts_no_interpreter() {
-    // plan_26111615 pass 3: the reader is the hint-publisher Rust library. Without its `.py` and with every Python
+    // plan_26111615 pass 3: the reader is this crate's own Rust module. Without its `.py` and with every Python
     // interpreter on `PATH` poisoned, every check still passes.
     let scratch = Scratch::new("no-python");
     let tree = private_tree(&scratch);

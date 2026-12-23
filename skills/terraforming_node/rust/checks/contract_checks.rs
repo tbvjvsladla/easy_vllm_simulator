@@ -191,8 +191,6 @@ fn documented_subcommands_and_long_options() {
             &[
                 "--clone",
                 "--remote-url",
-                "--write-push-authority",
-                "--utc",
                 "--self-test",
                 "--push-transport",
                 "--narrow-env-mode",

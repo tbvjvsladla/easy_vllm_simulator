@@ -31,70 +31,16 @@ fn test_scan_node_documents_host_safety_flag_independence() -> R {
 
 /// Source inspected by the hint tag push checks.
 const TAG_RS: &str = "skills/hint-publisher/rust/src/tag.rs";
-const CORE_RS: &str = "skills/hint-publisher/rust/src/core.rs";
 
 fn test_hint_push_sends_exactly_one_tag_refspec() -> R {
     let src = read(TAG_RS)?;
-    for name in [
-        "push_tag",
-        "_tag_ref",
-        "check_ref_format",
-        "git_push_authenticated",
-    ] {
-        req(
-            rust_top_fn(&src, name).is_some(),
-            format!(
-                "{} not found in {} : hintlib::tag::{name} must exist",
-                repr(name),
-                "fns"
-            ),
-        )?;
-    }
-    let push_src = rust_top_fn(&src, "push_tag").unwrap();
-    assert_in("check_ref_format(repo, tag)?", &push_src, None)?;
-    assert_in("let r = tref(tag);", &push_src, None)?;
-    assert_in("let refspec = format!(\"{r}:{r}\");", &push_src, None)?;
-    assert_in(
-        "Ok(tref(tag))",
-        &rust_top_fn(&src, "_tag_ref").unwrap(),
-        None,
-    )?;
-    let tref_src = rust_top_fn(&src, "tref");
-    req(
-        tref_src.is_some(),
-        "'tref' not found in fns : hintlib::tag::tref must exist",
-    )?;
-    assert_in("format!(\"refs/tags/{tag}\")", &tref_src.unwrap(), None)?;
-    let guard_src = rust_top_fn(&src, "check_ref_format").unwrap();
-    assert_in("!tag.starts_with(core::HINT_TAG_PREFIX)", &guard_src, None)?;
-    assert_in("_GLOB_CHARS", &guard_src, None)?;
-    assert_in(
-        "pub const HINT_TAG_PREFIX: &str = \"hint/\";",
-        &read(CORE_RS)?,
-        None,
-    )?;
-    assert_not_in("\"refs/tags/hint/*\"", &push_src, None)?;
-    let scope = search("(?m)^pub const PUSH_SCOPE_ARGS: [^\\n]*$", &src)
-        .map(|m| m.2)
-        .unwrap_or_default();
-    req(
-        !scope.is_empty(),
-        "unexpectedly None : hintlib::tag::PUSH_SCOPE_ARGS must exist",
-    )?;
-    for (name, body) in [
-        ("push_tag", push_src.clone()),
-        (
-            "git_push_authenticated",
-            rust_top_fn(&src, "git_push_authenticated").unwrap(),
-        ),
-        ("PUSH_SCOPE_ARGS", scope),
-    ] {
-        req(
-            !body.contains("\"--tags\""),
-            format!("'--tags' unexpectedly found in literals : {name} must never pass --tags"),
-        )?;
-    }
-    Ok(())
+    let push = rust_top_fn(&src, "push");
+    req(push.is_some(), "function push not found in hint-publisher tag.rs")?;
+    let push = push.unwrap();
+    assert_in("let reference = format!(\"refs/tags/{}\", draft.tag);", &push, None)?;
+    assert_in("let refspec = format!(\"{reference}:{reference}\");", &push, None)?;
+    assert_not_in("\"refs/tags/hint/*\"", &push, None)?;
+    assert_not_in("\"--tags\"", &push, Some("the tag push must never pass --tags"))
 }
 
 fn test_retired_glob_push_cli_is_gone() -> R {
@@ -114,12 +60,7 @@ fn test_retired_glob_push_cli_is_gone() -> R {
         .collect();
     top.sort();
     // Compare the sorted shell and Python entry points against the closed launcher list.
-    const LAUNCHERS: [&str; 4] = [
-        "build_rust.sh",
-        "hint.sh",
-        "hint_api.sh",
-        "render_bench_section.sh",
-    ];
+    const LAUNCHERS: [&str; 2] = ["build_rust.sh", "hint.sh"];
     req(
         top.iter().map(String::as_str).eq(LAUNCHERS),
         format!(

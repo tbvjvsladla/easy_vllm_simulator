@@ -33,7 +33,7 @@
 **추가 프롬프트가 없다** — branch push(`push_branches.sh`, Rust)는 메인에서 ssh 키로만 한다(h53 · 규칙의 권위 =
 키 대장 `ENV_SECRET_KEY_LEDGER` C3): ssh · scp형 · 로컬 경로 원격만 밀고, 선언된 push 주소(`pushurl` → 없으면 `url`)가
 https · http 면 `BRANCH_PUSH_HTTPS_REFUSED` 로 멈춘다 — https 거부는 이식 공백이 아니라 정책이다. PAT 경로
-(`hint-publisher/rust/src/tag.rs::git_push_authenticated`)는 hint 태그 push 만 쓴다.
+(`hint-publisher/rust/src/git.rs`)는 hint 태그 push 만 쓴다.
 
 ## 이중 방어
 

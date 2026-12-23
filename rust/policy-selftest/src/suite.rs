@@ -2,11 +2,8 @@
 //!
 //! Subjects owned by other packages are exercised through their Rust libraries (policy-gate, policy-audit,
 //! policy-distribution) or their launchers (`completion_gate.sh`, `evidence_publisher.sh`, `bench_reporting_api.sh`), never
-//! through a Python module. The four hint-publisher tests (`_test_hint_binding_source`, `_test_hint_cli_publication`,
-//! `_test_hint_cli_refute_paths`, `_test_hint_map_only_publication`) live in [`crate::hint_suite`]: fixture assembly and
-//! unit judges through the `hintlib` crate, the CLI under test through its deployed launcher (`scripts/hint.sh`).
+//! through a Python module.
 use crate::gitx;
-use crate::hint_suite as hs;
 use crate::pytext::ReprExt;
 use crate::pytext::{py_repr_list, py_strip};
 use crate::tempdir::TempDir;
@@ -2318,24 +2315,8 @@ pub fn run(repo: &Path) -> i32 {
             Box::new(|| certificate_run_resolution(repo)),
         ),
         (
-            "_test_hint_binding_source",
-            Box::new(|| hs::hint_binding_source(repo)),
-        ),
-        (
-            "_test_hint_cli_publication",
-            Box::new(|| hs::hint_cli_publication(repo)),
-        ),
-        (
-            "_test_hint_cli_refute_paths",
-            Box::new(|| hs::hint_cli_refute_paths(repo)),
-        ),
-        (
             "_test_hint_map_only_promotion",
             Box::new(|| hint_map_only_promotion(repo)),
-        ),
-        (
-            "_test_hint_map_only_publication",
-            Box::new(|| hs::hint_map_only_publication(repo)),
         ),
         (
             "_test_policy_and_evidence_lifecycle",

@@ -6,7 +6,6 @@ pub mod antipattern;
 pub mod certkey;
 pub mod constitution_lint;
 pub mod gitx;
-pub mod hint_suite;
 pub mod pjson;
 pub mod pytext;
 pub mod selftest;

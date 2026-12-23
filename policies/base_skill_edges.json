@@ -22,21 +22,27 @@
     },
     {
       "caller": "policies/claim_bindings.json",
-      "callee": "hint-publisher/rust/src/branch.rs",
+      "callee": "hint-publisher/rust/src/check.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/branch.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/branch.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
     {
       "caller": "policies/claim_bindings.json",
-      "callee": "hint-publisher/rust/src/cli/mod.rs",
+      "callee": "hint-publisher/rust/src/cli.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/cli/mod.rs 가 잇는다(원본 hint-publisher/scripts/hint.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
     {
       "caller": "policies/claim_bindings.json",
-      "callee": "hint-publisher/rust/src/evidence/e4.rs",
+      "callee": "hint-publisher/rust/src/git.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/evidence/e4.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/evidence.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
+    },
+    {
+      "caller": "policies/claim_bindings.json",
+      "callee": "hint-publisher/rust/src/payload.rs",
+      "phase": "verification_plane",
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
     {
       "caller": "policies/claim_bindings.json",
@@ -49,18 +55,6 @@
       "callee": "hint-publisher/rust/src/tag.rs",
       "phase": "verification_plane",
       "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/tag.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/tag.py)"
-    },
-    {
-      "caller": "policies/claim_bindings.json",
-      "callee": "hint-publisher/rust/src/template/t1.rs",
-      "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/template/t1.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/template.py)"
-    },
-    {
-      "caller": "policies/claim_bindings.json",
-      "callee": "hint-publisher/rust/src/template/t2.rs",
-      "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/template/t2.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/template.py)"
     },
     {
       "caller": "policies/claim_bindings.json",
@@ -316,21 +310,27 @@
     },
     {
       "caller": "policies/registry.yaml",
-      "callee": "hint-publisher/rust/src/branch.rs",
+      "callee": "hint-publisher/rust/src/check.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/branch.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/branch.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
       "caller": "policies/registry.yaml",
-      "callee": "hint-publisher/rust/src/cli/mod.rs",
+      "callee": "hint-publisher/rust/src/cli.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/cli/mod.rs 가 잇는다(원본 hint-publisher/scripts/hint.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
       "caller": "policies/registry.yaml",
-      "callee": "hint-publisher/rust/src/evidence/e4.rs",
+      "callee": "hint-publisher/rust/src/git.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/evidence/e4.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/evidence.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
+    },
+    {
+      "caller": "policies/registry.yaml",
+      "callee": "hint-publisher/rust/src/payload.rs",
+      "phase": "verification_plane",
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
       "caller": "policies/registry.yaml",
@@ -343,18 +343,6 @@
       "callee": "hint-publisher/rust/src/tag.rs",
       "phase": "verification_plane",
       "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/tag.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/tag.py)"
-    },
-    {
-      "caller": "policies/registry.yaml",
-      "callee": "hint-publisher/rust/src/template/t1.rs",
-      "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/template/t1.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/template.py)"
-    },
-    {
-      "caller": "policies/registry.yaml",
-      "callee": "hint-publisher/rust/src/template/t2.rs",
-      "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/template/t2.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/template.py)"
     },
     {
       "caller": "policies/registry.yaml",
@@ -670,7 +658,7 @@
     },
     {
       "caller": "rust/policy-distribution/src/checks.rs",
-      "callee": "hint-publisher/templates/00-hint.prompt.md",
+      "callee": "hint-publisher/templates/hint-branch-README.md",
       "phase": "verification_plane",
       "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사"
     },
@@ -916,7 +904,7 @@
     },
     {
       "caller": "rust/policy-predicates/src/claims_hint.rs",
-      "callee": "hint-publisher/templates/00-hint.prompt.md",
+      "callee": "hint-publisher/templates/hint-branch-README.md",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
     },

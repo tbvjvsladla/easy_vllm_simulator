@@ -3160,7 +3160,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                 rs.add(
                     "HINT_MAP_ONLY_PROMOTION",
                     format!(
-                        "task_class='hint_map_only' → 지도 발행 통로. mode={mode_repr} verdict={verdict_repr} 는 **관측으로 게재**되며 baseline 승격은 막혀 있다. §3·§4 구성 사실은 hint-publisher hintlib.artifacts 의 면제불가 3슬롯이 그대로 집행하고, 본문 OBSERVATION-ONLY 마커는 hintlib.template 린트(00-hint.md)가 집행한다."
+                        "task_class='hint_map_only' → 지도 발행 통로. mode={mode_repr} verdict={verdict_repr} 는 **관측으로 게재**되며 baseline 승격은 막혀 있다."
                     ),
                 );
             }

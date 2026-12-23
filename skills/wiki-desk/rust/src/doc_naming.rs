@@ -8,7 +8,6 @@ use std::sync::LazyLock;
 
 pub const DATED_DOC_TYPES: [&str; 5] = ["plan", "devlog", "testlog", "request", "checklist"];
 pub const TOPIC_PATTERN: &str = r"^[A-Za-z0-9_.가-힣]+$";
-// hint-publisher lineage::prose_grammar_matches reads this declaration.
 #[rustfmt::skip]
 pub const DATED_DOC_PATTERN: &str = r"^(?<type>[a-z]+)_(?<hour>\d{8})(?:_\d{2}_\d{2})?_(?<topic>.+)\.md$";
 pub const REPORT_PATTERN: &str = r"^[a-z][a-z0-9]*_\d{8}_.+$";
