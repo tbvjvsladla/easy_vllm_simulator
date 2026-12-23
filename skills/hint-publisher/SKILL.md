@@ -1,233 +1,66 @@
 ---
 name: hint-publisher
-description: 검증된 서빙 지식을 **셀 1개 = 태그 1개**로 `hint/<vllm>/<model>/<arch>/q<quant>-len<n>-kv<dtype>[-<꼬리>]` 태그에 **저작·발행·배포**한다. 이름의 결정론부는 도구가 파생하고 꼬리는 발행 Agent 가 근거와 함께 적으며, 태그는 hint 브랜치 안내 커밋을 부모로 한 페이로드 커밋을 가리키므로 태그의 zip 이 곧 지도·서사·재현 키트다. "hint 태그 발행", "힌트 내보내기", "이 셀 발행하자", "이 레시피 배포하자", "카탈로그 갱신", "비슷한 hint 찾아줘" 같은 지시에 발동. 수신자(배포받은 코드에이전트)의 토큰노믹스가 목적이며, 저작은 메인과 single 서브(승인된 자기 셀 · 별도 hint 클론)·카탈로그는 메인 단독으로 원격 발행 태그에서 파생한다.
+description: 서빙 기록(성공·실패)을 `hint/<vllm>/<model>/<arch>/q<quant>-len<n>-kv<dtype>` 태그로 만들어 올리고, 태그 목록을 갱신하고, 비슷한 태그를 찾는다. "hint 발행해줘", "힌트 내보내기", "이 서빙 기록 남기자", "푸시해"(hint 초안을 만든 뒤), "카탈로그 갱신", "비슷한 hint 찾아줘" 같은 지시에 쓴다.
 ---
 
-# hint-publisher로 셀의 재현 근거 발행
+# hint-publisher
 
-> 정본 계약: `hints/HINT_ISSUANCE_CONTRACT.md`(v7, 규칙과 그 이유 · 차단 code 표 · 페이로드 형식) ·
-> 단일 진입: `scripts/hint.sh`(Rust crate `rust/` · 명령은 지워진 원본 `scripts/hint.py` 와 같다 · 명령별 인자 = `hint.sh <명령> --help` · 규칙과 그 이유 = 위 계약 · 이행 기록 `rust/PORTING.md`) ·
-> 설계: `docs/plan/plan_26092908`(v7 · §3 결정 · §4 계약) ← `docs/plan/plan_26092119`(v6) · 발동 게이트: `policy:HINT_TAG_ACTIVATION_GATE`
-> 새 동작의 정본은 **코드**다. 이 문서와 계약이 코드와 어긋나면 문서를 고친다.
-> 이 문서는 **언제 · 무엇을 · 어떤 순서로** 만 적는다. 규칙의 세부는 계약 절 번호로 가리킨다.
+서빙에 쓴 파일과 겪은 일을 태그 하나에 담아, 받은 사람이 자기 장비에 맞게 고쳐 띄우게 한다.
+진입점은 `bash skills/hint-publisher/scripts/hint.sh` 하나다(아래에서 `hint.sh`). 실행 파일이 없으면 `bash skills/hint-publisher/scripts/build_rust.sh`로 빌드한다. 인자는 `hint.sh <명령> --help`.
 
-## 0. 무엇을 위한 것인가
+## "발행해줘"
 
-배포받은 다른 코드에이전트가 **이미 뚫린 벽을 다시 탐색하지 않게** 하는 자료다. 에이전트 작업의 입력 토큰은 대부분 탐색이 먹으므로,
-벽의 순서와 값의 지위를 넘겨주는 것이 가장 큰 절약이다. 완제품이 아니라 **여정의 지도**다(계약 §1).
+1. 초안을 만든다. 설정 이름은 `output/<single|multi>/configs/<이름>.yaml`의 이름이다.
 
-**2026-09-21 재구성**(plan_26092119): 옛 발행기는 "무엇이 있는가" 만 검사하고 "무엇을 적어야 하는가" 를 구조로 갖지 않았다. 한 태그는
-zip 바이트의 25.6% 만 유효했고 결정적 핀은 zip 밖 태그 본문에만 있었으며, 다른 태그는 알려진 여정의 43% 만 싣고 사람이 재저작한 사실
-3건이 틀렸다. 그래서 다섯을 바꿨다: ① 계보 전체를 읽고 챕터별 기재 지시(PROMPT)를 채우는 서사 ② 실제로 쓰인 산출물만 ③ 도구가
-파생하는 이름 ④ 셀 1개 = 태그 1개의 단일 진입 ⑤ 이번 발행분만 보는 게이트. 과거 태그는 **건드리지 않는다**(리콜 금지).
+   ```bash
+   hint.sh make --config <이름> [--topology single|multi] [--plane docker|venv] [--failed]
+   ```
 
-**2026-09-29 v7**(plan_26092908 · v6 4태그 적대 검증 뒤 사용자 결정): v6 는 발행 파이프라인으로는 섰지만 받는 쪽이 믿고 따를 태그로는
-모자랐다. native 태그는 zip 만으로 재현되지 않았고, REFUTE 판정이 기계 표면에 없었고, FACT 블록 오기가 사실 검증을 지나갔고, 봉인된
-태그의 verify 가 시간에 따라 FAIL 로 바뀌었고, 셀마다 손작업이 붙었다. 그래서 ① 이름 = 결정론 `q·len·kv` + Agent 가 근거와 함께 적는 꼬리 +
-중복 시 `-t<YYMMDDHHMM>` ② native 도 Docker 와 같은 슬롯(실행되지 않은 파일은 파일 단위 `generated-unverified`) ③ 판정(PASS · REFUTE ·
-OBSERVATION-ONLY)의 기계 표면 · footer v2 ④ 페이로드 커밋의 부모 = hint 브랜치 **안내 커밋**(브랜치에 얹지 않는다) ⑤ 봉인 뒤 verify 는
-출처 변경을 INFO 로 ⑥ 손작업 제거(`refacts` · 시각 채택 · `--node` 자동 · 카탈로그 자동 커밋)로 바꿨다.
+   - 가장 최근 기록이 실패이거나 성공 기록이 없으면 멈춘다. 실패한 서빙을 남길 때 `--failed`를 준다.
+   - 마지막 줄 `DRAFT <폴더>`가 초안 위치다. `payload/`가 태그에 들어갈 것이다.
+   - `.claude/pii_terms.txt`가 없으면 점검이 막는다. 공개하면 안 되는 말을 사용자에게 물어 한 줄에 하나씩 적는다. 없으면 빈 파일을 둔다.
+2. `payload/README.md`와 `payload/JOURNEY.md`의 `<<작성: …>>` 자리를 모두 채운다. 짧게 쓴다.
+   - 여정: 막힌 곳, 버린 방법, 값의 이유. 근거가 불확실하면 그렇다고 적는다. 기억이 아니라 로그와 기록에서 본 것을 적는다.
+   - 이미 아는 차이: 받는 사람 장비에서 달라질 것을 한 줄씩. 실패면 왜 실패했는지도 적는다.
+3. `hint.sh check <폴더>`를 다시 부른다. 종료 코드 0은 통과, 1은 막힘, 2는 쓸 수 없는 입력이다.
+4. 사용자에게 이름, 결과, 파일 목록, 막힘·확인 못 함, 새 이름 단어, "없음"으로 적은 것을 보여 주고 올릴지 묻는다.
 
-**상태를 전이하지 않는다**. workflow.md 의 spine 밖에서, 다른 스킬이 만든 관측을 읽는다:
+막는 것은 다섯 가지다: `leak`(개인 값·키), `duplicate-name`, `missing-file`, `broken-settings`, `base-image`. 실패 태그는 뒤의 셋을 적어만 둔다. 점검은 형식 검색이라 모든 비밀을 찾지는 못하므로 파일 목록과 내용을 함께 본다.
+"확인 못 함"은 레지스트리나 원격에 닿지 못했다는 뜻이다. 원격 이름을 확인하지 못하면 올라가지 않는다.
 
-| 발행이 읽는 것 | 만드는 주체 |
-|---|---|
-| 서빙 관측(멀티 스모크의 `serve_proof_<cell>.json` · 스윕 `post_health` + 벤치 completed · lite raw/warm) | upstream `multinode_serve_smoke.sh` · `adversarial-benchmark` |
-| 트리플렛 · 런타임 패치(serve 시점 성립분) | `vllm-recipe-explorer` |
-| 빌드 레시피 · 빌드 패치 · 이미지 안 빌드 원장 · 서브 전달 목록(`slave_forward.sh`) | `upstream-version-watch` |
-| 측정(인증서 · bench_report · 스윕 · lite) | `adversarial-benchmark` |
-| 셀 문서(testlog · devlog)와 증거 포인터 | 작업 owner · `campaign_init.sh --evidence-add` |
-| 셀별 발행 사전승인(`hint_targets[].approval`) | `terraforming_node` `campaign_init.sh --hint-approve` |
+## "푸시해"
 
-## 1. 발동 — 셀 단위 · 제안(Y/N)
-
-**그 셀의 서빙·측정·문서 완료 후** — 셀 하나가 서빙(health 200 + 추론 1회)·측정(인증서 또는 bench_report)·문서(testlog·devlog) 발행을
-마친 뒤에만 그 셀의 hint 태그 발행을 **제안(Y/N)** 한다(**무인 자동 태깅 ✗**). 캠페인 셀은 선언 확인 팝업에서 승인된
-`hint_targets[].approval`(`campaign_init.sh --hint-approve`)이 그 Y/N 의 사전 기록이고, 캠페인 밖 발행은
-`hint.sh continue --approved-by/--approved-utc` 전사가 그 기록이다. 승인된 Y/N 뒤의 태그 push 는 에이전트 상시승인(2026-08-24)이고,
-브랜치 push(hint 브랜치 포함)는 발행에 속하지 않는다.
-
-- 발행은 캠페인 완주와 분리돼 있다(2026-09-08) — 셀이 끝나면 그 셀을 낸다. 제안 트리거는 recipe closer(`vllm-recipe-explorer`
-  `references/serving-closeout.md` ⑤)와 bump closer(`upstream-version-watch` §hint)가 든다. 파생 이름이 이미 원격에 있으면 새 태그가 아니다.
-- `approved_by` 는 페이로드로 복사된다 — 이름·연락처가 아니라 **역할과 발화 요지**를 전사한다.
-
-## 2. 한 셀 발행의 publish, 저작, 독립 사실 검증과 continue
+사용자가 말한 뒤에만 올린다. 스스로 올리지 않는다.
 
 ```bash
-# Rust 단일 CLI(빌드: bash skills/hint-publisher/scripts/build_rust.sh) · 저장소 루트에서 전체 경로로 부른다(서브 권한 = `bash skills/*` 접두 · plan_26121207)
-bash skills/hint-publisher/scripts/hint.sh name     --campaign <id> --cell <cell>                        # (선택) 기본 이름 · 축별 출처 · 꼬리 후보 미리보기 · 읽기 전용
-bash skills/hint-publisher/scripts/hint.sh publish  --campaign <id> --cell <cell> --generated-utc <UTC>  # 증거 → 이미지 탐침(기본) → 기본 이름으로 스캐폴드 → **정지**
-#   ── 저작: draft 의 `<<AGENT:` 줄을 PROMPT 지시대로 산문 · hint-event · 원문 발췌로 바꾼다 · 00 §0.9 이름 꼬리 → inputs/tail.json ──
-bash skills/hint-publisher/scripts/hint.sh excerpt  --draft <draft> --source <문서 stem|경로|artifacts 파일명|<도구>@<rev12>> [--lines a-b] [--numbered]  # 정규화 · 치환 후 원문(그대로 옮긴다 · --numbered = §L 번호)
-bash skills/hint-publisher/scripts/hint.sh refresh  --draft <draft>                                        # (선택) 00 §0.3 · §0.5 파생 요약을 draft 에 미리 채워 본다
-bash skills/hint-publisher/scripts/hint.sh lint     --draft <draft>                                        # 부수효과 0 · 반복 확인(0 이 될 때까지 · 꼬리 대조 포함)
-#   ── 독립 사실 검증: 저작자가 **아닌** Agent 가 산문과 FACT 블록을 출처와 대조해 <draft>/inputs/factcheck.json 을 쓴다 ──
-#      산문 지적(target: prose) = 저작자가 고치고 lint 0 · FACT 지적(target: fact) = 생산자(도구 · 증거)를 고친 뒤 ↓
-bash skills/hint-publisher/scripts/hint.sh refacts  --draft <draft>                                        # (FACT 지적이 있을 때) 같은 generated_utc 로 사실 재파생 · 산문 · 꼬리 · 보고 보존 · diff
-bash skills/hint-publisher/scripts/hint.sh continue --campaign <id> --cell <cell> --generated-utc <UTC>  # 승인 → 이름 확정 → 안내 커밋 → 린트 → 사실 검증 게이트 → 커밋 → 봉인 → push → 카탈로그(자동 커밋)
+hint.sh push <폴더> --approved "<사용자가 한 말 그대로>"
 ```
 
-- **publish** 는 셀 증거에서 발행 자격을 관측하고 기본 이름 · 계보 · 산출물 · 사실 블록을 파생해 스캐폴드한 뒤 **정지**한다(태그 · 브랜치 부수효과 0). **저작**은 발행 Agent 의 일이다. 산문 · 원문 발췌 · 이름 꼬리(`inputs/tail.json`)를 쓰고 사실 블록(`<!-- FACT -->`) · 03 부하 곡선 · 00 배너는 손대지 않는다. 단계별 상세는 `references/publish-procedure.md` 다.
-- **발행 전 독립 사실 검증**(필수 · 2026-09-22 S2 round 2, 린트 0 · 발췌 무결성 통과인 1차 재생 페이로드가 독립 검증에서 사실 오류 25건을
-  냈다: 인용이 원문과 같은가는 린터가 보지만 **주장이 원문과 맞는가**는 보지 못한다). 저작이 lint 0 에 이르면 **저작자가 아닌 Agent** 가
-  페이로드(00~03 산문 · hint-event · **FACT 블록**)의 사실 주장을 전부 뽑아 인용 출처(계보 문서 · 원장 · 로그 · 이미지 · 인증서)와 대조하고,
-  7부류(정의의 정본 = 코드 `template.FACTCHECK_CLASSES` · 저작 프롬프트 `templates/*.prompt.md`)를 **전부** 점검한 결과를 `<draft>/inputs/factcheck.json` 으로 남긴다. 항목마다 `target: prose|fact` 로 누가 고칠지 적는다.
-  산문(`prose`)은 저작자가 고치고(또는 주장을 빼고), FACT(`fact` · 기계 전사 · 편집 ✗)는 **지적만** 하고 생산자(증거 · 도구)를 고친 뒤
-  `hint.sh refacts` 로 재파생한다(v7 · 2026-09-29: "기계 전사는 오기 0" 전제가 D1 · N1 FACT 오기로 깨졌다. 부류 7 "기록된 것을
-  미관측이라 함" 은 FACT 도 대상이다). 항목을 `status: fixed` + `resolution` 으로 닫은 뒤 lint 를 다시 0 으로 만든다.
+- 태그 하나만 새로 만든다. 올린 태그는 고치지 않는다. 내용이 다르면 `make`로 새 이름을 받는다.
+- 중간에 끊기면 같은 명령을 다시 부른다. 원격에 같은 내용이 있으면 목록만 갱신한다.
+- 캠페인에서 `hint_targets[].approval`로 미리 승인한 셀은 `--approved` 대신 `--campaign <id> --cell <셀>`을 쓴다. 확인 못 한 것이 있으면 멈추므로 사용자에게 묻는다.
+- https 원격은 환경 변수나 `envs/.env`의 `GITHUB_TOKEN`을 쓴다. 토큰을 출력하거나 명령에 적지 않는다.
+- 작업 저장소에 원격이 없는 워커는 `envs/.env`의 `HINT_CLONE_DIR`(또는 `--hint-clone <폴더>`)에 있는 클론에서 올린다. 목록 갱신은 메인이 한다.
+- 두 대 묶음의 워커 노드는 발행하지 않는다.
 
-  `factcheck.json`(schema 1) = `{schema_version: 1, tag: <draft 태그>, author: <저작 Agent 역할>, checker: <검증 Agent 역할, author 와
-  달라야 한다>, checked_utc, claims_checked: <점검한 주장 수 ≥ 1>, classes_checked: [1,2,3,4,5,6,7], items: [{id, where: "<파일>:<줄|§절>",
-  claim, verdict: wrong|misleading|unsupported, class: 1..7(0 = 기타), truth, source, status: open|fixed|disputed, resolution,
-  target: prose|fact}]}`. 이 형식에서 저작자와 검증자는 역할 이름으로
-  적는다(사람 이름 ✗ · 00 메타에 실린다). continue 는 린트 0 뒤에 이 보고를 본다: 없음 `HINT_FACTCHECK_ABSENT` · 모양 결함(검증자 = 저작자 ·
-  7부류 누락 · 다른 태그 · fixed 인데 resolution 없음 등) `HINT_FACTCHECK_INVALID` · 판정 항목 중 `fixed` 가 아닌 것(open · disputed)
-  `HINT_FACTCHECK_OPEN`(`unsupported` 도 막는다. 근거 없는 단정은 수신자에게 오도와 같다). 막히면 **봉인 · 커밋 · ref 쓰기 0** 이다.
-  탈출구는 **사람 결정 하나**다. `continue --factcheck-waiver "<사람 발화 전사>"` 는 state.json · 00 메타 · `PAYLOAD.factcheck` 에
-  `사람 면제` 로 남는다(수신자가 사실 검증 게이트를 통과하지 않은 발행임을 사유코드대로 안다. 보고 없음 · 모양 결함 · 열린 지적 ·
-  에이전트가 스스로 면제하지 않는다). 면제 전사가 빈칸 · 자리표시 · 여러
-  줄이면 부수효과 전에 `HINT_FACTCHECK_WAIVER_INVALID` 로 거부한다(계약 §6.7).
-- **continue** 는 ① 승인(부수효과 0, 없으면 `HINT_APPROVAL_ABSENT` 로 멈추고 어느 ref 도 움직이지 않는다) · push 까지 가는 실행이면
-  중앙 권위 선언(§6 · 없으면 `HINT_PUSH_CENTRAL_AUTHORITY_ABSENT` · 부수효과 0) → ② **이름 확정**(커밋 전 · draft 안만 쓴다): `tail.json`
-  형식 · 뜻 · 근거 대조(`HINT_TAIL_*`) → 기본 이름 + 꼬리 → 로컬 · 원격에 같은 이름이 있으면 끝에 `-t<YYMMDDHHMM>`(publish 의 generated_utc
-  를 KST 로 · 결정론) → 그래도 있으면 차단 → 페이로드 파일 전체의 태그 문자열 갱신 → ③ **안내 커밋 조회**(원격 `refs/heads/hint` tip 을
-  ls-remote 로 **읽기만** · 형식 마커 ≠ v7 = `HINT_BRANCH_FORMAT_MISMATCH` · 조회 실패 = 차단) → ④ 사실 갱신 · 린트 · **사실 검증 게이트** ·
-  PROMPT 봉인(저작 자기점검 주석도 지운다) · 봉인 출처 스냅샷(`LINEAGE.json` `sealed_sources`) · 봉인 뒤 린트 → ⑤ 게이트 · footer 바인딩
-  확인 → 페이로드 커밋(부모 = 안내 커밋 · 합성 신원 · 주입 시각 · **ref 이동 0**, 로컬 `hint` 브랜치도 움직이지 않는다) → ⑥ promotion_target
-  기록 → ⑦ 봉인(footer v2 · 봉인 직전 원격 재조회) · 이 태그 1개 로컬 검증 → ⑧ push(정확한 refspec 1개) · 원격 SHA 대조 → ⑨ 카탈로그 파생 +
-  **두 경로(`HINTS.md` · `hints/index.json`)만 자동 커밋**(메시지 `chore(hint): 카탈로그 파생 — <태그> 발행 반영` · 추적 파일에 다른 변경이
-  있으면 커밋하지 않고 경고 · 훅 우회 ✗) · 캠페인 publish 위상 순이다(계약 §6). 각 단계는 `state.json` 에 남아 **재실행은 멱등**이고
-  (같은 입력 = 같은 이름 · 같은 커밋), 커밋 시각은 첫 커밋 때 적은 값을 다시 쓴다.
-- **refacts**(FACT 지적 뒤 사실 재파생) · **캠페인 밖 발행 기록 재생**(`publish --publication <topic> --replay`) · **멈춰 확인**(`continue --no-push`)의 절차는 `references/publish-procedure.md` 다.
-
-## 3. 명령 일람
-
-| 명령 | 부수효과 | 게이트 | 요지 |
-|---|---|---|---|
-| `publish` | draft(캠페인 모드는 셀 발행 기록 · work-manifest 도 · 측정 도구 스냅샷 `inputs/sources/`) · 시작하지 않는 컨테이너 create/rm(탐침 · 기본) | — (사전 확인만) | `--campaign/--cell` 또는 `--publication <topic> --replay` · `--generated-utc` · `--lineage-add PATH=REASON`(끊긴 계보 사람 보충) · `--docker-read-only`(이미지 탐침 ✗, 이미지 안 원장 · 패치 사본은 관측 실패로 기재). 이미지 탐침은 기본이며 create(`--pull never`)·cp·rm 만 쓴다(run/start ✗). 나머지 플래그는 `--help` |
-| `continue` | draft 안 이름 확정 · 페이로드 커밋 오브젝트(부모 = 안내 커밋 · ref 이동 ✗) · 태그 · push · 카탈로그 파생 + 두 경로 자동 커밋 · 캠페인 위상 | `hint_finalize` · `hint_push` · push 까지 가면 중앙 권위 선언(D8) · 발행 전 독립 사실 검증(`inputs/factcheck.json`) · 꼬리 근거 대조(`inputs/tail.json`) | `--draft` 또는 `--campaign/--cell [--node]` · `--remote`(기본 origin · 안내 커밋도 여기서 읽는다) · `--no-push` · `--guide-commit SHA`(`--no-push` 전용 · 오프라인 재생) · 캠페인 밖 `--approved-by/--approved-utc` · 사람 면제 `--factcheck-waiver "<발화 전사>"` |
-| `lint` | 0(사본에서 파생 블록 반영 후 판정) | — | `--json` · rc 1 = 결함 있음 · 텍스트 출력 끝에 사실 검증 보고 상태(게이트 판정 미리 보기) |
-| `refresh` | draft 안 00 §0.3 · §0.5 파생 블록만 | — | 저작 중 파생 요약 미리 보기(lint 는 여전히 사본을 refresh 해 판정) · 커밋 뒤 거부(`HINT_DRAFT_ALREADY_COMMITTED`) |
-| `refacts` | draft 안(FACT · PAYLOAD · LINEAGE · PROVENANCE · template_facts) | — | 같은 `generated_utc` 로 사실 재파생 · 저작 산문 · `tail.json` · `factcheck.json` 보존 · 바뀐 FACT diff · `--docker-read-only` · 커밋 뒤 거부 |
-| `excerpt` | 0 | — | 린터가 대조하는 **정규화 · 치환 후 원문** 출력 · `--numbered` 는 줄마다 `L<n>` 번호를 보여 준다(비-마크다운 발췌 머리 `§L<a>-<b>` 의 번호) · 플래그는 `--help` |
-| `name` | 0 | — | 기본 이름(결정론부) · 세그먼트 · 축별 출처 · 빌드 입력 · 꼬리 후보(강제 ✗)(`--json`) |
-| `verify --tag T` | 0 | `hint_verify` | 이 태그 1개 · 로컬 봉인 검증(서사 린트 포함 → 봉인한 draft 필요 · `--draft`) · 봉인 뒤 출처 문서가 바뀌어 생긴 출처 의존 린트는 `INFO: 출처 변경됨(봉인 뒤)` 로 보고(FAIL ✗ · 구조 검사는 그대로 FAIL) |
-| `push --tag T` | `--apply` 때만 원격 쓰기 | `hint_push` · 중앙 권위 선언(D8) | 정확한 태그 1개 · 기본 dry-run(실패 안 삼킴) · 카탈로그 · 위상은 하지 않는다(continue 가 한다) |
-| `catalog derive` | `hints/index.json` · `HINTS.md` | 중앙 권위 선언 | `--record-missing`(로컬 오브젝트 없는 원격 태그를 정직한 행으로 · rc 0) · `--allow-empty`(원격 hint 태그 0건을 정상으로 선언) · 나머지 플래그는 `--help` |
-| `match` | 0 | — | 수신자 근-미스 발견 · gitless(`hints/index.json` 만) · 정규화 슬러그 + `base_model` · 결정론부로 1차 매칭(꼬리 뜻은 보조) |
-| `branch-transition` | 원격 `refs/heads/hint` 1개(exact refspec · non-force) · 로컬 `hint` | 사람 승인 전사 필수(`--approved-by` · `--approved-utc`) · 메인(`hints/.central_authority`) · ssh 키만(https·http 원격 = `_SSH_ONLY` · 선언 없음 = `_MAIN_ONLY` · 원격 조회 전) | **형식 전환 때만**, 원격 hint tip 위에 이 발행기 형식(v7)의 안내 커밋(README 하나 · 첫 줄 `<!-- hint-branch-format: v7 -->`)을 얹고 민다 · 태그 · 카탈로그 · 코드 워크트리 ✗ · 더 새 형식이면 거부(`_DOWNGRADE`) · 태그 없는 페이로드 커밋을 고아로 만들면 거부(`_ORPHAN_PAYLOAD`) |
-| `--self-test` | 0(격리 임시 저장소) | — | 전 모듈 자체검사 + 파서 + 격리 E2E(라이브 태그 · 브랜치 · 캠페인 비의존) |
-
-전역 `--repo R` 은 **서브명령 앞**에 둔다(2026-09-12: 인자 순서가 틀린 호출이 한 번도 성공한 적 없었다). 게이트 거부는 게이트 JSON 을
-stdout 에 그대로 내고 그 종료코드로 끝난다(게이트를 실행하지 못하면 같은 모양의 포장 JSON · exit 2). 그 밖의 실패는 `HINT_*` code 와
-처방(remedy)을 stderr 에 낸다. 판정은 code 로만 한다.
-
-## 4. 무엇이 실리나
-
-페이로드는 `README.md` · `00-hint.md`(지도, 먼저 읽는다) · `01-artifacts.md` · `02-narrative.md` · `03-benchmark.md`(lite-only 셀은 싣지 않는다) · `PAYLOAD.json` · `LINEAGE.json` · `PROVENANCE.json` · `artifacts/<slot>/…` 이다. 결손은 차단이 아니라 **기재**다(`PAYLOAD.missing[]`), 부재로 막는 자리는 닫힌 목록이고 그 밖의 차단은 양성 검출이다(계약 §3.1 표 · §5 표). 슬롯 · 검증 표지 · 판정 표면 · 결손 규칙 상세는 `references/payload-contents.md` 다.
-
-## 5. 이름 — 결정론부는 입력하지 않고, 꼬리는 근거와 함께 적는다 (v7)
-
-`hint/<vllm>/<model>/<arch>/q<quant>-len<n>-kv<dtype>[-<꼬리>][-t<YYMMDDHHMM>]`, 결정론부는 도구가 파생하고(어휘 `hints/vocab.json`), **꼬리**는 발행 Agent 가 `tail.json` 에 토큰 · 뜻 · 근거로 적는다. continue 는 거짓 꼬리만 막는다(`HINT_TAIL_*`). 각 세그먼트의 뜻 · 꼬리 형식 · 충돌 처리는 `references/naming.md` 이고 정의 전체는 계약 §4 다.
-
-## 6. 권한 — 누가 어느 원격의 카탈로그를 소유하는가
-
-카탈로그 갱신(`catalog derive` · continue 의 마지막 파생)은 `hints/.central_authority`(**비추적**) 가 있는 체크아웃만 한다. 마커는
-자격증명이 아니라 **역할 선언**이다 — 배포본에 실려 복사되면 안 되므로 각 저장소가 자기 원격에 대해 스스로 선언한다:
+## 목록과 찾기
 
 ```bash
-printf '%s\n' '이 체크아웃이 자기 원격의 hint 색인·배포 권위다.' > hints/.central_authority
+hint.sh catalog derive [--remote <원격>] [--generated-kst <시각>]
+hint.sh match --vllm <V> --model <M> [--arch <A>] [--include-other] [--json]
 ```
 
-선언은 권한이자 책임이다(그 원격의 `index.json`·`HINTS.md` 정합을 떠안는다). 상류에 기여하는 입장이면 선언하지 말고 `continue --no-push`
-로 로컬 태그까지만 만들어 상류에 전달한다 — **선언이 없는 체크아웃은 push 하지 않는다**(옛 D8 · 2026-08-20: 봉인은 분산, 색인·배포는
-중앙). 도구가 이것을 집행한다 — 선언이 없으면 push 까지 가는 `continue` 와 단독 `push` 는 **커밋·봉인 전에**
-`HINT_PUSH_CENTRAL_AUTHORITY_ABSENT` 로 멈춘다(2026-09-22 통합에서 옛 hint_tag push 게이트 복원 · 부수효과 0). ⚠ 어느 쪽도 아니면 우회하지 말고 어느 쪽인지부터 정하라 — 맨 `git tag -a` + `git push` 로 만든 태그는 증거
-footer 도 페이로드 형식도 없고, 카탈로그는 원격 태그에서 파생되므로 그런 태그도 목록에 들어간다(정문으로 가라).
+`catalog derive`는 `hints/.central_authority`가 있는 메인에서만 원격 태그로 `hints/index.json`과 `HINTS.md`를 다시 만든다. 받지 않은 태그가 있으면 출력하는 `git fetch` 명령을 실행하고 다시 부른다. `push`는 메인이면 목록까지 갱신한다.
 
-**역할 분리(2026-10-11 · plan_26101104)** — push 는 `hints/.push_authority`(태그 push 역할) **또는** `hints/.central_authority`(카탈로그
-권위)로 열린다. 카탈로그 파생은 central 만 연다. push 역할만 있는 체크아웃(single 서브)의 `continue` 는 push · 원격 SHA 대조까지 하고
-카탈로그 단계를 **건너뛰며** draft state 에 `catalog.skipped = push-role-only` 로 남긴다(침묵 ✗). 워크스페이스 git 에 원격이 없으면
-`continue --hint-clone <HINT_CLONE_DIR>` 로 **별도 hint 클론**을 git 연산 저장소로 준다 — 페이로드 커밋 · 봉인 · 로컬 검증 · push · 원격
-대조 · 이름공간 조회는 클론에서, 증거 · 게이트 · 출처 린트 · PII 리터럴 · 토큰은 워크스페이스에서 읽는다(`core.set_aux_root`).
+## hint 브랜치 안내문
 
-## 7. 경계
+원격 `hint` 브랜치에는 `templates/hint-branch-README.md`가 `README.md` 하나로 있다. 태그 커밋의 부모다. 틀을 바꾼 뒤 **사용자 승인을 받아** 다음처럼 올린다. 강제 푸시는 하지 않는다.
 
-- **무인 자동 태깅 ✗** — 승인 기록 없이는 어느 ref 도 움직이지 않는다(§1).
-- **발행 주체 = 메인 + single 서브**(2026-10-11 · 계약 §6.6) — single 서브(a2a-agent)는 메인 선언이 승인해 파생 선언으로 운반된
-  **자기 셀만** 워크스페이스 git 밖 **별도 hint 클론**에서 태그 1개로 push 하고(장착 = terraforming_node §2.5.1), 카탈로그 단계는
-  건너뛰고 testlog(승인 출처·태그·원격 SHA·엔진 리비전)로 보고한다. 발행 전에 자기 캠페인 인스턴스에 셀 입력을 만든다 —
-  `campaign_init.sh --cell-materialize <셀>`(+ 측정 뒤 `--cell-set`) · 없으면 셀 config · lockset · 셀 상태가 결손으로 실린다(2026-10-16 plan_26101622 F1). 멀티 서브(Ray 워커)는 발행하지 않는다. **카탈로그 파생은
-  메인 단독**(`hints/.central_authority`)이다 — 서브의 testlog 를 회수해 승인 출처를 대조한 뒤 메인이 `catalog derive` 한다.
-- **태그는 불변 · 리콜 금지** — 발행 후 이름 · 본문을 고치지 않고, 원격의 과거 태그는 판정 · 교정 · 삭제하지 않는다. 개정은 새 태그로만.
-- **게이트 = 이번 발행분만** — verify · push 는 이 태그 1개만 본다. 과거 · 타 PC 태그의 결함은 신규 발행을 막지 않는다(계약 §6.3).
-- **push = 정확한 태그 1개**(`refs/tags/<그 태그>` · `--tags` ✗ · glob ✗ · `--no-follow-tags`). **hint 브랜치 push 는 발행에 속하지 않는다** —
-  발행은 안내 커밋을 **읽기만** 하고 브랜치를 밀지도 로컬 `hint` 를 움직이지도 않는다. 브랜치가 움직이는 것은 페이로드 **형식 전환** 때
-  `hint.sh branch-transition`(사람 승인 전사 · exact refspec · non-force)뿐이다. 태그 push 의 메인 정식 원격은 `origin`(https · PAT =
-  `envs/.env` 의 `GITHUB_TOKEN` 또는 같은 이름의 환경변수)이고 ssh · 로컬 원격 태그 push 는 토큰 불요다. 브랜치 push(`branch-transition`)는
-  메인에서 ssh 키로만 하고 PAT 를 쓰지 않는다(policy:ENV_SECRET_KEY_LEDGER C3 · 계약 §6.2 · §6.5).
-- **카탈로그는 손으로 쓰지 않는다** — 진실원천은 `git ls-remote`. 조회 실패 = 캐시로 대체하지 않고 중단. `HINTS.md` 는 마커 구간만 생성물이고 구간 밖은 사람 서사(파생기가 건드리지 않는다).
-- **손 JSON 0** — identity · runtime · pii · promotion_target 은 도구가 쓴다. `state.json` 도 손으로 고치지 않는다. 예외는 하나 —
-  `inputs/factcheck.json` 은 **검증 Agent** 가 쓰는 보고다(저작자가 대신 쓰지 않는다 · 도구는 모양과 열린 항목만 판정한다).
-- **사실 검증 면제는 사람 결정만** — `--factcheck-waiver` 에는 사람 발화 전사만 넣는다(승인 전사와 같은 규율). 면제는 배포 본문에 남는다.
-- **hint 브랜치를 체크아웃하지 않는다** — 배관만 쓴다(브랜치 전환이 산출물을 파괴한 실측 이력). hint 브랜치는 산출물이라 `sync_branches` 대상이
-  아니다. 커밋 author/committer 와 tagger 는 **합성 신원**이고 실명 override 경로는 없다(카탈로그 자동 커밋은 코드 브랜치의 도구 커밋이라
-  운영자 git 신원이다 · Co-Authored-By 줄 없음).
-- **native 태그** — `-bare` 셀도 Docker 셀과 같은 슬롯 구조이며, 실행되지 않은 파일은 파일 단위로 `generated-unverified` 다(수신자가 검증된
-  것으로 오인하지 않게 세 자리 표시 + 00 머리 요약). 신호 부재를 native 로 추론하지 않는다(평면 판정 불가 = `HINT_PLANE_UNDERIVABLE`).
-- **시각은 주입만**(`--generated-utc` · `--generated-kst`) — 벽시계 ✗.
-
-## 8. 알려진 한계
-
-- native 평면은 serve proof producer 가 평면을 명시할 때만 판정된다(D-d · 2026-09-23 해소), 신호가 없으면 `HINT_PLANE_UNDERIVABLE`(fail-closed 유지).
-- 서브에서만 잰 셀은 메인이 관측을 볼 수 없어 `HINT_QUALIFICATION_UNOBSERVED` 로 막힌다(D-e · 열린 설계), cluster 셀은 메인이 관측한다.
-- 두 번째 마디가 10 인 4마디 vLLM 릴리스 이름은 사설 IPv4 패턴에 걸려 `HINT_TAG_NAME_PII` 로 먼저 막힌다(스캐너 체계 변경은 사람 결정).
-- 단독 verify · push 는 봉인한 draft 가 있어야 한다(`HINT_LINT_DRAFT_ABSENT`) · 스캐폴드된 draft 가 있는 셀을 다른 시각으로 다시 publish 하면
-  `HINT_PUBLICATION_TIME_BOUND`(스캐폴드 전에 멈춘 publish 는 묶인 시각을 채택한다) · 재생 draft 의 continue 는 옛 발행 기록의 promotion_target 을
-  새 태그로 다시 적는다.
-- 꼬리는 자유 기재라 같은 셀을 PC · Agent 마다 다른 꼬리로 부를 수 있다(검색 분산 · plan_26092908 R1), 결정론부 매칭이 1차다.
-- v7 이전(마커 없는) 안내 커밋 위에서는 발행이 `HINT_BRANCH_FORMAT_MISMATCH` 로 막힌다. 처방은 `branch-transition`(사람 승인)뿐이다.
-- 전체 목록과 사유는 계약 §10.
-
-## 9. 이력
-
-- 2026-08-20 `upstream-version-watch` 에서 스킬로 승격(`plan_26082009`) · 2026-09-01 태그가 hint 브랜치 페이로드 커밋을 가리키게 전환 ·
-  감사 `audit_26090106`(21건)·`audit_26090118`·`audit_26090708`.
-- 2026-09-22 S2 round 2(`plan_26092119`): 오프라인 재생 채점(여정 91.6 · 체크리스트 86.1 · 오도 바이트 12.7KB · 사실 오류 25건)의
-  처방, 발행 전 독립 사실 검증 게이트(7부류) · 템플릿 저작 자기점검 · `refresh` · 발췌 출처 정규화(`\n` 줄 · `\r` · ANSI) · 비-마크다운
-  `§L<a>-<b>` · NIC 장치 이름 치환 · brief 수치 대조 · declared-requirement 근거(W id 또는 artifacts 헤더) · 3.5 비교 규칙 = 인증서 소프트 지문 ·
-  사실 블록(이벤트 타임라인 · 현행 full 정의 · HF revision · 드라이버 · 결과 출처 범례 · 선택 리비전 · 측정 뒤 재생성 파일).
-  같은 날 적대 리뷰 정정: 최상위 interconnect(두 노드 공통)의 NIC 이름 = `<nic:cluster>`(1판 `<nic:main>` 은 서브 로그 줄을 오귀속) ·
-  declared-requirement 의 artifacts 근거에서 트리플렛(값을 선언한 파일 자신) 제외 · brief 수치 허용 집합에서 파생 블록(저작자 hint-event) 제외 ·
-  기동 시도 묶음은 원장 kind 정확 일치(`budget_declare_rejected` 는 시도가 아니다 · 사살 · 트립은 닫힘과 따로).
-  같은 날 통합 정정: `--docker-probe` 도움말 = 이미지 원장도 create+cp 로 읽는다(옛 "원장 cat 관측 실패" 는 경로가 바뀐 뒤 거짓) ·
-  빈 이벤트 타임라인 사실 블록 = "원장 부재와 행 0 을 구분하지 않는다"(evidence 는 둘 다 `[]`, 옛 "evidence 가 가른다" 는 오도) ·
-  사람 면제 문구 = 사유코드대로(보고 없음 · 모양 결함 · 열린 지적) · `HINT_FACTCHECK_WAIVER_INVALID` 명기.
-- 2026-09-22 S2 round 3(`plan_26092119` · 2차 채점: 여정 가중 92.5/91.1 · 체크리스트 91.7/94.4 · 오도 바이트 1,112B · 사후 사실 오류 7 ·
-  패치 판정 7/9 미관측, publish 가 이미지를 탐침하지 않았다): **이미지 탐침 = publish 기본**(시작하지 않는 컨테이너 create · cp · rm ·
-  `--docker-read-only` 가 끈다 · `--docker-probe` = no-op 옛 이름 · 정책 자체검사 docker 계약도 같은 모양으로) · `excerpt --numbered`(§L 번호) ·
-  발췌 출처에 측정 도구 스냅샷(`<도구>@<rev12>` = draft `inputs/sources/` · LINEAGE 등재분만) · 새 사실 블록(01 §1.4 측정 env 관측 · 01 §1.5
-  노드별 접기 · 03 §3.4 측정 도구 원문 · 00 §0.4 vLLM 버전 문자열마다 생산자 · attestation 범위 줄 · 01 §1.1 복수 리비전(compose 포함) ·
-  싣지 않은 파일 · 패치별 판정 근거 · 빌드 층 CreatedAt 창) · PROMPT(3.5 acceptance length = 출력(비로 비교) · spec 켜짐/꺼짐 = 조건 ·
-  이전 측정 레벨 전부 나란히 · 0.2/2.5 버티는 기전 대 실패 기전 + 지위 · 2.4 교정 묶음 항목 id · 현재지위 = 원래 주장의 지위).
-  같은 날 적대 리뷰 정정: 스냅샷은 LINEAGE origin(`git show <rev>:<경로>`)과 바이트 동일할 때만 발췌 출처(`HINT_EXCERPT_SNAPSHOT_DRIFT` ·
-  `_UNVERIFIABLE`, 스냅샷 파일을 고친 발췌가 통과하던 구멍) · 01 §1.5 노드 접기 = Ray 가 접은 줄(`[repeated Nx across cluster]`)은 '한쪽만
-  관측' 으로 다른 쪽 부재를 단언하지 않는다(태그2 라이브 6키 오도) · 같음 = 값 집합 · 0.2 vLLM 행이 0.4 의 생산자를 가리킨다(같은 값일 때만) ·
-  도구 스냅샷 다음 변경 없음 = `관측 없음`(변경 없음 단언 ✗) · publish 저작 안내 = 스냅샷 토큰 · `--numbered` · 탐침 규칙은 artifacts
-  실행기 하나(hint.py 가 한 벌 더 적던 규칙은 `--network none` 을 빠뜨렸다).
-  같은 날 통합 정정: 측정 기록 행(`measurement`)은 기동 시도가 아니다(01 §1.4 · 02 §2.2 시도 표에 노드 '미관측' 가짜 시도가 섰다) ·
-  꼬리 캡처 로그(생산자 `log_window` · 태그2 = 전부 tail-800)의 한쪽 관측은 다른 쪽 부재를 단언하지 않는다(01 §1.4 로그 창 주 · 01 §1.5
-  판정) · 도구 스냅샷 `다음 변경` = 생산자 `next_rev_basis` 그대로('변경 없음' 과 '후손 아님' 을 가른다) · 배포 문구의 내부 좌표 제거
-  (`facts.measurement_env_observed` → 01 §1.4 표 · PAYLOAD.json · 결손 뜻의 '코드맵' 좌표) · 미관측 패치의 처방 = `--docker-read-only`
-  를 빼고 다시(no-op 옛 플래그를 처방으로 적지 않는다).
-- **2026-09-29 v7**(`plan_26092908` · v6 4태그 적대 검증 · 블라인드 수신자 3 · 세션 채굴 2 · 구조 감사 1 → 사용자 결정 U1~U9): 이름 =
-  결정론 `q·len·kv` + 근거 붙은 꼬리(`tail.json` · 형식 · 뜻 · 근거 대조) + 중복 시 `-t<YYMMDDHHMM>` · native 구조 통일(파일 단위
-  verification · generated_by · relevance · 세 자리 일치) · 판정 기계 표면(`measurement.verdict` · 판정 행 · 배너 · 카탈로그 판정 열) ·
-  footer v2(`bench_ref` · `bench_kind`) · 드라이버 등 호스트 사실 = 관측 > 선언(충돌 병기) · 사실 검증이 FACT 도(`target`) · `refacts` ·
-  페이로드 커밋 부모 = 안내 커밋(형식 마커 · 브랜치에 얹지 않음 · `branch-transition` 만 브랜치 push) · 봉인 뒤 verify 출처 변경 = INFO ·
-  LINEAGE 요약/전체 분리 · 거부된 publish 의 시각 채택 · `--node` 자동 · 카탈로그 자동 커밋 · 인증서 이음매(explicit ∧ PASS 만 인증서 ·
-  나머지는 bench_report 판정 표 교차검증, completion_gate).
-- 2026-09-22 재구성(`plan_26092119` S1–S5): 옛 CLI(`hint_tag`·`hint_collect`·`hint_branch`·`hint_catalog`·`bootstrap_families`)와
-  family 색인(`families.json`)·옛 본문 템플릿을 **shim 없이** 제거하고 단일 진입 `hint.py` + `hintlib/` 로 옮겼다. 옛 린터 L1–L5 는 공허 검사가
-  섞여 있어 폐기하고 PROMPT 템플릿 린터로 대체했다. **템플릿만으로는 아무것도 보장되지 않는다. 집행되는 검사만 지켜진다**(2026-08-20
-  실측: 49/49 태그 헤딩 0개).
+```bash
+git fetch origin refs/heads/hint
+blob=$(git hash-object -w skills/hint-publisher/templates/hint-branch-README.md)
+tree=$(printf '100644 blob %s\tREADME.md\n' "$blob" | git mktree)
+export GIT_AUTHOR_NAME=easy-vllm-simulator GIT_AUTHOR_EMAIL=hints@easy-vllm.invalid
+export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
+git push origin "$(git commit-tree "$tree" -p FETCH_HEAD -m 'hint guide')":refs/heads/hint
+```
