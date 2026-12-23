@@ -105,12 +105,13 @@ arch·recipe 의 모양이 다릅니다.
 에 있습니다.
 
 <!-- HINTS:BEGIN derived — `hint.sh catalog derive` 가 이 구간만 다시 쓴다(손으로 고치지 마라 · 구간 밖은 사람이 쓰는 서사다) -->
-> 원격 `origin` 의 발행 태그 **102건** · 모델 21종에서 파생 · 생성 `2026-12-24T07:12:32` KST.
+> 원격 `origin` 의 발행 태그 **103건** · 모델 21종에서 파생 · 생성 `2026-12-24T08:53:30` KST.
 
-### `qwen3-4b` (10)
+### `qwen3-4b` (11)
 
 | 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
 |---|---|---|---|---|---|
+| `hint/0.35.0/qwen3-4b/gb10-1g1n-main-native/qbf16-len32768-kvauto-t2612240846` | gb10-1g1n-main-native | 0.35.0 | lite(기동 가능) | lite | — |
 | `hint/0.35.0/qwen3-4b/gb10-1g1n-main-native/qbf16-len32768-kvauto` | gb10-1g1n-main-native | 0.35.0 | lite(기동 가능) | lite | — |
 | `hint/0.35.0/qwen3-4b/gb10-1g1n-main-native-bare/qbf16-len32768-kvauto` | gb10-1g1n-main-native-bare | 0.35.0 | lite(기동 가능) | lite | — |
 | `hint/0.26.0/qwen3-4b/gb10-1g1n-sub-native/qbf16-len32768-kvturboquant4bitnc` | gb10-1g1n-sub-native | 0.26.0 | PASS | full | HINT_MISSING_BUILD_LEDGER · HINT_MISSING_RESOLVE |
