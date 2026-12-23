@@ -1,0 +1,27 @@
+{
+  "cell_grade": "lite",
+  "identity": {
+    "base_model": "Qwen/Qwen3-4B-Base",
+    "config": "qwen3-4b-e2e-v035",
+    "hw": "NVIDIA GB10",
+    "model": "qwen3-4b",
+    "plane": "venv",
+    "topology": "single",
+    "vllm": "0.35.0"
+  },
+  "measurement_config": {
+    "bench_mode": "lite",
+    "source": "output/single/benchlog/lite_publish/qwen3-4b-e2e-v035_20261223T171020Z/lite_warm_qwen3-4b-e2e-v035.json"
+  },
+  "missing": [],
+  "result": "서빙 성공",
+  "summary": "qwen3-4b 를 vLLM 0.35.0 로 NVIDIA GB10 1대(venv)에서 띄운 기록: 서빙 성공.",
+  "values": {
+    "default_track": "wheel",
+    "ngc_base.image": "nvcr.io/nvidia/pytorch:26.09-py3",
+    "requirements.source": "https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0-cp38-abi3-manylinux_2_28_aarch64.whl",
+    "torch.pin": "2.14.0",
+    "vllm_version": "0.35.0",
+    "wheel.wheel_url": "https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0-cp38-abi3-manylinux_2_28_aarch64.whl"
+  }
+}
