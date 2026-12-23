@@ -614,3 +614,6 @@ terraforming_node	status	event	level_exceeded	relay 원장 사건: 서브의 보
 terraforming_node	status	state	ERROR	AGY 도구 실행 단계 오류	fixed	-	skills/terraforming_node/rust-main/src/native_probes.rs	-
 terraforming_node	status	status	SUCCESS	AGY 결과 이벤트의 정상 종료	fixed	-	skills/terraforming_node/rust-main/src/provider_agy.rs	-
 terraforming_node	verdict	verdict	n/a	해당 호스트에 관측 평면이 없어 적용하지 않음	fixed	-	skills/terraforming_node/rust/checks/host_safety_contract.rs	-
+terraforming_node	status	status	not_run	업무 측정과 분리된 정책 검사를 실행하지 않음	fixed	-	skills/terraforming_node/rust-main/src/bootstrap_canary.rs	-
+terraforming_node	status	state	SUCCESS	agy 도구 단계가 정상 종료됨	fixed	-	skills/terraforming_node/rust-main/src/selftests/bootstrap_permissions.rs	-
+terraforming_node	verdict	outcome	pass	개별 권한 검사 항목이 통과함	fixed	-	skills/terraforming_node/rust/src/permission_measurement.rs	-
