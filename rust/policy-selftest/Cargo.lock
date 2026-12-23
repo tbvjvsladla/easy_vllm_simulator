@@ -259,14 +259,12 @@ dependencies = [
 
 [[package]]
 name = "hint-publisher"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agent-runtime-support",
  "clap",
  "fancy-regex",
- "ring",
  "role-contract",
- "wiki-desk",
 ]
 
 [[package]]
@@ -416,7 +414,6 @@ dependencies = [
  "clap",
  "fancy-regex",
  "glob",
- "hint-publisher",
  "libc",
  "policy-audit",
  "policy-distribution",
@@ -585,7 +582,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
- "serde_derive",
 ]
 
 [[package]]
@@ -667,12 +663,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tinyvec"
-version = "1.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
-
-[[package]]
 name = "toml"
 version = "1.2.1+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -714,15 +704,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "unicode-normalization"
-version = "0.1.26"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
-dependencies = [
- "tinyvec",
-]
 
 [[package]]
 name = "untrusted"
@@ -803,19 +784,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171"
 dependencies = [
  "rustls-pki-types",
-]
-
-[[package]]
-name = "wiki-desk"
-version = "0.1.0"
-dependencies = [
- "agent-runtime-support",
- "base64",
- "fancy-regex",
- "libc",
- "serde",
- "sha2",
- "unicode-normalization",
 ]
 
 [[package]]

@@ -5,14 +5,11 @@
 //!
 //! | owner | library (path dependency) | original Python |
 //! |---|---|---|
-//! | hint reader | `hintlib::render_bench_section` (`skills/hint-publisher/rust`) | `render_bench_section.py` |
+//! | report reader | `crate::render_bench_section` | `render_bench_section.py` |
 //! | evidence publisher | `policy_publisher` (`rust/policy-publisher`) | `evidence_publisher.py` |
 //! | completion gate | `policy_gate::completion_gate` (`rust/policy-gate`) | `completion_gate.py` |
 //!
-//! This module used to start one Python interpreter (`owner_bridge.py`, a closed-operation socket session) because the
-//! hint reader had not been ported. The reader is now the hint-publisher crate's own port, so the verifiers no longer
-//! start Python and no longer require any `.py` file of the owners to exist (plan_26111615 pass 3). A reader exception
-//! keeps its class (`BenchSectionFailure`, or the Python built-in the original lets through) and message; the class is
+//! No interpreter is started and no `.py` file of the owners is required. A reader exception keeps its class (`BenchSectionFailure`, or the Python built-in the original lets through) and message; the class is
 //! shown qualified the way a traceback would print it for the module name the original verifier imported it under.
 //!
 //! Every call is a real call: results are never cached or shared between callers.
@@ -22,10 +19,8 @@ use crate::campaign_record::{record_int, record_text, CampaignField};
 use crate::conformance::Raised;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
+use crate::render_bench_section::{self as rbs, ReaderError, J};
 use agent_runtime_support::json::wire::Record;
-use hintlib::core::HintError;
-use hintlib::render_bench_section as rbs;
-use hintlib::value::J;
 
 /// What the reader returned for a sweep report (`render_bench_section::parse_report`): the `level` of each parsed sweep
 /// row, the `truncated` value (`None` when the parsed report has no such key) and `repr(parsed)` for a failure detail.
@@ -45,12 +40,8 @@ fn bridge_error(message: &str) -> Raised {
 
 /// The `Raised` of a reader failure. `module` is the name the original verifier imported the reader under: a traceback
 /// prints a non-builtin class as `module.Class`.
-fn raised_of(error: &HintError, module: &str) -> Raised {
-    let class = error
-        .code
-        .strip_prefix("py:")
-        .unwrap_or(&error.code)
-        .to_string();
+fn raised_of(error: &ReaderError, module: &str) -> Raised {
+    let class = error.class.to_string();
     let failure = Failure::from_external(&class, error.message.clone());
     let raised = Raised::from_failure(failure);
     if matches!(
@@ -65,7 +56,7 @@ fn raised_of(error: &HintError, module: &str) -> Raised {
 
 /// A reader value in the verifiers' value model (through its JSON text: both models are JSON-shaped).
 fn value_of(value: &J) -> Result<Record, Raised> {
-    let text = hintlib::value::dumps_unicode(value);
+    let text = rbs::dumps_unicode(value);
     crate::conformance::read_record(&text)
         .map_err(|error| bridge_error(&format!("a reader value cannot be carried over: {error:?}")))
 }
@@ -284,10 +275,10 @@ mod tests {
 
     #[test]
     fn a_reader_failure_keeps_its_class_and_the_module_qualified_name() {
-        let raised = raised_of(&HintError::py("BenchSectionFailure", "boom"), SWEEP_MODULE);
+        let raised = raised_of(&ReaderError::new("BenchSectionFailure", "boom"), SWEEP_MODULE);
         assert_eq!(raised.failure().class(), "BenchSectionFailure");
         assert!(raised.is_exception());
-        let builtin = raised_of(&HintError::py("ValueError", "v"), LITE_MODULE);
+        let builtin = raised_of(&ReaderError::new("ValueError", "v"), LITE_MODULE);
         assert_eq!(builtin.failure().class(), "ValueError");
     }
 

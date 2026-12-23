@@ -2,7 +2,7 @@
 //!
 //! Policy (plan_26112012 #5d, h53; the rule's authority is ENV_SECRET_KEY_LEDGER C3): a branch push runs on main over an
 //! ssh key only -- the PAT (`GITHUB_TOKEN`) authenticates the hint tag push and nothing else (its credential path is
-//! `hint-publisher/rust/src/tag.rs::git_push_authenticated`). So this tool pushes only to remotes that need no token (ssh,
+//! the credential helper of `hint-publisher/rust/src/git.rs`). So this tool pushes only to remotes that need no token (ssh,
 //! scp-like, local path), with the scope options of the tag push (`--no-follow-tags --no-recurse-submodules`,
 //! `GIT_TERMINAL_PROMPT=0`). The judgement reads the DECLARED push addresses (before insteadOf) in git's own order (#9):
 //! `remote.<r>.pushurl`, else `remote.<r>.url`, else the argument itself -- the order of `tag.rs::_declared_urls`. When any

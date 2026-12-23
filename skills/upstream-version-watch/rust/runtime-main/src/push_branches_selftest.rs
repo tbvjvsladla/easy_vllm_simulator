@@ -5,7 +5,7 @@
 //! fails loud per branch with `BRANCH_PUSH_HTTPS_REFUSED` and pushes nothing; the declared push address is read in git's
 //! order -- `pushurl`, else `url` -- and any one http(s) value among several refuses; token-free remotes push every branch,
 //! never force, never carry tags along under `push.followTags=true`, and the target repo (not the CWD) is pushed. The scope
-//! options are cross-checked against the tag push's `PUSH_SCOPE_ARGS` in hint-publisher `tag.rs` (read as text).
+//! options are cross-checked against the tag push of hint-publisher `tag.rs` (read as text).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -78,11 +78,9 @@ fn field_of(doc: &str, branch: &str, key: &str) -> Option<String> {
     Some(line.split_once(':')?.1.trim().trim_end_matches(',').to_string())
 }
 
-/// The owner is the Rust hintlib (`hint-publisher/rust/src/tag.rs`, the port of `hintlib/tag.py`); it is not a dependency of this
-/// crate, so its `pub const PUSH_SCOPE_ARGS: [&str; N] = [...];` declaration is read as text (one anchor, else fail) — no `.py`.
-fn hintlib_scope_args() -> Result<Vec<String>, String> {
+/// The tag push is in hint-publisher `tag.rs`, which this crate does not depend on: its source is read as text.
+fn tag_push_source() -> Result<String, String> {
     const REL: &str = "skills/hint-publisher/rust/src/tag.rs";
-    const ANCHOR: &str = "pub const PUSH_SCOPE_ARGS: [&str; ";
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         roots.extend(exe.ancestors().map(Path::to_path_buf));
@@ -90,28 +88,15 @@ fn hintlib_scope_args() -> Result<Vec<String>, String> {
     if let Ok(cwd) = std::env::current_dir() {
         roots.extend(cwd.ancestors().map(Path::to_path_buf));
     }
-    let path = roots.iter().map(|r| r.join(REL)).find(|p| p.is_file()).ok_or_else(|| format!("실물 hintlib 이 없다: {REL}"))?;
-    let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let anchors: Vec<&str> = text.lines().filter(|l| l.starts_with(ANCHOR)).collect();
-    if anchors.len() != 1 {
-        return Err(format!("PUSH_SCOPE_ARGS 앵커 {}건(1건이어야 한다)", anchors.len()));
-    }
-    // `pub const PUSH_SCOPE_ARGS: [&str; 2] = ["--no-follow-tags", "--no-recurse-submodules"];`
-    let (count, rest) = anchors[0][ANCHOR.len()..].split_once(']').ok_or("PUSH_SCOPE_ARGS 선언 모양이 아니다")?;
-    let inner = rest.split_once('[').map(|(_, r)| r).ok_or("PUSH_SCOPE_ARGS 값 목록이 없다")?;
-    let inner = inner.split_once(']').map(|(l, _)| l).ok_or("PUSH_SCOPE_ARGS 값 목록이 닫히지 않았다")?;
-    let items: Vec<String> = inner.split(',').map(|x| x.trim().trim_matches('"')).filter(|x| !x.is_empty()).map(String::from).collect();
-    if count.trim().parse::<usize>().ok() != Some(items.len()) {
-        return Err(format!("PUSH_SCOPE_ARGS 길이 {count} ≠ 값 {}개", items.len()));
-    }
-    Ok(items)
+    let path = roots.iter().map(|r| r.join(REL)).find(|p| p.is_file()).ok_or_else(|| format!("태그 push 소스가 없다: {REL}"))?;
+    fs::read_to_string(&path).map_err(|e| e.to_string())
 }
 
 fn scenario(fx: &mut Fx) -> Result<(), String> {
     let root = fx.root.clone();
-    let scope = hintlib_scope_args();
-    let want: Vec<String> = crate::push_branches::SCOPE_ARGS.iter().map(|s| s.to_string()).collect();
-    fx.ck("push 범위 옵션 == hintlib::tag::PUSH_SCOPE_ARGS(교차 대조 · Rust tag.rs 선언 파싱)", scope.as_ref().map(|s| *s == want).unwrap_or(false), &format!("{scope:?}"));
+    let tag_push = tag_push_source()?;
+    let missing: Vec<&str> = crate::push_branches::SCOPE_ARGS.iter().copied().filter(|a| !tag_push.contains(&format!("\"{a}\""))).collect();
+    fx.ck("태그 push 도 같은 범위 옵션을 쓴다(hint-publisher tag.rs 교차 대조)", missing.is_empty(), &format!("{missing:?}"));
     let gcfg = root.join("gitconfig");
     fs::write(&gcfg, "[user]\n\tname = selftest\n\temail = t@t\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgSign = false\n[core]\n\thooksPath = /dev/null\n").map_err(|e| e.to_string())?;
     fx.env = vec![
@@ -223,7 +208,7 @@ fn scenario(fx: &mut Fx) -> Result<(), String> {
     let (mrc, _) = crate::push_branches::push_local(&repo.to_string_lossy(), &mutated.to_string_lossy(), "refs/heads/multi-node:refs/heads/multi-node", false, &[])?;
     let leaked = fx.refs(&mutated, "refs/tags");
     fx.ck("★변이 음성대조: 범위 옵션을 비우면 followTags 로 롤백 태그가 새어 나간다(결함 재현)", mrc == 0 && leaked == ["refs/tags/last-good-fixture"], &format!("{mrc} {leaked:?}"));
-    eprintln!("  N/A  자격증명 경로 변이 대조: 이 도구는 PAT 경로(hint-publisher tag.rs git_push_authenticated)를 쓰지 않는다 — 정책(브랜치 push = ssh 키만) · https push 주소는 위 ★S5·★#9 가 BRANCH_PUSH_HTTPS_REFUSED 로 가른다");
+    eprintln!("  N/A  자격증명 경로 변이 대조: 이 도구는 PAT 경로(hint-publisher git.rs 의 credential helper)를 쓰지 않는다 — 정책(브랜치 push = ssh 키만) · https push 주소는 위 ★S5·★#9 가 BRANCH_PUSH_HTTPS_REFUSED 로 가른다");
     Ok(())
 }
 

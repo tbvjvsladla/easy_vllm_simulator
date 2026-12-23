@@ -1607,10 +1607,9 @@ fn layer_ledger_keeps_null_apart_from_absent() {
 }
 
 /// The source lines `selftest_branch_sync` (`branch_sync_selftest.rs`) reads in the repository it checks — a reading only
-/// the worker's run makes (consumers.md 「소스 본문·경로 결합」, "W만") — hold in this tree: the files it needs are there
-/// (`:1152-1158`), terraforming `render_sub_env.rs` holds its guard-call anchor exactly once (`:490-493`), and
-/// hint-publisher `catalog.rs` declares `pub const EXIT_LOCAL_TAG_OBJECT_MISSING … = <n>;` with an integer it can read
-/// (`:761-768`). A cell that moves or rewrites one of these lines changes this reader in the same cell.
+/// the worker's run makes (consumers.md 「소스 본문·경로 결합」, "W만") — hold in this tree: the files it needs are there and
+/// terraforming `render_sub_env.rs` holds its guard-call anchor exactly once. A cell that moves or rewrites one of these
+/// lines changes this reader in the same cell.
 #[test]
 fn selftest_branch_sync_source_anchors_in_the_tree() {
     for rel in [
@@ -1623,8 +1622,6 @@ fn selftest_branch_sync_source_anchors_in_the_tree() {
         "skills/terraforming_node/scripts/render_sub_env.sh",
         "policies/runtime/completion_gate.sh",
         "skills/hint-publisher/scripts/hint.sh",
-        "skills/hint-publisher/rust/src/catalog.rs",
-        "skills/hint-publisher/scripts/render_bench_section.sh",
         "hints/vocab.json",
     ] {
         assert!(
@@ -1642,20 +1639,6 @@ fn selftest_branch_sync_source_anchors_in_the_tree() {
             .count(),
         1,
         "the guard-call anchor of render_sub_env.rs"
-    );
-    let catalog =
-        std::fs::read_to_string(root().join("skills/hint-publisher/rust/src/catalog.rs"))
-            .unwrap();
-    let exit_missing: Option<i32> = catalog.lines().find_map(|l| {
-        l.trim_start()
-            .strip_prefix("pub const EXIT_LOCAL_TAG_OBJECT_MISSING")
-            .and_then(|r| r.split_once('='))
-            .and_then(|(_, v)| v.split(';').next())
-            .and_then(|v| v.trim().parse().ok())
-    });
-    assert!(
-        exit_missing.is_some_and(|code| code > 0),
-        "{exit_missing:?}"
     );
 }
 

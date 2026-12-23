@@ -9,7 +9,7 @@
 - **충돌 시에만 `_MM_SS`**를 붙인다. 같은 type/hour의 기본형과 해당 충돌형이 점유되면 새 형식/덮어쓰기 없이 `NamingCollisionExhausted`로 fail-closed한다.
 - 주제는 간결한 한국어 `_` slug. 평면 `docs/파일.md`, 상대날짜, `_seq_`는 금지한다.
 - simlog: `docs/simlog/<YYMMDDHH>[_<MM>_<SS>]_<주제>/` (run 디렉터리).
-- benchmark: `docs/benchmark/bench_report_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.md`는 항상, `docs/benchmark/benchmark_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.yaml`은 explicit PASS 때만 발행한다(weak·explore 는 PASS 여도 report 만). 인증서의 등급 키 `benchmark_mode`(`full` · `lite`)와 lite-only 셀의 경량 리포트 발행 조건은 adversarial-benchmark `references/lite-and-publication.md`가 소유하며, lite 등급 인증서는 hint 발행 자격의 근거이지 성능 완료의 근거가 아니다. report prefix 정본은 `bench_report_`; timestamp/collision은 `skills/wiki-desk/rust/src/doc_naming.rs`(Rust 런처 `policies/runtime/doc_naming.sh`).
+- benchmark: `docs/benchmark/bench_report_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.md`는 항상, `docs/benchmark/benchmark_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.yaml`은 explicit PASS 때만 발행한다(weak·explore 는 PASS 여도 report 만). 인증서의 등급 키 `benchmark_mode`(`full` · `lite`)와 lite-only 셀의 경량 리포트 발행 조건은 adversarial-benchmark `references/lite-and-publication.md`가 소유하며, lite 등급 인증서는 성능 완료의 근거가 아니다. report prefix 정본은 `bench_report_`; timestamp/collision은 `skills/wiki-desk/rust/src/doc_naming.rs`(Rust 런처 `policies/runtime/doc_naming.sh`).
 - **sweep map(광의의 탐색 지도)**: `docs/benchmark/sweep_map_<YYMMDDHH>[_MM_SS]_<주제>.md`(+ 동명 `.json`). 2026-09-04 신설(`plan_26090415` §4.5·M5). 인증서는 **셀 단위**로 나가고 이 문서는 그 셀들의 **지도**다. 판정(testlog)도 단일 계측(certificate)도 아니므로 세 번째 이름을 쓴다. `docs/benchmark/` 에 두는 이유: 같은 evidence chain 안에 있고 **비추적·비배포**라 운영자 경로가 배포 평면으로 새지 않는다(`docs/report/` 로 올리면 4종 PII 강도가 걸린다). 미완이어도 발행하며 `sweep_status: incomplete` 로 표시한다. 숨기면 "돌다 말았다"와 "돌지 않았다"가 구분되지 않는다. **순위 필드 금지**는 `render_sweep_map.sh` 가 결정론으로 집행한다.
 - outbound report: `docs/report/<분류>_<YYMMDDHH>[_MM_SS]_<한글제목>.<html|md>`; 분류는 짧은 영문 키워드
   (`perf|harness|audit|example` 등), 한글제목은 간결한 한국어 `_` slug. 발행 시점이 고정된다(최신본 갱신이
@@ -100,7 +100,7 @@ request 는 "당신이 무엇을 어떻게 해야 하는가"다.
   위 표의 *판정 대상 밖* 평면(simlog 등)을 스캔하지 않았으면 `scanned_paths` 가 아니라
   `pii_scan.exempt_paths[{path, reason}]` 에 적는다 — `completion_gate` 는 kind=simlog 필수 증거에 한해 reason 이
   `machine-raw(docs.md §PII 판정 대상 밖)` 인 면제만 커버리지로 인정한다(2026-09-21 · `plan_26092119` X5).
-- `hint.sh continue`(페이로드 커밋·봉인)·`verify`·`push` 의 fail-closed 스캔은 이 완화와 **무관하게 4종 전부**를 강제한다 —
+- hint 발행기의 태그 검사(`hint.sh check` · `push`)는 이 완화와 **무관하게** 배포 기준 전부를 막는다 —
   배포 경로의 최종 권위는 그쪽이다.
 - **Docker 기본 브리지 예외(비배포 원시로그 한정)**: 엔진 로그에 나오는 Docker 고정 기본 `docker0`
   서브넷(`172.17.x.x/16`)은 모든 Docker 호스트에 동일하게 존재하며 운영자 네트워크를
@@ -145,7 +145,7 @@ simlog·benchmark에 폴더별 ignore 예외를 더하지 않는다. report는 t
 | `append-raw` | repo-relative regular UTF-8 evidence→append-only entry (`simlog` 만 **복사**, `output/*` 는 다음 런이 덮어쓰는 휘발 소스라 보존이 정당) | absolute/escape/symlink/FIFO/empty/wrong type 거부 |
 | `set-narrative` | 명시 narrative file→provenance-bound marker | publisher 산문 합성 금지 |
 | `publish-benchmark` | 벤치 스킬이 `docs/benchmark/` 에 발행한 report/certificate **원본에 바인딩**(복사 ✗ · 2026-09-04 plan_26090410) · 인증서는 측정 키(강한 6키+`measured_utc`)로 되찾아 정확히 1건일 때만 · PASS→FAIL 전이는 unbind(unlink ✗) | 규약 위치·이름 밖 src 거부 · 같은 측정 2건+ `AMBIGUOUS` · FAIL certificate·누락 certificate 합성 금지 · 인증서는 발행되는 판정(explicit ∧ PASS)에서만 요구, weak/explore PASS·REFUTE 는 bench_report 판정 표(`verdict`·`루브릭 권한` 행)가 요구 증거(`completion_gate` 가 manifest rubric 계약과 교차검증 · 2026-09-29) |
-| `publish-lite-report` | `hint_map_only` 토픽에 벤치 스킬이 발행한 경량 bench_report **원본에 바인딩**(복사 ✗ · 2026-09-14) · `benchmark.mode=lite` · `--certificate-src` = 같은 측정의 lite 등급 인증서 바인딩(hint 자격 · 2026-09-29) | 규약 위치·이름 밖 src 거부 · 측정 구성 표를 **파싱해** `bench_mode=lite` 가 아니면 거부(표 밖 줄 매치 ✗) · 다른 클래스 토픽 거부 |
+| `publish-lite-report` | `hint_map_only` 토픽에 벤치 스킬이 발행한 경량 bench_report **원본에 바인딩**(복사 ✗ · 2026-09-14) · `benchmark.mode=lite` · `--certificate-src` = 같은 측정의 lite 등급 인증서 바인딩(2026-09-29) | 규약 위치·이름 밖 src 거부 · 측정 구성 표를 **파싱해** `bench_mode=lite` 가 아니면 거부(표 밖 줄 매치 ✗) · 다른 클래스 토픽 거부 |
 | `record-capacity-rejection` | 검증된 gate pointer→record | fabricated evidence 금지 |
 | `set-promotion-target` | hint 태그 1건(`tag`·`topology`·`anchor` = 페이로드 커밋)→**발행 기록**의 `promotion_target`(다음 `finalize` 가 manifest 로 방출 · 2026-09-21 `plan_26092119` X6) | 기록 부재·모양 위반(`hint/` 이름공간·40자 앵커) 거부 · manifest 직접 쓰기 ✗(writer 1) · 재바인딩은 `rebound_from` 으로 표면화 |
 | `finalize` | record→work manifest→completion gate | identity/PII/verdict 자체판정 금지 |

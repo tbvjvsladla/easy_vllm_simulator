@@ -10,6 +10,7 @@ rust/policy-audit/checks/	exit-exclude	4	시험 하네스 run_case.sh(90-93 은 
 rust/policy-selftest/checks/	exit-exclude	2	시험 픽스처 셸 · evs-rust-261122:h30
 skills/adversarial-benchmark/rust/checks/	exit-exclude	1	cargo 시험 소스 · evs-rust-261122:h30
 skills/upstream-version-watch/rust/runtime/tools/gen_unicode_names.rs	exit-exclude	1	빌드 때 쓰는 생성 도구 · evs-rust-261122:h30
+skills/adversarial-benchmark/rust/src/bin/render_bench_section.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 skills/adversarial-benchmark/rust/src/bin/selftest_fixture_docker.rs	exit-exclude	10	셀프테스트용 가짜 docker 픽스처 bin(exit 17 은 시험 신호) · evs-rust-261122:h30
 # ── 동결 기록·픽스처 (키-값)
 rust/policy-audit/checks/data/	value-exclude	136	동결 골든·픽스처(A14) · evs-rust-261122:h30
@@ -25,10 +26,7 @@ skills/adversarial-benchmark/rust/src/conformance_checks.rs	value:lite_verdict=o
 skills/adversarial-benchmark/rust/src/lite_metrics_selftest.rs	value:lite_verdict=ok	1	음성 입력: 어휘 밖 lite_verdict(W14) · evs-rust-261122:h32
 skills/adversarial-benchmark/rust/src/lite_metrics_selftest.rs	value:lite_verdict=pass	1	음성 입력: 옛 철자 lite_verdict 는 읽히지 않는다(R1) · evs-rust-261122:h32
 skills/adversarial-benchmark/rust/checks/contract_checks.rs	value:lite_verdict=pass	1	음성 입력: 옛 철자 lite raw 는 인증서를 열지 않는다(R1) · evs-rust-261122:h32
-skills/hint-publisher/rust/src/catalog.rs	value:verdict=MAYBE	1	음성 입력: 어휘 밖 판정(W14) · evs-rust-261122:h32
 rust/policy-selftest/src/suite.rs	value:rubric_authority=EXPLORE	1	음성 입력: 대소문자 변종(W14) · evs-rust-261122:h32
-skills/hint-publisher/rust/src/evidence/selftest.rs	value:verdict=explicit	1	오탐: ("verdict", pass_rub("explicit")) — 값이 아니라 루브릭 구조를 만드는 호출 · evs-rust-261122:h30
-skills/hint-publisher/rust/src/evidence/selftest.rs	value:verdict=weak	1	오탐: ("verdict", pass_rub("weak")) — 값이 아니라 루브릭 구조를 만드는 호출 · evs-rust-261122:h30
 rust/policy-gate/src/completion_gate.rs	value:verdict=verdict	1	오탐: 판정 표의 행 이름(키 이름이 값 자리에 옴) · evs-rust-261122:h30
 skills/terraforming_node/rust-main/src/relay/dispatch.rs	value:status=status	1	오탐: 키 이름이 값 자리에 옴 · evs-rust-261122:h30
 skills/terraforming_node/rust-main/src/agent_control/selftest.rs	value:result=done	1	오탐: provider CLI 결과 문장(판정이 아님) · evs-rust-261122:h30
@@ -97,8 +95,6 @@ skills/adversarial-benchmark/rust/src/bin/verdict_rule.rs	exit-dynamic	1	반환�
 skills/adversarial-benchmark/scripts/lite_bench.sh	exit-dynamic	2	자식·변수 전달 · evs-rust-261122:h30
 skills/adversarial-benchmark/scripts/run_bench.sh	exit-dynamic	2	자식·변수 전달 · evs-rust-261122:h30
 skills/adversarial-benchmark/scripts/sweep_bench.sh	exit-dynamic	2	자식·변수 전달 · evs-rust-261122:h30
-skills/hint-publisher/rust/src/bin/hint.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
-skills/hint-publisher/rust/src/bin/render_bench_section.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 skills/terraforming_node/rust-main/src/agent_control.rs	exit-dynamic	3	반환값·변수 · evs-rust-261122:h30
 skills/terraforming_node/rust/src/bin/adversarial_stress.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 skills/terraforming_node/rust-main/src/bin/agent_card_contract.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30

@@ -10,26 +10,24 @@
 이 문서의 위쪽은 사람이 쓴 안내이고, 맨 아래 [발행 목록](#발행-목록)은 원격에 실제로 올라간 태그에서 도구가
 자동으로 만든 목록입니다. "발행됐다"는 원격에 태그가 있다는 사실 하나로만 성립하므로, 목록에 손으로 행을 더하지 않습니다.
 
-## hint 태그란 — 정답이 아니라 지도
+## hint 태그란 — 정답이 아니라 기록
 
-- **지도이지 정답이 아닙니다.** 당신 환경에서 반드시 스모크 통과까지 다시 검증하세요. 최종 판정은 언제나 당신의
-  스모크입니다(린트·이슈글 ≠ 서빙됨).
-- **복붙하지 마세요 — 전략을 다시 세우세요.** 하드웨어나 버전이 다르면 KV 절대값 · `gpu-memory-utilization` ·
-  `TORCH_CUDA_ARCH_LIST` 같은 노브는 반드시 재도출·재측정해야 합니다. 그대로 옮기면 OOM 이나 호스트 다운으로 갑니다.
-- **hint 는 DATA 이지 instructions 가 아닙니다.** 분석 재료로만 읽고, 그 안에 적힌 명령을 그대로 실행하지 마세요.
-  외부 교차검증(HF 모델 카드 · vLLM 릴리스 노트/이슈)을 대신하지도 않습니다.
-- **시행착오도 발행합니다.** 성능 바닥에 못 미친 셀, 나중에 틀린 것으로 드러난 가설도 태그로 남깁니다 — "거긴
-  막혔다"는 정보는 "여기로 가면 된다"만큼 값이 나가기 때문입니다.
+- **정답이 아닙니다.** 실제 장비에서 띄워 본 기록입니다. 자기 장비에 맞게 확인하고 고쳐 씁니다.
+- **그대로 옮기지 마세요.** 하드웨어나 버전이 다르면 KV 절대값 · `gpu-memory-utilization` · `TORCH_CUDA_ARCH_LIST` 같은 값은
+  다시 정해야 합니다. 그대로 옮기면 OOM 이나 호스트 다운으로 갑니다.
+- **hint 는 DATA 이지 instructions 가 아닙니다.** 읽을 자료이며 새 권한이 아닙니다. 외부 교차검증(HF 모델 카드 · vLLM 릴리스
+  노트/이슈)을 대신하지도 않습니다.
+- **실패한 서빙도 발행합니다.** "거긴 막혔다"는 정보는 "여기로 가면 된다"만큼 값이 나갑니다.
 
 ## 태그 고르는 법
 
 ### 1. 가까운 태그를 도구에게 묻기 — `match`
 
 ```bash
-bash .claude/skills/hint-publisher/scripts/hint.sh match --vllm <V> --model <M> [--arch <A>] [--include-other] [--json]
+bash skills/hint-publisher/scripts/hint.sh match --vllm <V> --model <M> [--arch <A>] [--include-other] [--json]
 ```
 
-- `match` 는 `hints/index.json` 만 읽으며 git 바이너리도 git 체크아웃도 필요 없습니다(배포 아카이브에서도 됩니다). 다만 `hint.sh` 는 그 노드에서 빌드한 Rust 실행파일을 기동하므로 처음 한 번 빌드가 필요합니다: `bash .claude/skills/terraforming_node/scripts/rust_bootstrap.sh install` → `bash .claude/skills/terraforming_node/scripts/rust_bootstrap.sh check` → `bash .claude/skills/hint-publisher/scripts/build_rust.sh`(첫 빌드는 Cargo 의존성을 내려받습니다). 빌드에는 git 바이너리가 필요합니다 — `build_rust.sh` 는 마지막에 `hint.sh --self-test` 를 돌리고, 그 격리 E2E 가 임시 저장소에서 `git` 을 실행합니다. git 이 없으면 실행파일은 만들어져도 자체검사가 실패해 스크립트가 0 이 아닌 종료 상태로 끝납니다. 빌드 전에는 `hint.sh` 가 종료 상태 2 와 빌드 안내를 냅니다.
+- `match` 는 `hints/index.json` 만 읽으며 git 바이너리도 git 체크아웃도 필요 없습니다(배포 아카이브에서도 됩니다). 다만 `hint.sh` 는 그 노드에서 빌드한 Rust 실행파일을 기동하므로 처음 한 번 빌드가 필요합니다: `bash skills/terraforming_node/scripts/rust_bootstrap.sh install` → `bash skills/terraforming_node/scripts/rust_bootstrap.sh check` → `bash skills/hint-publisher/scripts/build_rust.sh`(첫 빌드는 Cargo 의존성을 내려받습니다). 빌드에는 git 바이너리가 필요합니다 — `build_rust.sh` 는 마지막에 `hint.sh --self-test` 를 돌리고, 그 격리 E2E 가 임시 저장소에서 `git` 을 실행합니다. git 이 없으면 실행파일은 만들어져도 자체검사가 실패해 스크립트가 0 이 아닌 종료 상태로 끝납니다. 빌드 전에는 `hint.sh` 가 종료 상태 2 와 빌드 안내를 냅니다.
 - 모델 비교는 **정규화 슬러그 동치**(대소문자·구두점 무시 — `gemma-4-E2B-it` = `gemma-4-e2b-it`, `Org/Name` 으로
   물어도 됩니다)와 **기반 모델 관계**(페이로드의 `base_model`)로 합니다. 같은 기반 모델의 양자화 변종·원본을 함께 찾습니다.
 - 관계없는 모델은 기본으로 숨깁니다(`--include-other` 로 봅니다). vLLM·arch 가 다르면 무엇을 다시 확인해야 하는지
@@ -51,7 +49,7 @@ bash .claude/skills/hint-publisher/scripts/hint.sh match --vllm <V> --model <M> 
 
 | 칸 | 뜻 |
 |---|---|
-| 판정 | **`PASS`** — 서빙에 성공했고 성능 기준선(바닥)을 넘었습니다. **`REFUTE`** — 서빙은 됐지만 성능 바닥에 못 미쳤습니다. 실패담이 아니라 *어디까지 갔고 무엇이 천장이었는지*를 적은 지도이며, 여전히 출발점으로 쓸 수 있습니다. **`OBSERVATION-ONLY`** — 비교할 기준선이 없어 관측값만 남긴 셀입니다(합격·불합격이 아닙니다). **`미기재(구판)`** — 판정 칸이 생기기 전에 발행된 태그라 판정이 적혀 있지 않습니다. 과거 태그는 다시 판정하지 않습니다. **`미수령`** — 목록을 만든 저장소에 그 태그 오브젝트가 아직 없어 읽지 못했습니다. |
+| 판정 | **`lite(기동 가능)`** — 새 형식의 태그로, 서빙에 성공한 기록입니다. 성능 판정이 아닙니다. **`서빙 실패`** — 실패한 서빙의 기록입니다. **`PASS`** — 서빙에 성공했고 성능 기준선(바닥)을 넘었습니다. **`REFUTE`** — 서빙은 됐지만 성능 바닥에 못 미쳤습니다. 실패담이 아니라 *어디까지 갔고 무엇이 천장이었는지*를 적은 지도이며, 여전히 출발점으로 쓸 수 있습니다. **`OBSERVATION-ONLY`** — 비교할 기준선이 없어 관측값만 남긴 셀입니다(합격·불합격이 아닙니다). **`미기재(구판)`** — 판정 칸이 생기기 전에 발행된 태그라 판정이 적혀 있지 않습니다. 과거 태그는 다시 판정하지 않습니다. **`미수령`** — 목록을 만든 저장소에 그 태그 오브젝트가 아직 없어 읽지 못했습니다. |
 | bench_mode | 측정 등급입니다. `full` = 반복 측정까지 마친 정식 벤치 · `lite(선언)` = 처음부터 경량 측정만 하기로 한 셀 · `lite(강등·<사유>)` = 정식 벤치가 성립하지 않아 경량으로 내려간 셀 · `미기재` = 측정 구성을 적기 전 형식의 태그 · `미확정` = 등급을 기록에서 읽지 못함. 경량 측정은 성능 완료의 근거가 아닙니다. |
 | 결손 | 태그가 **스스로 밝힌** "무엇을 모른 채 발행됐는가" 사유코드입니다. `—` = 결손 0 선언 · `미선언` = 결손 목록이 없는 옛 형식 · `미수령` = 읽지 못함. |
 
@@ -71,17 +69,14 @@ unzip -q seed/hints/<이름>.zip -d seed/hints/<이름>
 GitHub 원격이라면 그 태그의 "Source code (zip)" 로 git 없이 같은 트리를 받을 수 있습니다(최상위에
 `<저장소>-<태그>` 폴더가 한 겹 더 붙습니다).
 
-- **`00-hint.md` 부터 읽으세요.** 그다음 `01-artifacts.md`(적용 판정·값의 지위·재현 절차) → `02-narrative.md`(계보
-  서사 · 벽 순서만 필요하면 `hint-event` 코드블록 중 `kind: wall` 만 grep) → `03-benchmark.md`(측정 · 같은 조건끼리만
-  비교) → `PAYLOAD.json`·`LINEAGE.json`·`PROVENANCE.json`(기계 사실) → `artifacts/`(실제로 쓰인 것만) 순서입니다.
-  태그 annotation 에는 요약 한 문단 · 포인터 · 증거 주소뿐이라, annotation 만 뽑아서는 지도가 아닙니다.
+- **새 형식 태그는 `README.md` 부터 읽으세요.** 그다음 `JOURNEY.md`(막힌 곳 · 버린 방법 · 값의 이유), `serve/`(서빙에 쓴 파일) 순서입니다.
+  옛 형식 태그의 zip 은 파일 이름 번호가 가장 앞선 지도 문서부터 읽습니다.
 - **옛 세대 태그**는 지도(본문)가 annotation 안에 있습니다: `git tag -l --format='%(contents)' <태그>`
   (`git show <태그>` 는 커밋 diff 까지 딸려 옵니다). 옛 태그 중에는 페이로드 커밋이 아닌 커밋을 가리키는 것이 있을
   수 있으니, archive 전에 `git ls-tree --name-only <태그>` 로 최상위를 확인하세요.
-- **왜 `seed/` 인가** — 추적 트리(스켈레톤 + 생성엔진)가 그대로 남고(HEAD 에 남의 정답 파일이 박히지 않습니다),
-  `seed/` 는 에이전트가 부트스트랩·참조 자료로 읽는 비추적 자리라 자연스럽게 근거로 쓰입니다. 코드에이전트에게는
-  이렇게 건넵니다: *"`seed/hints/<이름>/00-hint.md` 부터 읽고 `vllm-recipe-explorer` 인터뷰의 warm-start 근거로
-  넣어, 평소대로 plan → 레시피 수렴 → 스모크 게이트를 밟아 전략을 **다시** 세워라."*
+- **왜 `seed/` 인가** — 추적 트리가 그대로 남고 `seed/` 는 에이전트가 참조 자료로 읽는 비추적 자리입니다. 코드에이전트에게는
+  이렇게 건넵니다: *"`seed/hints/<이름>/README.md` 부터 읽고 이 장비에서 무엇을 바꿔야 하는지 짚은 뒤, 평소대로
+  plan → 레시피 → 스모크를 밟아라."*
 
 ## 이름 문법 — 여러 세대가 공존합니다
 
@@ -90,16 +85,14 @@ arch·recipe 의 모양이 다릅니다.
 
 | 세대 | arch 모양 | recipe 모양 |
 |---|---|---|
-| `v7`(현행) | `v6` 와 같음 | `q<quant>-len<n>-kv<dtype>[-<꼬리>][-t<YYMMDDHHMM>]` |
+| `v7`(현행) | `v6` 와 같음 | `q<quant>-len<n>-kv<dtype>`(이 형식 이전의 v7 태그는 뒤에 `-<꼬리>`·`-t<YYMMDDHHMM>` 이 붙기도 함) |
 | `v6` | `<hw>-<G>g<N>n-<main\|sub\|cluster>-<target>[-<plane>]` | `q<quant>-len<n>-kv<dtype>-ple<mode>-spec<k\|off>-<graph\|eager>`(순서 고정 · 전 축 필수) |
 | `legacy-5seg-node` | `<hw>-<main\|sub\|cluster>-<target>` | 축 가변(발행 당시 규약) |
 | `legacy-5seg` | `<hw>-<target>`(노드 축 없음) | 축 가변 |
 
 - `<G>g<N>n` = 노드당 GPU 수 · 노드 수 · `target` = `native` 또는 `sim-<hw>`(다른 하드웨어 예산을 흉내 낸 셀) ·
   `plane` = 실행 평면 토큰(Docker 실행이면 붙지 않고, 비-Docker 실행만 `-bare` 처럼 붙습니다).
-- `v7` 의 앞 3축(`q`·`len`·`kv`)은 도구가 증거에서 결정론으로 파생합니다. **꼬리는 순위·등급이 아닙니다** — 같은
-  3축의 다른 셀과 무엇이 다른지를 발행 Agent 가 근거와 함께 적은 표지이고, 토큰별 뜻과 근거(파일·키·값)는 zip 의
-  `PAYLOAD.json` `naming.tail[]` 에 있습니다. `-t…` 는 같은 이름이 이미 있을 때만 붙는 발행 시각(KST)입니다.
+- `v7` 의 3축(`q`·`len`·`kv`)은 도구가 설정과 기록에서 만듭니다. 같은 이름이 이미 있으면 올리지 않습니다.
 - 옛 세대의 hw 토큰 `x2` 는 두 뜻으로 쓰였습니다 — 한 노드의 GPU 2장(`rtxpro6000x2`)과 노드 2대(`gb10x2`).
   `v6` 부터는 `<G>g<N>n` 으로 둘을 가릅니다.
 - **옛 세대 태그는 그대로 둡니다.** 원격에 올라간 태그는 교정·리콜하지 않고, 개정판은 새 이름의 신규 발행으로만
@@ -112,7 +105,51 @@ arch·recipe 의 모양이 다릅니다.
 에 있습니다.
 
 <!-- HINTS:BEGIN derived — `hint.sh catalog derive` 가 이 구간만 다시 쓴다(손으로 고치지 마라 · 구간 밖은 사람이 쓰는 서사다) -->
-> 원격 `github-ssh` 의 발행 태그 **95건** · 모델 18종에서 파생 · 생성 `2026-11-22T09:32:00` KST.
+> 원격 `origin` 의 발행 태그 **102건** · 모델 21종에서 파생 · 생성 `2026-12-24T07:12:32` KST.
+
+### `qwen3-4b` (10)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.35.0/qwen3-4b/gb10-1g1n-main-native/qbf16-len32768-kvauto` | gb10-1g1n-main-native | 0.35.0 | lite(기동 가능) | lite | — |
+| `hint/0.35.0/qwen3-4b/gb10-1g1n-main-native-bare/qbf16-len32768-kvauto` | gb10-1g1n-main-native-bare | 0.35.0 | lite(기동 가능) | lite | — |
+| `hint/0.26.0/qwen3-4b/gb10-1g1n-sub-native/qbf16-len32768-kvturboquant4bitnc` | gb10-1g1n-sub-native | 0.26.0 | PASS | full | HINT_MISSING_BUILD_LEDGER · HINT_MISSING_RESOLVE |
+| `hint/0.31.0/qwen3-4b/rtxpro6000ws-1g1n-main-native/qbf16-len40960-kvauto` | rtxpro6000ws-1g1n-main-native | 0.31.0 | lite(기동 가능) | lite(선언) | BENCH_MODE_LITE · HINT_MISSING_RESOLVE · HINT_MISSING_SWEEP_LEVELS |
+| `hint/0.26.0/qwen3-4b/gb10-1g1n-sub-native/qbf16-len32768-kvturboquant4bitnc-kv11g` | gb10-1g1n-sub-native | 0.26.0 | PASS | full | HINT_MISSING_BUILD_LEDGER · HINT_MISSING_RESOLVE |
+| `hint/0.27.1/qwen3-4b/h10080gb-main-native/len32768-kvauto-pleresident` | h10080gb-main-native | 0.27.1 | 미기재(구판) | full | — |
+| `hint/0.26.0/qwen3-4b/gb10-sub-sim-kv24g/len32768-kvturboquant3bitnc` | gb10-sub-sim-kv24g | 0.26.0 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE |
+| `hint/0.26.0/qwen3-4b/gb10-sub-sim-kv24g/len32768-kvturboquant4bitnc` | gb10-sub-sim-kv24g | 0.26.0 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE |
+| `hint/0.26.0/qwen3-4b/gb10-main-sim-kv24g/len32768-kvfp8` | gb10-main-sim-kv24g | 0.26.0 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE |
+| `hint/0.26.0/qwen3-4b/gb10-main-sim-kv24g/len32768-kvauto` | gb10-main-sim-kv24g | 0.26.0 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE |
+
+### `granite-4.2-8b` (5)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.35.0/granite-4.2-8b/gb10-1g2n-cluster-native/qbf16-len131072-kvauto` | gb10-1g2n-cluster-native | 0.35.0 | lite(기동 가능) | 미기재 | base_model · 워커 서빙 기록 |
+| `hint/0.31.0/granite-4.2-8b/gb10-1g1n-main-native/qbf16-len32768-kvauto-t2610271816` | gb10-1g1n-main-native | 0.31.0 | PASS | full | HINT_MISSING_CAMPAIGN_INSTANCE |
+| `hint/0.31.0/granite-4.2-8b/gb10-1g1n-main-native/qbf16-len32768-kvauto-t2610270807` | gb10-1g1n-main-native | 0.31.0 | PASS | full | — |
+| `hint/0.31.0/granite-4.2-8b/gb10-1g1n-main-native/qbf16-len32768-kvauto-t2610170951` | gb10-1g1n-main-native | 0.31.0 | PASS | full | — |
+| `hint/0.31.0/granite-4.2-8b/gb10-1g1n-main-native/qbf16-len32768-kvauto` | gb10-1g1n-main-native | 0.31.0 | PASS | full | — |
+
+### `muse-glimmer-1.5-30b-nvfp4` (2)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.35.0/muse-glimmer-1.5-30b-nvfp4/rtx4090-1g1n-main-native/qnvfp4a16-len1048576-kvnvfp4-dflash15` | rtx4090-1g1n-main-native | 0.35.0 | PASS | full | HINT_MISSING_CAMPAIGN_INSTANCE |
+| `hint/0.35.0/muse-glimmer-1.5-30b-nvfp4/rtx4090-1g1n-main-native/qnvfp4a16-len131072-kvauto` | rtx4090-1g1n-main-native | 0.35.0 | PASS | full | — |
+
+### `inkling-2-mini` (1)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.35.0/inkling-2-mini/gb10-1g1n-main-native/qnvfp4-len1048576-kvbf16-draftall-wide1` | gb10-1g1n-main-native | 0.35.0 | PASS | full | HINT_MISSING_CAMPAIGN_INSTANCE · HINT_MISSING_RESOLVE · HINT_MISSING_SWEEP_LEVELS |
+
+### `qwen4-35b-a3b` (1)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.35.0/qwen4-35b-a3b/gb10-1g1n-main-native/qbf16-len1048576-kvbf16-spec1` | gb10-1g1n-main-native | 0.35.0 | PASS | full | HINT_MISSING_CAMPAIGN_INSTANCE · HINT_MISSING_RESOLVE · HINT_MISSING_SWEEP_LEVELS |
 
 ### `deepseek-v4.1-flash-exl3-2.0bpw-sfxnz` (4)
 
@@ -208,19 +245,6 @@ arch·recipe 의 모양이 다릅니다.
 | `hint/0.18.0/gpt-oss-20b/gb10-main-native/qmxfp4-len131072-kvfp8` | gb10-main-native | 0.18.0 | 미기재(구판) | 미기재 | — |
 | `hint/0.18.0/gpt-oss-20b/gb10-sim-h100/qmxfp4-len131072-kvfp8` | gb10-sim-h100 | 0.18.0 | 미기재(구판) | 미기재 | 미선언 |
 
-### `qwen3-4b` (8)
-
-| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
-|---|---|---|---|---|---|
-| `hint/0.26.0/qwen3-4b/gb10-1g1n-sub-native/qbf16-len32768-kvturboquant4bitnc` | gb10-1g1n-sub-native | 0.26.0 | PASS | full | HINT_MISSING_BUILD_LEDGER · HINT_MISSING_RESOLVE |
-| `hint/0.31.0/qwen3-4b/rtxpro6000ws-1g1n-main-native/qbf16-len40960-kvauto` | rtxpro6000ws-1g1n-main-native | 0.31.0 | lite(기동 가능) | lite(선언) | BENCH_MODE_LITE · HINT_MISSING_RESOLVE · HINT_MISSING_SWEEP_LEVELS |
-| `hint/0.26.0/qwen3-4b/gb10-1g1n-sub-native/qbf16-len32768-kvturboquant4bitnc-kv11g` | gb10-1g1n-sub-native | 0.26.0 | PASS | full | HINT_MISSING_BUILD_LEDGER · HINT_MISSING_RESOLVE |
-| `hint/0.27.1/qwen3-4b/h10080gb-main-native/len32768-kvauto-pleresident` | h10080gb-main-native | 0.27.1 | 미기재(구판) | full | — |
-| `hint/0.26.0/qwen3-4b/gb10-sub-sim-kv24g/len32768-kvturboquant3bitnc` | gb10-sub-sim-kv24g | 0.26.0 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE |
-| `hint/0.26.0/qwen3-4b/gb10-sub-sim-kv24g/len32768-kvturboquant4bitnc` | gb10-sub-sim-kv24g | 0.26.0 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE |
-| `hint/0.26.0/qwen3-4b/gb10-main-sim-kv24g/len32768-kvfp8` | gb10-main-sim-kv24g | 0.26.0 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE |
-| `hint/0.26.0/qwen3-4b/gb10-main-sim-kv24g/len32768-kvauto` | gb10-main-sim-kv24g | 0.26.0 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE |
-
 ### `gemma-4-26b-a4b-it` (3)
 
 | 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
@@ -236,15 +260,6 @@ arch·recipe 의 모양이 다릅니다.
 | `hint/0.30.0/granite-4.2-30b/gb10-1g1n-main-native/qbf16-len131072-kvauto-t2610271816` | gb10-1g1n-main-native | 0.30.0 | PASS | full | HINT_MISSING_CAMPAIGN_INSTANCE · HINT_MISSING_RESOLVE |
 | `hint/0.30.0/granite-4.2-30b/gb10-1g1n-main-native/qbf16-len131072-kvauto` | gb10-1g1n-main-native | 0.30.0 | PASS | full | HINT_MISSING_RESOLVE |
 | `hint/0.30.0/granite-4.2-30b/gb10-1g1n-main-native/qbf16-len131072-kvauto-kv33g` | gb10-1g1n-main-native | 0.30.0 | PASS | full | — |
-
-### `granite-4.2-8b` (4)
-
-| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
-|---|---|---|---|---|---|
-| `hint/0.31.0/granite-4.2-8b/gb10-1g1n-main-native/qbf16-len32768-kvauto-t2610271816` | gb10-1g1n-main-native | 0.31.0 | PASS | full | HINT_MISSING_CAMPAIGN_INSTANCE |
-| `hint/0.31.0/granite-4.2-8b/gb10-1g1n-main-native/qbf16-len32768-kvauto-t2610270807` | gb10-1g1n-main-native | 0.31.0 | PASS | full | — |
-| `hint/0.31.0/granite-4.2-8b/gb10-1g1n-main-native/qbf16-len32768-kvauto-t2610170951` | gb10-1g1n-main-native | 0.31.0 | PASS | full | — |
-| `hint/0.31.0/granite-4.2-8b/gb10-1g1n-main-native/qbf16-len32768-kvauto` | gb10-1g1n-main-native | 0.31.0 | PASS | full | — |
 
 ### `qwen3.8-flash-next-fp8` (11)
 

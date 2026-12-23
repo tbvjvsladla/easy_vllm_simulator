@@ -75,8 +75,7 @@ roofline--help	bash skills/adversarial-benchmark/scripts/roofline.sh --help	M �
 sweep_stop--help	bash skills/adversarial-benchmark/scripts/sweep_stop.sh --help	M 가능	launcher; bins: sweep_stop; skill·규칙 문서에 이름 있음; probe rc=0 python_exec=0 shim=0 net=0 0s
 verdict_rule--help	bash skills/adversarial-benchmark/scripts/verdict_rule.sh --help	M 가능	launcher; bins: verdict_rule; skill·규칙 문서에 이름 있음; probe rc=0 python_exec=0 shim=0 net=0 0s
 hint--help	bash skills/hint-publisher/scripts/hint.sh --help	M 가능	launcher; bins: hint; skill·규칙 문서에 이름 있음; probe rc=0 python_exec=0 shim=0 net=0 0s
-hint_api--help	bash skills/hint-publisher/scripts/hint_api.sh --help	M 가능	launcher; bins: hint_api; 문서에 이름 없음(코드 소비자만); probe rc=0 python_exec=0 shim=0 net=0 0s
-render_bench_section--help	bash skills/hint-publisher/scripts/render_bench_section.sh --help	M 가능	launcher; bins: render_bench_section; skill·규칙 문서에 이름 있음; probe rc=0 python_exec=0 shim=0 net=0 0s
+render_bench_section--help	bash skills/adversarial-benchmark/scripts/render_bench_section.sh --help	M 가능	launcher; bins: render_bench_section; skill·규칙 문서에 이름 있음; probe rc=0 python_exec=0 shim=0 net=0 0s
 agent_card_contract--help	bash skills/terraforming_node/scripts/agent_card_contract.sh --help	M 가능	launcher; bins: agent_card_contract; skill·규칙 문서에 이름 있음; probe rc=0 python_exec=0 shim=0 net=0 1s
 agent_control--help	bash skills/terraforming_node/scripts/agent_control.sh --help	M 가능	launcher; bins: agent_control; skill·규칙 문서에 이름 있음; probe rc=0 python_exec=0 shim=0 net=0 0s
 audit_session_ssh--help	bash skills/terraforming_node/scripts/audit_session_ssh.sh --help	M 가능	launcher; bins: audit_session_ssh; skill·규칙 문서에 이름 있음; probe rc=0 python_exec=0 shim=0 net=0 0s

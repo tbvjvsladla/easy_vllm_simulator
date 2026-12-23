@@ -49,7 +49,7 @@
       "kind": "file",
       "git": "tracked",
       "owner": "hint-publisher",
-      "role": "hint 태그 카탈로그(원격 발행 태그에서 전량 파생 · 본문은 태그 zip 의 00-hint.md)"
+      "role": "hint 태그 카탈로그(원격 발행 태그에서 전량 파생 · 내용은 태그 zip)"
     },
     {
       "name": ".gitignore",
@@ -142,7 +142,7 @@
       "kind": "dir",
       "git": "tracked",
       "owner": "hint-publisher",
-      "role": "hint 배포 레이어(index.json·vocab.json·계약 · 발행 draft 는 비추적 .drafts/)"
+      "role": "hint 배포 레이어(index.json·vocab.json·계약)"
     },
     {
       "name": "output",

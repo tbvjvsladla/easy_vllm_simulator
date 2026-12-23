@@ -1,7 +1,7 @@
 //! Port of `check_sub_hint_equip.py` — the single sub's hint-publish equipment, judged and equipped on THAT node
-//! (hint clone outside the workspace git, `hints/.push_authority`, `GITHUB_TOKEN` presence). Same command line, exit codes
+//! (hint clone outside the workspace git, `GITHUB_TOKEN` presence). Same command line, exit codes
 //! (0 ready/equipped · 2 usage · 3 not ready · 4 equip failed), JSON (insertion order) and self-test lines. Secrets are never
-//! printed. The self-test's cross-check with the hint publisher's token rule reads its Rust owner `hint-publisher/rust/src/tag.rs` as text (it is not run).
+//! printed. The self-test's cross-check with the hint publisher's token rule reads its Rust owners `hint-publisher/rust/src/{git,tag}.rs` as text (it is not run).
 //!
 //! plan_26112012 (h53 · h56: the sub never reaches GitHub over ssh; the `envs/.env` mode is narrowed, never widened):
 //! * S1 — `--clone` pins the hint clone's push address `remote.origin.pushurl` to the credential-free https `--remote-url`, on a new
@@ -25,7 +25,6 @@ use std::process::{Command, Stdio};
 const ENV_FILE_REL: &str = env_file_mode::ENV_FILE_REL;
 const CLONE_DIR_KEY: &str = "HINT_CLONE_DIR";
 const TOKEN_KEY: &str = "GITHUB_TOKEN";
-const PUSH_FLAG_REL: &str = "hints/.push_authority";
 const CENTRAL_FLAG_REL: &str = "hints/.central_authority";
 const PII_TERMS_REL: &str = ".claude/pii_terms.txt";
 const HINT_BRANCH: &str = "hint";
@@ -475,42 +474,6 @@ pub fn equip_clone_value(ws: &Path, remote_url: &str) -> Result<&'static str, St
     equip_clone(ws, remote_url).map_err(fail_text)
 }
 
-fn ignored(ws: &Path, rel: &str) -> Option<bool> {
-    match git(ws, &["check-ignore", "-q", "--", rel]).code {
-        0 => Some(true),
-        1 => Some(false),
-        _ => None,
-    }
-}
-
-fn check_push_authority(ws: &Path) -> D {
-    let ign = ignored(ws, PUSH_FLAG_REL);
-    let tracked = git(ws, &["ls-files", "--error-unmatch", "--", PUSH_FLAG_REL]).code == 0;
-    let ign_v = ign.map_or(Value::Null, Value::Bool);
-    if tracked || ign == Some(false) {
-        return vec![("status", s("tracked_risk")), ("ignored", ign_v), ("tracked", Value::Bool(tracked)),
-            ("reason", s("역할 선언이 추적 대상이다 — 커밋되면 배포·복사된다(.gitignore 에 hints/.push_authority)"))];
-    }
-    if ign.is_none() {
-        return vec![
-            ("status", s("invalid")),
-            ("ignored", Value::Null),
-            (
-                "reason",
-                s("git check-ignore 판독 불가 — 워크스페이스 git 을 확인한다"),
-            ),
-        ];
-    }
-    if !ws.join(PUSH_FLAG_REL).is_file() {
-        return vec![
-            ("status", s("missing")),
-            ("ignored", Value::Bool(true)),
-            ("reason", s("--write-push-authority 로 장착한다")),
-        ];
-    }
-    vec![("status", s("ok")), ("ignored", Value::Bool(true))]
-}
-
 /// `environ`: `None` = the process environment.
 fn check_token(
     ws: &Path,
@@ -561,7 +524,6 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(Value, bool)
             ("remotes", Value::from(n as i64)),
         ]
     };
-    let push = check_push_authority(&ws);
     let central: D = if ws.join(CENTRAL_FLAG_REL).exists() {
         vec![
             ("status", s("present_violation")),
@@ -591,7 +553,6 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(Value, bool)
     ];
     let checks: Vec<(&str, D)> = vec![
         ("hint_clone", clone),
-        ("push_authority", push),
         ("central_authority", central),
         ("token", token),
         ("pii_terms", pii),
@@ -606,9 +567,8 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(Value, bool)
             .unwrap()
     };
     // `env_file_mode` is reported and acted on (next_actions) but is not a readiness condition of the hint equipment.
-    let good: [(&str, &[&str]); 6] = [
+    let good: [(&str, &[&str]); 5] = [
         ("hint_clone", &["ok"]),
-        ("push_authority", &["ok"]),
         ("central_authority", &["absent"]),
         ("token", &["present"]),
         ("pii_terms", &["present"]),
@@ -621,13 +581,6 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(Value, bool)
         "pushurl_unpinned" => actions.push(obj(vec![("actor", s("sub-agent")), ("step", s("reinstall")), ("how", s(REINSTALL_HOW))])),
         _ => actions.push(obj(vec![("actor", s("sub-agent")), ("step", s("clone")),
             ("how", s(&format!("{ENV_FILE_REL} 에 {CLONE_DIR_KEY}=<워크스페이스 밖 절대경로> 를 두고 `--clone --remote-url <메인이 Task Message 로 준 자격 없는 https 프로젝트 원격>`")))])),
-    }
-    if st("push_authority") != "ok" {
-        actions.push(obj(vec![
-            ("actor", s("sub-agent")),
-            ("step", s("push_authority")),
-            ("how", s("--write-push-authority")),
-        ]));
     }
     if st("env_file_mode") == "wide" {
         actions.push(obj(vec![
@@ -865,30 +818,6 @@ pub fn narrow_env_record(ws: &Path, workspace_shared: Option<&str>) -> (Value, b
     (record, narrowing.action != NarrowAction::Unknown)
 }
 
-fn equip_push_authority(ws: &Path, utc: Option<&str>) -> Result<&'static str, Fail> {
-    let st = check_push_authority(ws);
-    match status_of(&st).as_str() {
-        "ok" => return Ok("already"),
-        "missing" => {}
-        _ => {
-            let reason = field(&st, "reason").map_or("None".to_string(), str_of);
-            return Err(Fail::Usage(format!(
-                "push 역할 선언을 쓰지 않는다 — {reason}"
-            )));
-        }
-    }
-    let f = ws.join(PUSH_FLAG_REL);
-    let parent = f.parent().unwrap();
-    std::fs::create_dir_all(parent)
-        .map_err(|e| Fail::Raised(crate::raise::Raised::os(&e, &disp(parent))))?;
-    let body = format!(
-        "# hint 태그 push 역할 선언(비추적 · 배달 ✗ · 카탈로그 권위 아님) — check_sub_hint_equip.sh 가 썼다{}\n",
-        utc.filter(|u| !u.is_empty()).map_or(String::new(), |u| format!(" · {u}"))
-    );
-    std::fs::write(&f, body).map_err(|e| Fail::Raised(crate::raise::Raised::os(&e, &disp(&f))))?;
-    Ok("written")
-}
-
 // ── self-test ────────────────────────────────────────────────────────────────────────────────
 
 fn tempdir(prefix: &str) -> PathBuf {
@@ -1026,7 +955,7 @@ fn self_test() -> i32 {
     g(&ws, &["init", "-q"]);
     std::fs::write(
         ws.join(".gitignore"),
-        "envs/.env\nhints/.push_authority\nhints/.drafts/\n.claude/pii_terms.txt\n",
+        "envs/.env\nhints/.drafts/\n.claude/pii_terms.txt\n",
     )
     .unwrap();
     let clone_dir = td.join("hint-clone");
@@ -1042,13 +971,12 @@ fn self_test() -> i32 {
     let _net = InsteadOf::set(&origin, https);
     let r0 = ev(&ws, empty);
     ck(
-        "미장착 → ready=False · 클론 missing(미선언) · 토큰 absent · 마커 missing",
+        "미장착 → ready=False · 클론 missing(미선언) · 토큰 absent",
         r0.is_some()
             && !ready(&r0)
             && at(&r0, &["checks", "hint_clone", "status"]) == "missing"
             && at(&r0, &["checks", "hint_clone", "declared"]) == "False"
-            && at(&r0, &["checks", "token", "status"]) == "absent"
-            && at(&r0, &["checks", "push_authority", "status"]) == "missing",
+            && at(&r0, &["checks", "token", "status"]) == "absent",
         &dump(&r0),
     );
     ck(
@@ -1152,19 +1080,6 @@ fn self_test() -> i32 {
         matches!(equip_clone(&ws, https), Ok("already")) && pushurl(&clone_dir) == https,
         "",
     );
-    ck(
-        "--write-push-authority 정상",
-        matches!(
-            equip_push_authority(&ws, Some("2026-10-11T00:00:00Z")),
-            Ok("written")
-        ),
-        "",
-    );
-    ck(
-        "--write-push-authority 멱등",
-        matches!(equip_push_authority(&ws, None), Ok("already")),
-        "",
-    );
     let _ = std::fs::create_dir(ws.join(".claude"));
     std::fs::write(ws.join(PII_TERMS_REL), "").unwrap();
     let r1 = ev(&ws, empty);
@@ -1207,21 +1122,17 @@ fn self_test() -> i32 {
         ) == "env",
         "",
     );
-    // Cross-check with the hint publisher's rule: its Rust owner `hint-publisher/rust/src/tag.rs` (the port of `hintlib/tag.py`,
-    // plan_26111615 pass 3) must declare the same key and file and keep its reader (read as text — the publisher is not run
-    // here), and this port's reader must return the secret it reads.
-    let tag = default_workspace().join("skills/hint-publisher/rust/src/tag.rs");
-    let tag_ok = std::fs::read_to_string(&tag).is_ok_and(|t| {
+    // Cross-check with the hint publisher's rule: `git.rs` declares the same key and file, `tag.rs` re-exports them and reads the
+    // token through the same function (read as text — the publisher is not run here), and this port's reader returns the secret.
+    let publisher = default_workspace().join("skills/hint-publisher/rust/src");
+    let declared = std::fs::read_to_string(publisher.join("git.rs")).is_ok_and(|t| {
         t.contains(&format!("pub const TOKEN_KEY: &str = \"{TOKEN_KEY}\";"))
-            && t.contains(&format!(
-                "pub const TOKEN_ENV_FILE_REL: &str = \"{ENV_FILE_REL}\";"
-            ))
-            && t.contains("pub fn read_push_token(")
+            && t.contains(&format!("pub const TOKEN_ENV_FILE_REL: &str = \"{ENV_FILE_REL}\";"))
     });
     ck(
-        "hintlib.tag 와 토큰 키·파일·판독 규칙 일치(교차검증)",
-        tag_ok && read_env_key(&ws, TOKEN_KEY).ok().flatten().as_deref() == Some(secret),
-        "hintlib 적재 실패 또는 규칙 불일치",
+        "hint-publisher 와 토큰 키·파일 일치(교차검증)",
+        declared && read_env_key(&ws, TOKEN_KEY).ok().flatten().as_deref() == Some(secret),
+        "git.rs 판독 실패 또는 규칙 불일치",
     );
     let (pt1, pt1_code) = push_transport(&ws);
     let pt1_text = dumps_unicode(&pt1);
@@ -1338,6 +1249,7 @@ fn self_test() -> i32 {
         "",
     );
     g(&clone_dir, &["remote", "set-url", "origin", https]);
+    std::fs::create_dir_all(ws.join("hints")).unwrap();
     std::fs::write(ws.join(CENTRAL_FLAG_REL), "x\n").unwrap();
     let r5 = ev(&ws, empty);
     ck(
@@ -1361,15 +1273,6 @@ fn self_test() -> i32 {
         "",
     );
     g(&ws, &["remote", "remove", "origin"]);
-    let ws2 = td.join("ws2");
-    std::fs::create_dir(&ws2).unwrap();
-    g(&ws2, &["init", "-q"]);
-    ck(
-        "비-ignore 워크스페이스 마커 쓰기 거부",
-        matches!(equip_push_authority(&ws2, None), Err(Fail::Usage(_)))
-            && !ws2.join(PUSH_FLAG_REL).exists(),
-        "통과했다",
-    );
     ck(
         "판정 결정론(같은 입력 → 같은 JSON)",
         dump(&ev(&ws, empty)) == dump(&ev(&ws, empty)),
@@ -1505,8 +1408,6 @@ pub static SPEC: Spec = Spec {
         store(&["--workspace"]),
         flag(&["--clone"]),
         store(&["--remote-url"]),
-        flag(&["--write-push-authority"]),
-        store(&["--utc"]),
         flag(&["--self-test"]),
         flag(&["--push-transport"]),
         flag(&["--narrow-env-mode"]),
@@ -1520,7 +1421,7 @@ pub fn main(args: &[String]) -> i32 {
         Outcome::Ok(p) => p,
         Outcome::Exit(c) => return c,
     };
-    if a.flag(6) {
+    if a.flag(4) {
         return self_test();
     }
     let ws = resolve(
@@ -1528,12 +1429,12 @@ pub fn main(args: &[String]) -> i32 {
             .map(PathBuf::from)
             .unwrap_or_else(default_workspace),
     );
-    let (push_transport_mode, narrow_mode) = (a.flag(7), a.flag(8));
+    let (push_transport_mode, narrow_mode) = (a.flag(5), a.flag(6));
     let run = || -> Result<i32, Fail> {
-        if push_transport_mode && (a.flag(2) || a.flag(4) || narrow_mode) {
-            return Err(Fail::Usage("--push-transport 는 읽기 전용 판정이다 — 장착 플래그(--clone·--write-push-authority·--narrow-env-mode)와 함께 쓰지 않는다".into()));
+        if push_transport_mode && (a.flag(2) || narrow_mode) {
+            return Err(Fail::Usage("--push-transport 는 읽기 전용 판정이다 — 장착 플래그(--clone·--narrow-env-mode)와 함께 쓰지 않는다".into()));
         }
-        if a.text(9).is_some() && !narrow_mode {
+        if a.text(7).is_some() && !narrow_mode {
             return Err(Fail::Usage(
                 "--sub-workspace-shared 는 --narrow-env-mode 의 기록에만 실린다".into(),
             ));
@@ -1547,17 +1448,13 @@ pub fn main(args: &[String]) -> i32 {
             let r = equip_clone(&ws, a.text(3).unwrap_or(""))?;
             println!("{{\"equip\": \"clone\", \"result\": \"{r}\"}}");
         }
-        if a.flag(4) {
-            let r = equip_push_authority(&ws, a.text(5))?;
-            println!("{{\"equip\": \"push_authority\", \"result\": \"{r}\"}}");
-        }
         let mut corrected = true;
         if narrow_mode {
-            let (record, acted) = narrow_env_record(&ws, a.text(9));
+            let (record, acted) = narrow_env_record(&ws, a.text(7));
             println!("{}", agent_runtime_support::json::python_default(&record));
             corrected = acted;
         }
-        if a.flag(2) || a.flag(4) || narrow_mode {
+        if a.flag(2) || narrow_mode {
             return Ok(if corrected {
                 EXIT_READY
             } else {

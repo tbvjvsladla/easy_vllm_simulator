@@ -22,21 +22,27 @@
     },
     {
       "caller": "policies/claim_bindings.json",
-      "callee": "hint-publisher/rust/src/branch.rs",
+      "callee": "hint-publisher/rust/src/check.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/branch.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/branch.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
     {
       "caller": "policies/claim_bindings.json",
-      "callee": "hint-publisher/rust/src/cli/mod.rs",
+      "callee": "hint-publisher/rust/src/cli.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/cli/mod.rs 가 잇는다(원본 hint-publisher/scripts/hint.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
     {
       "caller": "policies/claim_bindings.json",
-      "callee": "hint-publisher/rust/src/evidence/e4.rs",
+      "callee": "hint-publisher/rust/src/git.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/evidence/e4.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/evidence.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
+    },
+    {
+      "caller": "policies/claim_bindings.json",
+      "callee": "hint-publisher/rust/src/payload.rs",
+      "phase": "verification_plane",
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
     {
       "caller": "policies/claim_bindings.json",
@@ -49,18 +55,6 @@
       "callee": "hint-publisher/rust/src/tag.rs",
       "phase": "verification_plane",
       "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/tag.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/tag.py)"
-    },
-    {
-      "caller": "policies/claim_bindings.json",
-      "callee": "hint-publisher/rust/src/template/t1.rs",
-      "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/template/t1.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/template.py)"
-    },
-    {
-      "caller": "policies/claim_bindings.json",
-      "callee": "hint-publisher/rust/src/template/t2.rs",
-      "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/template/t2.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/template.py)"
     },
     {
       "caller": "policies/claim_bindings.json",
@@ -316,21 +310,27 @@
     },
     {
       "caller": "policies/registry.yaml",
-      "callee": "hint-publisher/rust/src/branch.rs",
+      "callee": "hint-publisher/rust/src/check.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/branch.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/branch.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
       "caller": "policies/registry.yaml",
-      "callee": "hint-publisher/rust/src/cli/mod.rs",
+      "callee": "hint-publisher/rust/src/cli.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/cli/mod.rs 가 잇는다(원본 hint-publisher/scripts/hint.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
       "caller": "policies/registry.yaml",
-      "callee": "hint-publisher/rust/src/evidence/e4.rs",
+      "callee": "hint-publisher/rust/src/git.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/evidence/e4.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/evidence.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
+    },
+    {
+      "caller": "policies/registry.yaml",
+      "callee": "hint-publisher/rust/src/payload.rs",
+      "phase": "verification_plane",
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
       "caller": "policies/registry.yaml",
@@ -343,18 +343,6 @@
       "callee": "hint-publisher/rust/src/tag.rs",
       "phase": "verification_plane",
       "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/tag.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/tag.py)"
-    },
-    {
-      "caller": "policies/registry.yaml",
-      "callee": "hint-publisher/rust/src/template/t1.rs",
-      "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/template/t1.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/template.py)"
-    },
-    {
-      "caller": "policies/registry.yaml",
-      "callee": "hint-publisher/rust/src/template/t2.rs",
-      "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/template/t2.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/template.py)"
     },
     {
       "caller": "policies/registry.yaml",
@@ -634,6 +622,12 @@
     },
     {
       "caller": "rust/policy-distribution/src/checks.rs",
+      "callee": "adversarial-benchmark/scripts/render_bench_section.sh",
+      "phase": "runtime_operational",
+      "reason": "배포 무결성 러너(bench_section_selftest)가 벤치 절 렌더러의 --selftest 를 실행한다. 렌더러는 adversarial-benchmark 로 옮겼다"
+    },
+    {
+      "caller": "rust/policy-distribution/src/checks.rs",
       "callee": "adversarial-benchmark/scripts/run_bench.sh",
       "phase": "verification_plane",
       "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사"
@@ -664,13 +658,7 @@
     },
     {
       "caller": "rust/policy-distribution/src/checks.rs",
-      "callee": "hint-publisher/scripts/render_bench_section.sh",
-      "phase": "verification_plane",
-      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사 — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/scripts/render_bench_section.sh 가 잇는다(원본 hint-publisher/scripts/render_bench_section.py)"
-    },
-    {
-      "caller": "rust/policy-distribution/src/checks.rs",
-      "callee": "hint-publisher/templates/00-hint.prompt.md",
+      "callee": "hint-publisher/templates/hint-branch-README.md",
       "phase": "verification_plane",
       "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사"
     },
@@ -880,33 +868,15 @@
     },
     {
       "caller": "rust/policy-predicates/src/claims_hint.rs",
-      "callee": "hint-publisher/rust/Cargo.toml",
-      "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/Cargo.toml 가 잇는다(원본 hint-publisher/scripts/hint.py)"
-    },
-    {
-      "caller": "rust/policy-predicates/src/claims_hint.rs",
       "callee": "hint-publisher/rust/src",
       "phase": "verification_plane",
       "reason": "조항 술어가 그 조항을 구현하는 소유자 Rust 소스(hint-publisher/rust/src)의 동작·텍스트를 직접 검사한다(plan_26111615 pass 3 · .py 원본 대신 Rust 소유자)"
     },
     {
       "caller": "rust/policy-predicates/src/claims_hint.rs",
-      "callee": "hint-publisher/rust/src/catalog.rs",
+      "callee": "hint-publisher/rust/src/git.rs",
       "phase": "verification_plane",
-      "reason": "조항 술어가 그 조항을 구현하는 소유자 Rust 소스(hint-publisher/rust/src/catalog.rs)의 동작·텍스트를 직접 검사한다(plan_26111615 pass 3 · .py 원본 대신 Rust 소유자)"
-    },
-    {
-      "caller": "rust/policy-predicates/src/claims_hint.rs",
-      "callee": "hint-publisher/rust/src/cli",
-      "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/cli 가 잇는다(원본 hint-publisher/scripts/hint.py)"
-    },
-    {
-      "caller": "rust/policy-predicates/src/claims_hint.rs",
-      "callee": "hint-publisher/rust/src/cli/mod.rs",
-      "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/cli/mod.rs 가 잇는다(원본 hint-publisher/scripts/hint.py)"
+      "reason": "조항 술어가 git.rs 를 읽어 PAT(GITHUB_TOKEN)는 https 전송에서만 읽는지 검사한다"
     },
     {
       "caller": "rust/policy-predicates/src/claims_hint.rs",
@@ -916,13 +886,13 @@
     },
     {
       "caller": "rust/policy-predicates/src/claims_hint.rs",
-      "callee": "hint-publisher/templates/00-hint.prompt.md",
+      "callee": "hint-publisher/scripts/hint.sh",
       "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
+      "reason": "조항 술어가 발행기 런처를 서브 렌더 결과에서 찾고, 원격 URL 을 박아 두지 않았는지 읽어 검사한다"
     },
     {
       "caller": "rust/policy-predicates/src/claims_hint.rs",
-      "callee": "hint-publisher/templates/{name}.prompt.md",
+      "callee": "hint-publisher/templates/hint-branch-README.md",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
     },
@@ -940,12 +910,6 @@
     },
     {
       "caller": "rust/policy-predicates/src/claims_hint.rs",
-      "callee": "upstream-version-watch/SKILL.md",
-      "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
-    },
-    {
-      "caller": "rust/policy-predicates/src/claims_hint.rs",
       "callee": "upstream-version-watch/scripts/sync_branches.sh",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
@@ -953,12 +917,6 @@
     {
       "caller": "rust/policy-predicates/src/claims_hint.rs",
       "callee": "upstream-version-watch/scripts/sync_to_sub.sh",
-      "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
-    },
-    {
-      "caller": "rust/policy-predicates/src/claims_hint.rs",
-      "callee": "x",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
     },
@@ -1357,12 +1315,6 @@
       "callee": "upstream-version-watch/templates/Dockerfile.source-build.template",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
-    },
-    {
-      "caller": "rust/policy-predicates/src/companion.rs",
-      "callee": "hint-publisher/rust/src/core.rs",
-      "phase": "verification_plane",
-      "reason": "동반 술어 — 스킬 스크립트·SKILL.md 텍스트를 읽어 판정 — plan_26111615 Rust 이식: 같은 간선을 hint-publisher/rust/src/core.rs 가 잇는다(원본 hint-publisher/scripts/hintlib/core.py)"
     },
     {
       "caller": "rust/policy-predicates/src/companion.rs",
@@ -1849,42 +1801,6 @@
       "callee": "terraforming_node/references/*.md",
       "phase": "verification_plane",
       "reason": "린트(INFO) — 스킬 references 의 유령 policy: 인용 스캔 · terraforming_node 라우터 줄 수 관측(합격선 아님)"
-    },
-    {
-      "caller": "rust/policy-selftest/src/hint_suite.rs",
-      "callee": "adversarial-benchmark/rust/src/assemble_sweep_meta.rs",
-      "phase": "verification_plane",
-      "reason": "self-test 배포 사본이 실제 Rust index producer의 model 키 규칙 앵커를 읽도록 소유 소스를 복사한다"
-    },
-    {
-      "caller": "rust/policy-selftest/src/hint_suite.rs",
-      "callee": "adversarial-benchmark/scripts/publish_benchmark_record.sh",
-      "phase": "verification_plane",
-      "reason": "hint 발행 E2E 픽스처가 벤치 발행 기록 런처를 배포 자리에 둔다(원본 runtime_selftest.py 의 같은 픽스처 · plan_26111615 Rust 이식)"
-    },
-    {
-      "caller": "rust/policy-selftest/src/hint_suite.rs",
-      "callee": "adversarial-benchmark/scripts/render_report.sh",
-      "phase": "verification_plane",
-      "reason": "self-test 러너 — owner --self-test 호출·픽스처 복사·워치독 패리티 텍스트 대조"
-    },
-    {
-      "caller": "rust/policy-selftest/src/hint_suite.rs",
-      "callee": "hint-publisher",
-      "phase": "verification_plane",
-      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사"
-    },
-    {
-      "caller": "rust/policy-selftest/src/hint_suite.rs",
-      "callee": "hint-publisher/rust/target/release/hint",
-      "phase": "verification_plane",
-      "reason": "hint 발행 E2E 가 이 체크아웃의 native hint 실행파일(HINT_BIN)로 배포 사본의 hint.sh 를 돌린다(원본은 hint.py 사본을 in-process 로 구동 · plan_26111615)"
-    },
-    {
-      "caller": "rust/policy-selftest/src/hint_suite.rs",
-      "callee": "hint-publisher/scripts",
-      "phase": "verification_plane",
-      "reason": "self-test 러너 — owner --self-test 호출·픽스처 복사·워치독 패리티 텍스트 대조"
     },
     {
       "caller": "rust/policy-selftest/src/suite.rs",

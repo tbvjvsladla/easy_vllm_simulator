@@ -21,7 +21,7 @@
   explorer 재발동 **제안**(2026-09-29 `plan_26092923_58_27` 배선 · 2026-12-09 `plan_26120919` 재정의: 셀 기록 사유 `lite_server_failed` · 캠페인 셀 실패 입력 기록 · 같은 실패 지문이 아니면 `reentry: proposed` · 실행은 사람 승인). 종료코드는 raw 판정에서 **파생**한다(단일 권위). native 평면은 서버 로그를 `--engine-log` 로 선언한다
   (**필수** — 없으면 `lite_bench`·`sweep_bench` 모두 exit 2 · 2026-09-29 전에는 조용히 ① 이었고 native full 스윕이 GuideLLM 에 못 들어갔다). β(`--publish-report`)의 raw 는 `--out-dir` 미지정 시 `benchlog/lite_publish/<config>_<UTC>/` 에 따로 둔다(α 가 덮지 않는다). 행동은 진입 경로가 정한다 — **α 자동 핸드오프 = 기록·보고만**(리포트·인증서 ✗ · 재빌드 ✗) ·
   **β lite-only 셀** `--publish-report` = 리포트(판정과 무관) + PASS 일 때만 **lite 등급 인증서**(`publish_benchmark_record.sh --lite-raw-json`) ·
-  **γ 강등 셀** = sweep 경로가 index.lite 의 판정 PASS 에서 lite 등급 인증서. lite 등급 인증서는 hint 발행 자격의 근거이고(completion_gate
+  **γ 강등 셀** = sweep 경로가 index.lite 의 판정 PASS 에서 lite 등급 인증서. lite 등급 인증서는(completion_gate
   `HINT_MAP_REQUIRES_LITE_PASS_CERTIFICATE`) 성능 완료의 근거가 아니다(`CERTIFICATE_GRADE_NOT_FULL`).
 - **② 의 사인 판독 — 열벽 사살 ≠ 서버 응답 실패(2026-12-09 · `plan_26120919` lane C)**: judge 가 `server_failed` 를 내면 `lite_bench` 가
   `bench_signals.sh server-death --raw <raw> --events-dir docs/logs/<node_id>/events`(node_id = `node_identity.sh --resolve` · 경로 규약
@@ -89,8 +89,8 @@
     lite 고유 결함이 아니라 `doc_naming` 이 report·인증서를 **종류별로 따로** 스캔하는 구조의 결함이다(같은 시간대 full 스윕
     둘 중 앞 스윕이 인증서 없이 끝나도 같다). 교정 자리는 명명 SSOT(후속).
   - 바인딩: `bash policies/runtime/evidence_publisher.sh publish-lite-report --topic <map_only 토픽> --bench-report-src <그 리포트>`(복사 ✗ · 측정 구성
-    표가 `bench_mode | lite` 라고 말하는 리포트만 받는다). 결손 코드(`skills/hint-publisher/rust/src/evidence/e1.rs` `MISSING_CODES`)·카탈로그 컬럼
-    (`skills/hint-publisher/rust/src/catalog.rs` `CATALOG_COLUMNS`)은 hint-publisher 소관이다(계약 `hints/HINT_ISSUANCE_CONTRACT.md` 의 lite 셀 통로 절 —
+    표가 `bench_mode | lite` 라고 말하는 리포트만 받는다). 결손 코드(hint 태그의 결손 기재)·카탈로그 컬럼
+    (`skills/hint-publisher/rust/src/catalog.rs`)은 hint-publisher 소관이다(계약 `hints/HINT_ISSUANCE_CONTRACT.md` 의 lite 셀 통로 절 —
     옛 인용 §3.0.1 · 절 번호는 계약 개정으로 바뀔 수 있어 정의 자리를 함께 적는다).
 - **자동 핸드오프 = 헌법 명시 예외**: recipe→adversarial **lite 한정** 자동 수행은 "무인 자동실행 없음" 트리거 정책의
   **명시 예외**다(안전망 데몬 예외와 동형 — 관측·inform-only 한정). **full 벤치·bump·다운로드의 완전-수동 속성은 불변**.
@@ -162,7 +162,7 @@
     | 사람용 리포트 반복 축 절 `bench_mode` 행(full 행·강등 행 모두) | 사살 대조 `not_scanned`·`unavailable` + "⚠ 대조 불가(보지 못했음 — 사살 없음이 아니다)" + 대조 노드 요약(`classify_cell.events_scan_summary` · 출처 서술에 이미 있으면 한 번만) |
     | 측정 구성 표 `bench_mode_source`·`downgrade_reason_source` | 출처 서술에 `not-scanned(… 대조 노드[main=miss · sub(원격)=not_scanned(회수본 없음 …)])` |
     | 인증서 필드 | **싣지 않는다** — 인증서는 판정 기록을 바인딩할 뿐 대조 범위 필드가 없다(full 인증서가 서브 not_scanned 인 채 발행될 수 있다 · 스키마 개정은 hint 계약과 함께 결정 · plan_26091407 §9 후속) |
-    | hint 측정 구성 표(배포 평면) | **싣지 않는다** — 배포 키는 열거형·수치(`skills/hint-publisher/rust/src/evidence/e1.rs` `DISTRIBUTED_MEASUREMENT_KEYS` → 페이로드 `PAYLOAD.measurement_config` · 측정 수치 자체는 `PAYLOAD.measurement`)이고 출처 서술은 PII 사유로 배포되지 않는다(출처 표시는 읽은 문서의 파일 이름만 적는 `source` 칸 하나 — `bench_report(<파일명>)`·`certificate(<파일명>)`·발행 기록). 대조 범위는 바인딩된 리포트(docs 평면)에서 읽는다. 배포 열거형으로 올릴지는 hint 계약 개정 사안이다(plan_26091407 §9 후속) |
+    | hint 측정 구성 표(배포 평면) | **싣지 않는다** — 배포 키는 열거형·수치(발행기는 `bench_mode` 만 `PAYLOAD.measurement_config` 에 싣는다 · 측정 수치 자체는 `PAYLOAD.measurement`)이고 출처 서술은 PII 사유로 배포되지 않는다(출처 표시는 읽은 문서의 파일 이름만 적는 `source` 칸 하나 — `bench_report(<파일명>)`·`certificate(<파일명>)`·발행 기록). 대조 범위는 바인딩된 리포트(docs 평면)에서 읽는다. 배포 열거형으로 올릴지는 hint 계약 개정 사안이다(plan_26091407 §9 후속) |
     | Broad Search 셀 기록 | `downgrade_correlation` 사본 · 셀 종결 사인 출처 `not-scanned(`/`correlation-unavailable(` 접두사 |
   - **multi 에서 결론을 내는 순서**: 스윕 종료 시 서브 기록은 보통 아직 회수되지 않았다(→ `not_scanned`). `fetch_sub_docs.sh --topology=multi --apply`
     (통로를 **선언**한다 — 두 통로 manifest 의 서브 host 가 다르면 선언 없이는 exit 4)
@@ -196,7 +196,7 @@
   bench_mode 판정 기록의 부재·판독 실패·다른 측정의 기록은 **발행을 막지 않고** "미확정 — 사유" 로 적는다(명시
   `--bench-mode-json` 이 그러면 exit 2). 판정 절 앞에 **측정 구성 표**(`bench_mode`·`bench_mode_kind`·출처·`downgrade_reason`·
   도구·버전·요청 반복·판정점 완주)를 싣는다 — 경량 리포트와 같은 제목·키이고(`render_report.MEASUREMENT_CONFIG_*` =
-  hint 파서 `render_bench_section.MEASUREMENT_CONFIG_*`), 강등 셀의 리포트는 이 표가 `bench_mode | lite` 라고 말하므로
+  측정 구성 표 파서 `render_bench_section.MEASUREMENT_CONFIG_*`), 강등 셀의 리포트는 이 표가 `bench_mode | lite` 라고 말하므로
   같은 lite 통로의 바인딩 대상이 된다(`evidence_publisher init --downgrade-from full_benchmark --downgrade-reason <사유>`
   가 full_benchmark 토픽을 map_only 로 재분류하며 바인딩을 보존한다 · 사유 어휘 = `classify_cell.DOWNGRADE_REASONS` ·
   재분류는 바인딩된 리포트의 이 표가 `downgraded-lite` 와 같은 사유를 말할 때만 열린다 — 선언만으로는 열리지 않는다).
