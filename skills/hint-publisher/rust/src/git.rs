@@ -26,11 +26,14 @@ impl<'a> Git<'a> {
     /// Uses the token of `workspace` when `remote` is a GitHub https URL; no other host receives it.
     pub fn authenticated(dir: &'a Path, workspace: &Path, remote: &str) -> Self {
         let mut git = Self::new(dir);
-        let github = git
+        let url = git
             .try_out(&["remote", "get-url", "--push", remote])
-            .unwrap_or_else(|| remote.to_owned())
-            .starts_with("https://github.com/");
-        if github {
+            .unwrap_or_else(|| remote.to_owned());
+        // GitHub over https: the scheme and the host name both have to match.
+        let https = url
+            .strip_prefix("https://")
+            .is_some_and(|rest| rest.split('/').next() == Some("github.com"));
+        if https {
             git.token = std::env::var(TOKEN_KEY)
                 .ok()
                 .filter(|t| !t.is_empty())
