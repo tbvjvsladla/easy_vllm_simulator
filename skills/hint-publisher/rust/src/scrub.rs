@@ -33,9 +33,10 @@ fn describe(kind: &str) -> (&'static str, &'static str) {
         "NODE_IP" => ("노드 사이 통신에 쓰는 IP", "192.0.2.10"),
         "HOSTNAME" => ("장비 이름", "gpu-node-1"),
         "SSH_USER" => ("SSH 계정", "user"),
-        "NIC" => (
-            "노드 사이 통신 장치 이름(`ip link`, `ibdev2netdev`)",
-            "eth0",
+        "NIC" => ("노드 사이 통신 랜카드 이름(`ip link`)", "eth0"),
+        "HCA" => (
+            "노드 사이 RDMA 장치 이름(`ibdev2netdev` 줄의 첫 이름, 랜카드 이름과 다르다)",
+            "mlx5_0",
         ),
         "SECRET" => ("비밀 값(토큰·키·비밀번호)", "자기 값"),
         _ => ("개인 경로", "data/path"),
@@ -73,7 +74,7 @@ pub fn manifest_values(manifest: &Value) -> Vec<(&'static str, String)> {
         .into_iter()
         .flatten()
     {
-        found.push(("NIC", card));
+        found.push(("HCA", card));
     }
     for point in manifest["library"]["access_points"]
         .as_object()

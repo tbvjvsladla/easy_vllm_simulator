@@ -24,18 +24,12 @@ pub fn serve_files(cell: &Cell) -> Result<Vec<String>> {
         format!("envs/.env.{config}"),
         format!("configs/{config}.yaml"),
         format!("configs/{config}.sh"),
-        "configs/arm_patch.sh".to_owned(),
+        serve_config("arm_patch.sh"),
         format!("configs/{config}_patch.py"),
     ];
     if cell.topology == "multi" {
-        wanted.extend(
-            [
-                "envs/.env.cluster",
-                "envs/.env.interconnect",
-                "configs/serve_runner.sh",
-            ]
-            .map(str::to_owned),
-        );
+        wanted.extend(["envs/.env.cluster", "envs/.env.interconnect"].map(str::to_owned));
+        wanted.push(serve_config("serve_runner.sh"));
     }
     let dockerfile = cell_dockerfile(cell)?;
     let sources =
@@ -72,6 +66,12 @@ pub fn serve_files(cell: &Cell) -> Result<Vec<String>> {
         .into_iter()
         .filter(|f| safe(f) && cell.dir.join(f).is_file())
         .collect())
+}
+
+/// A file in the `configs/` of a serving folder. Folder and name are joined here because it is a path of that folder,
+/// not of this repository.
+pub fn serve_config(name: &str) -> String {
+    format!("configs/{name}")
 }
 
 /// The two scripts that hold the commands a venv serving was prepared and started with.
@@ -222,6 +222,25 @@ impl Source<'_> {
             .collect()
     }
 
+    /// Worker logs the main holds, relative to the serving folder. None of them is carried.
+    fn worker_logs(&self) -> Vec<String> {
+        let config = &self.cell.config;
+        let measured = self.cell.dir.join(format!("benchlog/serve_fail_{config}"));
+        let mut logs = vec![self
+            .cell
+            .dir
+            .join(format!("benchlog/slave_up_{config}.log"))];
+        logs.extend(record::entries(&measured).into_iter().filter(|path| {
+            let name = record::file_name(path);
+            name.starts_with("slave") && name.ends_with(".log")
+        }));
+        logs.iter()
+            .filter(|path| path.is_file())
+            .filter_map(|path| path.strip_prefix(&self.cell.dir).ok())
+            .map(|path| path.display().to_string())
+            .collect()
+    }
+
     fn missing(&self, base_model: Option<&str>) -> Vec<String> {
         let mut missing = Vec::new();
         if self.resolved.is_none() {
@@ -230,7 +249,7 @@ impl Source<'_> {
         if base_model.is_none() {
             missing.push("base_model".to_owned());
         }
-        if self.cell.topology == "multi" {
+        if self.cell.topology == "multi" && self.worker_logs().is_empty() {
             missing.push("워커 서빙 기록".to_owned());
         }
         missing.extend(self.unrecorded_scripts());
@@ -264,7 +283,57 @@ impl Source<'_> {
         Ok(args.join(" "))
     }
 
-    fn commands(&self) -> Result<(Vec<String>, Vec<String>)> {
+    /// What to look at on the receiving machine before the build commands.
+    fn before_build(&self) -> Result<String> {
+        let venv = self.cell.plane == "venv";
+        let multi = self.cell.topology == "multi";
+        let mut notes = Vec::new();
+        if venv {
+            let mut note = "이미지 이름은 `docker build`의 `-t` 뒤 이름이다. `docker images`에 같은 이름이 있으면 새 이름으로 바꾼다.".to_owned();
+            if self.unrecorded_scripts().is_empty() {
+                note += " `build.sh`에 그 이름이 있으면 함께 바꾼다.";
+            }
+            notes.push(note);
+        } else {
+            let files = [
+                ".env".to_owned(),
+                "envs/.env.cluster".to_owned(),
+                format!("envs/.env.{}", self.cell.config),
+            ];
+            // The later `--env-file` wins.
+            let holder = files.into_iter().rev().find(|file| {
+                (multi || file != "envs/.env.cluster")
+                    && env_file(&self.cell.dir.join(file))
+                        .iter()
+                        .any(|(key, value)| key == "IMAGE_TAG" && !value.is_empty())
+            });
+            if let Some(holder) = holder {
+                notes.push(format!("이미지 이름은 `serve/{holder}`의 `IMAGE_TAG`다. `docker images`에 같은 이름이 있으면 새 이름으로 바꾼다."));
+            }
+        }
+        if multi {
+            notes.push("두 번째 노드에도 같은 이름의 이미지가 있어야 한다. 그 노드에서도 빌드하거나 첫 노드의 이미지를 옮긴다.".to_owned());
+        }
+        let needs_runtime = !venv
+            && compose::services(&cell_compose(&self.cell)?)
+                .iter()
+                .any(|(_, service)| service["runtime"] == "nvidia");
+        if needs_runtime {
+            notes.push(
+                "compose에 `runtime: nvidia`가 있어 도커에 `nvidia` 런타임이 등록돼 있어야 한다. `docker info | grep -i runtimes`에 `nvidia`가 없으면 `up`에서 막힌다. \
+                 CDI(`nvidia.com/gpu=all`)가 설정된 장비라면 `serve/docker-compose.yaml`의 `runtime: nvidia` 줄을 아래로 바꾼다.\n\n\
+                 ```yaml\ndeploy: {resources: {reservations: {devices: [{driver: cdi, device_ids: [\"nvidia.com/gpu=all\"], capabilities: [gpu]}]}}}\n```"
+                    .to_owned(),
+            );
+        }
+        Ok(notes
+            .into_iter()
+            .map(|note| format!("{note}\n\n"))
+            .collect())
+    }
+
+    /// The build, serve and stop commands of the README.
+    fn commands(&self) -> Result<(Vec<String>, Vec<String>, Vec<String>)> {
         let config = &self.cell.config;
         if self.cell.plane == "venv" {
             let unrecorded = self.unrecorded_scripts();
@@ -281,7 +350,8 @@ impl Source<'_> {
             if self.cell.topology == "multi" && unrecorded.is_empty() {
                 serve.push("# 두 번째 장비에서는 같은 serve 폴더를 두고 같은 두 스크립트를 실행합니다. 스크립트가 역할을 나누면 그 스크립트를 봅니다.".to_owned());
             }
-            return Ok((build, serve));
+            // The scripts do not say how to stop what they start.
+            return Ok((build, serve, Vec::new()));
         }
         let multi = self.cell.topology == "multi";
         let cluster = if multi {
@@ -300,11 +370,17 @@ impl Source<'_> {
             "cd serve".to_owned(),
             format!("{base} --profile {profile} up -d"),
         ];
+        let mut stop = vec![
+            "cd serve".to_owned(),
+            format!("{base} --profile {profile} down"),
+        ];
         if multi {
             serve.push("# 두 번째 노드에서 같은 serve 폴더를 두고:".to_owned());
             serve.push(format!("{base} --profile slave up -d"));
+            stop.push("# 두 번째 노드에서:".to_owned());
+            stop.push(format!("{base} --profile slave down"));
         }
-        Ok((build, serve))
+        Ok((build, serve, stop))
     }
 
     /// Where `model:` of the serving yaml is, taken from the compose mounts.
@@ -408,15 +484,24 @@ impl Source<'_> {
         }
 
         out += &format!("\n{}\n", self.model_location(model));
+        out += "\n모델 받는 곳: <<작성: 어디에서 어떤 모델을 받는지. 확인한 것만 적기>>\n";
 
-        let (build, serve) = self.commands()?;
+        let (build, serve, stop) = self.commands()?;
         let port = self.var("SERVING_PORT").unwrap_or("8000");
         out += "\n## 빌드\n\n";
         if self.cell.plane == "venv" {
             out += "도커 이미지가 먼저 필요합니다. venv에 넣을 휠을 그 이미지에서 꺼냅니다.\n\n";
         }
+        out += &self.before_build()?;
         out += &format!("```bash\n{}\n```\n", build.join("\n"));
         out += &format!("\n## 서빙\n\n```bash\n{}\n```\n\n확인:\n\n```bash\ncurl http://localhost:{port}/v1/models\n```\n", serve.join("\n"));
+        out += &format!(
+            "\n뜨면 추론 요청 예(`<id>`는 위 응답의 `id`):\n\n```bash\ncurl http://localhost:{port}/v1/completions -H 'Content-Type: application/json' \
+             -d '{{\"model\": \"<id>\", \"prompt\": \"Hello\", \"max_tokens\": 16}}'\n```\n"
+        );
+        if !stop.is_empty() {
+            out += &format!("\n내리기:\n\n```bash\n{}\n```\n", stop.join("\n"));
+        }
         out += &format!(
             "\n## 막히면 묻기\n\n이 폴더와 오류 로그를 에이전트에게 보여 주고 물어본다. 예:\n\n\
              - \"이 폴더의 serve/를 내 장비에서 띄우려면 어떤 값을 바꿔야 해?\"\n\
@@ -431,33 +516,33 @@ impl Source<'_> {
         for script in self.unrecorded_scripts() {
             out += &format!("- `serve/{script}`: 없음\n");
         }
+        if self.cell.topology == "multi" {
+            let logs = self.worker_logs();
+            let kept = if logs.is_empty() {
+                "메인에서 찾지 못함".to_owned()
+            } else {
+                format!("메인에 있고 담지 않음(`{}`)", logs.join("`, `"))
+            };
+            out += &format!("- 워커 쪽 로그: {kept}. 워커에 넘긴 값은 `serve/envs/.env.cluster`, `.env.interconnect`\n");
+        }
         let values = self.values();
         if values.is_empty() {
             out += "- resolved.json: 없음\n";
         } else {
-            out += "- resolved.json: 원본은 담지 않고 값만 옮김\n";
+            out += "\n### 값만 옮긴 것\n\n`resolved.json` 원본은 담지 않고 아래 값만 옮겼다.\n\n";
             for (label, value) in values {
-                out += &format!("  - {label}: `{value}`\n");
+                out += &format!("- {label}: `{value}`\n");
             }
-        }
-        if self.cell.topology == "multi" {
-            let log = self
-                .cell
-                .dir
-                .join(format!("benchlog/slave_up_{config}.log"));
-            let kept = if log.is_file() {
-                "컨테이너를 올린 로그만 메인에 있고 담지 않음"
-            } else {
-                "기록 없음"
-            };
-            out += &format!("- 워커 쪽 서빙 기록: 없음({kept}). 워커에 넘긴 값은 `serve/envs/.env.cluster`, `.env.interconnect`\n");
         }
         out += "\n## 이미 아는 차이\n\n<<작성: 받는 사람 장비에서 달라질 수 있는 것을 한 줄씩. 없으면 없다고 적기>>\n";
         Ok(out)
     }
 
     fn journey(&self) -> String {
-        let mut out = String::from("# 미검증 작업 기록\n\n");
+        let mut out = String::from(
+            "# 미검증 작업 기록\n\n\"미검증\"은 아래 내용을 따로 다시 확인하지 않았다는 뜻이다. \
+             `serve/`에 없는 저장소 도구 이름이 나오면 찾지 않아도 된다. 태그에 담지 않았다.\n\n",
+        );
         if let Some(other) = &self.other {
             let (y, m, d, h, min, _) = crate::civil(other.time + 9 * 3600);
             let word = if other.ok { SERVED } else { FAILED };

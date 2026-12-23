@@ -668,6 +668,8 @@ fn venv_scripts_are_carried_and_required() {
         "docker build -f Dockerfile",
         "bash venv/tiny/build.sh",
         "bash venv/tiny/serve.sh",
+        "모델 받는 곳: <<작성:",
+        "`-t` 뒤 이름",
     ] {
         assert!(readme.contains(line), "{readme}");
     }
@@ -692,4 +694,85 @@ fn failure_reason_reaches_the_tag_message() {
         .success());
     let message = git(&site.remote, &["tag", "-l", "--format=%(contents)"]);
     assert!(message.contains("이유: 채움"), "{message}");
+}
+
+#[test]
+fn two_node_compose_readme_tells_the_receiver_what_to_prepare() {
+    let site = Site::new("twonode");
+    put(
+        &site.repo,
+        "output/multi/manifest.yaml",
+        "gpu_model: \"Test GPU X\"\nself_role: main\ninterconnect:\n  socket_iface: enpfake0\n  hca_devices: [rocefake0]\n",
+    );
+    put(
+        &site.repo,
+        "output/multi/docker-compose.yaml",
+        "services:\n  head:\n    image: ${IMAGE_TAG}\n    runtime: nvidia\n",
+    );
+    put(
+        &site.repo,
+        "output/multi/envs/.env.tiny",
+        "IMAGE_TAG=tiny:1\nSERVING_PORT=8999\nNCCL_SOCKET_IFNAME=enpfake0\nNCCL_IB_HCA=rocefake0\n",
+    );
+    put(
+        &site.repo,
+        "output/multi/configs/tiny.yaml",
+        "model: /app/models/Org/Tiny-1B\nmax-model-len: 4096\n",
+    );
+    put(
+        &site.repo,
+        "output/multi/resolved.json",
+        r#"{"vllm_version":"9.9.9"}"#,
+    );
+    put(
+        &site.repo,
+        "output/multi/benchlog/serve_fail_tiny/engine_exited_20210101T000000Z.log",
+        "RuntimeError: out of memory\n",
+    );
+    let readme = || {
+        let output = site.hint(&[
+            "make",
+            "--config",
+            "tiny",
+            "--topology",
+            "multi",
+            "--failed",
+        ]);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let draft = text.lines().rev().find_map(|l| l.strip_prefix("DRAFT "));
+        let draft = PathBuf::from(draft.unwrap_or_else(|| panic!("{output:?}")));
+        hintlib::read(&draft.join("payload/README.md")).expect("readme")
+    };
+    let without = readme();
+    for line in [
+        "`serve/envs/.env.tiny`의 `IMAGE_TAG`",
+        "두 번째 노드에도 같은 이름의 이미지",
+        "docker info | grep -i runtimes",
+        "capabilities: [gpu]",
+        "/v1/completions",
+        "--profile master down",
+        "--profile slave down",
+        "워커 쪽 로그: 메인에서 찾지 못함",
+        "### 값만 옮긴 것",
+        "__HINT_HCA__",
+        "__HINT_NIC__",
+    ] {
+        assert!(without.contains(line), "{line}: {without}");
+    }
+    put(
+        &site.repo,
+        "output/multi/benchlog/serve_fail_tiny/slave_measured.log",
+        "Application startup complete\n",
+    );
+    put(
+        &site.repo,
+        "output/multi/docker-compose.yaml",
+        "services:\n  head:\n    image: ${IMAGE_TAG}\n",
+    );
+    let with = readme();
+    assert!(
+        with.contains("담지 않음(`benchlog/serve_fail_tiny/slave_measured.log`)")
+            && !with.contains("runtimes"),
+        "{with}"
+    );
 }

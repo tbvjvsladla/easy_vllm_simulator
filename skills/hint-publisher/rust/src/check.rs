@@ -5,7 +5,7 @@ use std::process::Command;
 
 use crate::compose::{self, read_yaml};
 use crate::git::{env_entries, Git, TOKEN_ENV_FILE_REL};
-use crate::payload::{draft_vars, venv_scripts, FAILED};
+use crate::payload::{draft_vars, serve_config, venv_scripts, FAILED};
 use crate::pii::{matches, GENERIC_PII, SECRETS};
 use crate::scrub::{
     files_below, is_shell_default, manifest_values, secret_hits, secret_values, word_hits,
@@ -121,7 +121,7 @@ impl Report {
 struct Terms {
     /// Whole words from the manifests.
     words: Vec<String>,
-    /// Credentials of the env files, not inside longer words.
+    /// Credentials of the env files, matched as [`secret_hits`] does.
     secrets: Vec<(&'static str, String)>,
     /// Substrings: git identity and the user's own list, compared without case.
     parts: Vec<(&'static str, String)>,
@@ -420,7 +420,7 @@ fn missing_files(draft: &Draft, snapshot: &Snapshot, out: &mut Vec<Value>) {
         wanted.push("docker-compose.yaml".to_owned());
     }
     if draft.topology == "multi" {
-        wanted.push("configs/serve_runner.sh".to_owned());
+        wanted.push(serve_config("serve_runner.sh"));
     }
     if let Ok(compose) = read_yaml(&serve.join("docker-compose.yaml")) {
         for (_, service) in compose::services(&compose) {
