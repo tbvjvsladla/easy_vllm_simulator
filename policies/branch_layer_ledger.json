@@ -23948,7 +23948,7 @@
         {
           "file": "skills/terraforming_node/templates/requests/sub_hint_push_equip.md",
           "verdict": "common_promote",
-          "reason": "서브 재장착 수행지시 템플릿(재빌드 → --clone → --narrow-env-mode → --write-push-authority 순서). 공통 템플릿.",
+          "reason": "서브 재장착 수행지시 템플릿(재빌드 → --clone → --narrow-env-mode 순서). 공통 템플릿.",
           "provenance": "agent-judged"
         },
         {
