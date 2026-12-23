@@ -514,6 +514,50 @@ fn stand_in_keys_and_parts_of_words_stay() {
 }
 
 #[test]
+fn attached_and_numeric_secrets_are_replaced_and_block() {
+    let site = Site::new("attached");
+    site.record_success();
+    put(
+        &site.repo,
+        "output/single/envs/.env.tiny",
+        "SERVING_PORT=8999\nA_KEY=zq9attached\nB_KEY=zq9attached-longer\nLONG_KEY=qzjkvwpmbdfg\n\
+         SUDO_PASSWORD=48151623\nMAX_TOKEN=32768\nP_KEY=model_dir\n",
+    );
+    put(
+        &site.repo,
+        "output/single/configs/tiny.sh",
+        "sshpass -pzq9attached key_zq9attached zq9attached_bak zq9attachedtail\n\
+         zq9attached-longer xqzjkvwpmbdfg 48151623 32768 /srv/weights model_dir\n",
+    );
+    let (_, draft) = site.make(&[]);
+    fill(&draft);
+    let script = hintlib::read(&draft.join("payload/serve/configs/tiny.sh")).expect("script");
+    assert_eq!(
+        script,
+        "sshpass -p__HINT_SECRET__ key___HINT_SECRET__ __HINT_SECRET___bak __HINT_SECRET__tail\n\
+         __HINT_SECRET_2__ x__HINT_SECRET_3__ __HINT_SECRET_4__ 32768 \
+         /__HINT_NAS_MODEL_DIR__ __HINT_SECRET_5__\n"
+    );
+    let (code, report) = checked(&site, &draft);
+    assert_eq!(code, Some(0), "{report}");
+    let journey = hintlib::read(&draft.join("payload/JOURNEY.md")).expect("journey");
+    for form in [
+        "sshpass -pzq9attached",
+        "key_zq9attached",
+        "zq9attached_bak",
+        "zq9attachedtail",
+    ] {
+        put(
+            &draft,
+            "payload/JOURNEY.md",
+            &format!("{journey}\n{form}\n"),
+        );
+        let (_, report) = checked(&site, &draft);
+        assert!(blocks(&report, "leak", "JOURNEY.md"), "{form}: {report}");
+    }
+}
+
+#[test]
 fn failed_venv_without_scripts_asks_for_no_script() {
     let site = Site::new("unrecorded");
     site.record_failure();

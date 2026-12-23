@@ -14,7 +14,7 @@ pub struct Slot {
     pub example: &'static str,
     /// A path found outside the manifests stays where it is written as a shell default.
     keeps_default: bool,
-    /// A credential is replaced only where it is not part of a longer word.
+    /// A credential is found by [`secret_hits`], other values by [`word_hits`].
     secret: bool,
 }
 
@@ -140,7 +140,8 @@ pub fn secret_values(pairs: Vec<(String, String)>) -> impl Iterator<Item = Strin
         let placeholder = value.contains("__HINT_") || value.starts_with('<');
         let plain = STAND_INS.contains(&lower.as_str())
             || lower.chars().all(|c| c == 'x')
-            || lower.chars().all(|c| c.is_ascii_digit());
+            // A short number is a setting, such as a token count.
+            || (value.len() < 8 && lower.chars().all(|c| c.is_ascii_digit()));
         // Shorter values would be found all over ordinary text.
         (named && !placeholder && !plain && value.len() >= 4).then(|| value.to_owned())
     })
@@ -165,12 +166,36 @@ fn occurrences(text: &str, value: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Byte offsets of a credential with no letter, digit or `_` on either side.
+/// A letters-only credential shorter than this can be part of an ordinary word.
+const ORDINARY_WORD_BELOW: usize = 12;
+
+/// Byte ranges of the `__HINT_…__` placeholders already written into `text`.
+fn placeholders(text: &str) -> Vec<std::ops::Range<usize>> {
+    const OPEN: &str = "__HINT_";
+    text.match_indices(OPEN)
+        .filter_map(|(start, _)| {
+            let body = &text[start + OPEN.len()..];
+            let length = body.find("__")?;
+            body[..length]
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                .then(|| start..start + OPEN.len() + length + 2)
+        })
+        .collect()
+}
+
+/// Byte offsets of a credential outside placeholders, whatever is attached to it.
+/// A short letters-only one counts only with no letter, digit or `_` on either side.
 pub fn secret_hits(text: &str, value: &str) -> Vec<usize> {
+    let ordinary =
+        value.len() < ORDINARY_WORD_BELOW && value.chars().all(|c| c.is_ascii_alphabetic());
+    let written = placeholders(text);
     occurrences(text, value)
         .into_iter()
-        .filter(|at| {
-            !text[..*at].ends_with(is_name) && !text[at + value.len()..].starts_with(is_name)
+        .filter(|&at| {
+            let end = at + value.len();
+            let joined = text[..at].ends_with(is_name) || text[end..].starts_with(is_name);
+            !(ordinary && joined) && !written.iter().any(|p| p.start <= at && end <= p.end)
         })
         .collect()
 }
