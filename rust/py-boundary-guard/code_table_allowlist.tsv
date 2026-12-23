@@ -10,6 +10,7 @@ rust/policy-audit/checks/	exit-exclude	4	시험 하네스 run_case.sh(90-93 은 
 rust/policy-selftest/checks/	exit-exclude	2	시험 픽스처 셸 · evs-rust-261122:h30
 skills/adversarial-benchmark/rust/checks/	exit-exclude	1	cargo 시험 소스 · evs-rust-261122:h30
 skills/upstream-version-watch/rust/runtime/tools/gen_unicode_names.rs	exit-exclude	1	빌드 때 쓰는 생성 도구 · evs-rust-261122:h30
+skills/adversarial-benchmark/rust/src/bin/render_bench_section.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 skills/adversarial-benchmark/rust/src/bin/selftest_fixture_docker.rs	exit-exclude	10	셀프테스트용 가짜 docker 픽스처 bin(exit 17 은 시험 신호) · evs-rust-261122:h30
 # ── 동결 기록·픽스처 (키-값)
 rust/policy-audit/checks/data/	value-exclude	136	동결 골든·픽스처(A14) · evs-rust-261122:h30

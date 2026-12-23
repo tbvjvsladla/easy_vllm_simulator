@@ -278,7 +278,8 @@
       "$ref": "#/definitions/propagationAuthorization"
     },
     "promotion_target": {
-      "description": "Phase 3 review-remediation OPTIONAL block: binds this manifest's promotion authorization to ONE specific hint-tag side effect. Generic completion-gate promotion (sync_to_sub, sync_branches, and `authorize --mode promotion` in general) remains valid without this block -- `policies/runtime/evidence_publisher.sh set-promotion-target` records the target in the publication record and `finalize` emits it here. The hint publisher does not read it."
+      "description": "Phase 3 review-remediation OPTIONAL block: binds this manifest's promotion authorization to ONE specific hint-tag side effect. Generic completion-gate promotion (sync_to_sub, sync_branches, and `authorize --mode promotion` in general) remains valid without this block -- `policies/runtime/evidence_publisher.sh set-promotion-target` records the target in the publication record and `finalize` emits it here. The hint publisher does not read it.",
+      "$ref": "#/definitions/promotionTarget"
     }
   },
   "definitions": {

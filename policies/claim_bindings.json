@@ -154,7 +154,7 @@
     "HINT_TAG_ACTIVATION_GATE.C3": [
       {
         "path": "skills/hint-publisher/rust/src/payload.rs",
-        "assertion_ids": ["readme"]
+        "assertion_ids": ["make"]
       },
       {
         "path": "rust/policy-predicates/src/claims_hint.rs",
@@ -1018,7 +1018,7 @@
       },
       {
         "path": "skills/hint-publisher/rust/src/git.rs",
-        "assertion_ids": ["TOKEN_KEY", "TOKEN_ENV_FILE_REL", "authenticated"]
+        "assertion_ids": ["TOKEN_KEY", "TOKEN_ENV_FILE_REL", "Git"]
       },
       {
         "path": "rust/policy-predicates/src/claims_tf.rs",
@@ -1028,7 +1028,7 @@
     "ENV_SECRET_KEY_LEDGER.C3": [
       {
         "path": "skills/hint-publisher/rust/src/git.rs",
-        "assertion_ids": ["authenticated"]
+        "assertion_ids": ["Git"]
       },
       {
         "path": "skills/hint-publisher/rust/src/tag.rs",

@@ -674,7 +674,7 @@
             "HINT_TAG_ACTIVATION_GATE.C3"
           ],
           "assertion_ids": [
-            "readme"
+            "make"
           ]
         },
         {
@@ -2528,7 +2528,7 @@
           "assertion_ids": [
             "TOKEN_KEY",
             "TOKEN_ENV_FILE_REL",
-            "authenticated"
+            "Git"
           ]
         },
         {
@@ -2546,7 +2546,7 @@
             "ENV_SECRET_KEY_LEDGER.C3"
           ],
           "assertion_ids": [
-            "authenticated"
+            "Git"
           ]
         },
         {
