@@ -1,7 +1,7 @@
 {
   "_note": "원격의 hint 태그에서 만든 목록이다. 손으로 고치지 않는다(다음 derive 에서 사라진다). object 가 absent-local 인 행은 태그를 받지 않아 읽지 못한 것이고 not-annotated 는 주석 없는 태그다.",
-  "count": 102,
-  "generated_kst": "2026-12-24T07:12:32",
+  "count": 103,
+  "generated_kst": "2026-12-24T08:53:30",
   "hints": [
     {
       "anchor": "b0e4b84875b8aaa5e650e396f5b9e8bc37e440bb",
@@ -2201,6 +2201,26 @@
       "source": "remote-derived",
       "tag": "hint/0.35.0/qwen3-4b/gb10-1g1n-main-native/qbf16-len32768-kvauto",
       "tagged_utc": "2026-12-23T22:07:32Z",
+      "verdict": "lite(기동 가능)",
+      "verdict_source": "payload(PAYLOAD.cell_grade = lite · 기계 판정 measurement.verdict = —)",
+      "vllm": "0.35.0"
+    },
+    {
+      "anchor": "7eef17ae7e1b14cd82bc11c362b223cd483c169c",
+      "arch": "gb10-1g1n-main-native",
+      "base_model": "Qwen/Qwen3-4B-Base",
+      "bench_mode": "lite",
+      "bench_mode_source": "payload(PAYLOAD.measurement_config · output/single/benchlog/lite_publish/qwen3-4b-e2e-v035_20261209T052249Z/lite_warm_qwen3-4b-e2e-v035.json)",
+      "brief": "qwen3-4b 를 vLLM 0.35.0 로 NVIDIA GB10 1대(docker)에서 띄운 기록: 서빙 성공.",
+      "grammar": "v7",
+      "missing": [],
+      "model": "qwen3-4b",
+      "object": "be506aac336f879f7395421c75d7b8b6cc253f1f",
+      "published": true,
+      "recipe": "qbf16-len32768-kvauto-t2612240846",
+      "source": "remote-derived",
+      "tag": "hint/0.35.0/qwen3-4b/gb10-1g1n-main-native/qbf16-len32768-kvauto-t2612240846",
+      "tagged_utc": "2026-12-23T23:53:28Z",
       "verdict": "lite(기동 가능)",
       "verdict_source": "payload(PAYLOAD.cell_grade = lite · 기계 판정 measurement.verdict = —)",
       "vllm": "0.35.0"
