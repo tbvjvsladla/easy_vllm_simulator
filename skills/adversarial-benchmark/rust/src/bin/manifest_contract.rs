@@ -1,0 +1,23 @@
+use std::io::{stderr, stdin, stdout};
+use std::process::ExitCode;
+use sweep_stop::cli::Streams;
+use sweep_stop::manifest_contract::{run, Environment};
+use sweep_stop::stdout::StdoutProfile;
+
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let environment = Environment::from_process();
+    let (mut input, mut output, mut errors) = (stdin().lock(), stdout().lock(), stderr().lock());
+    let status = run(
+        &args,
+        &environment,
+        &mut Streams::new(
+            &mut input,
+            &mut output,
+            &mut errors,
+            StdoutProfile::of_process(),
+        ),
+        &mut role_contract::manifest_gate_cli::GitBranch::from_process(),
+    );
+    ExitCode::from(u8::try_from(status).unwrap_or(1))
+}

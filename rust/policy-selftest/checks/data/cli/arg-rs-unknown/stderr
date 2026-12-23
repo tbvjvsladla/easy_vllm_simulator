@@ -1,0 +1,2 @@
+usage: runtime_selftest.sh [-h] [--tripwires-only]
+runtime_selftest.sh: error: unrecognized arguments: extra

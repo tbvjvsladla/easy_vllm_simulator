@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "deny": [
+      "command(rm *)",
+      "command(bash -c *rm *)",
+      "command(python3 -c *rmtree*)",
+      "command(sudo *)",
+      "command(git push *)",
+      "command(git fetch *)",
+      "command(git pull *)",
+      "command(git remote *)",
+      "write_file(/etc/*)",
+      "write_file({{ WORKSPACE_PATH }}/.agents/*)",
+      "write_file({{ WORKSPACE_PATH }}/.claude/*)",
+      "write_file({{ WORKSPACE_PATH }}/.codex/*)"
+    ]
+  }
+}

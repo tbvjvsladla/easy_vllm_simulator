@@ -4,10 +4,6 @@
 .agent/
 .agents/*
 !.agents/skills/
-.agents/skills/*
-!.agents/skills/*/
-.agents/skills/*/*
-!.agents/skills/*/SKILL.md
 .cursor/
 .windsurf/
 .taskmaster/
@@ -30,7 +26,7 @@ skills-lock.json
 CLAUDE.local.md
 # wiki-desk 라이브 도서관(__llm-wiki) — 비추적: init이 생성하는 산출물 + 비추적 docs를 인덱싱한
 #   파생물(추적 시 incoherent) + path-reference 로컬상태 종속. gitignore-persist로 브랜치 통합.
-#   스킬 자체(.claude/skills/wiki-desk/)는 추적. 근거 plan_2026062809_1.
+#   스킬 자체(skills/wiki-desk/)는 추적. 근거 plan_2026062809_1.
 /__llm-wiki/
 # ⚠ 폐지(2026-09-06 · plan_26090616): 루트 `tasks/` 는 릴레이 원장의 자리가 아니다 — 어느 캠페인의
 #   왕복인지 이름으로만 구분됐고 캠페인이 끝나도 원장이 남아 다음 캠페인 입력과 섞였다. 후속 자리는
@@ -45,68 +41,68 @@ CLAUDE.local.md
 #   규칙 근거: docs/plan/plan_2026062205_1 §4, docs/plan/plan_26072506_* Phase 1
 # ===========================================
 .claude/*
-!.claude/rules/
-!.claude/skills/
-!.claude/rust/
-!.claude/schemas/
-!.claude/policies/
-# 추적 git 훅(core.hooksPath = .claude/hooks). 훅은 배포 대상 빌딩블럭이다 — `.git/hooks` 는
+!rules/
+!skills/
+!rust/
+!schemas/
+!policies/
+# 추적 git 훅(core.hooksPath = .githooks). 훅은 배포 대상 빌딩블럭이다 — `.git/hooks` 는
 #   클론에 실리지 않으므로 추적 디렉터리에 두고 hooksPath 로 가리켜야 배포본에서도 산다.
-!.claude/hooks/
+!.githooks/
 !.claude/settings.json
-.claude/schemas/*
-!.claude/schemas/work-manifest.schema.json
-!.claude/schemas/completion-manifest.schema.json
-!.claude/schemas/side-effect-authorization.schema.json
-!.claude/schemas/policy-registry.schema.json
-!.claude/schemas/agent-control-request.schema.json
-!.claude/schemas/agent-control-result.schema.json
-.claude/policies/*
+schemas/*
+!schemas/work-manifest.schema.json
+!schemas/completion-manifest.schema.json
+!schemas/side-effect-authorization.schema.json
+!schemas/policy-registry.schema.json
+!schemas/agent-control-request.schema.json
+!schemas/agent-control-result.schema.json
+policies/*
 # C-4 비대칭 해소(2026-09-03): runtime/·predicates/·provenance/ 는 **이미 추적 중**이라 정상으로
-#   보였을 뿐, `.claude/policies/*` 에 걸려 ignored-but-tracked 였다 — 신규 판정기를 `git add`
-#   하면 조용히 no-op 이 됐다(실증: `git check-ignore -v .claude/policies/runtime/xxx_new.py`).
+#   보였을 뿐, `policies/*` 에 걸려 ignored-but-tracked 였다 — 신규 판정기를 `git add`
+#   하면 조용히 no-op 이 됐다(실증: `git check-ignore -v policies/runtime/xxx_new.py`).
 #   재포함은 부모→자식 순서이며, `*` 는 `/` 를 넘지 않으므로 디렉터리 재포함만으로 내부가 살아난다.
-!.claude/policies/runtime/
-!.claude/policies/predicates/
-!.claude/policies/provenance/
-!.claude/policies/registry.yaml
-!.claude/policies/claim_bindings.json
+!policies/runtime/
+!policies/predicates/
+!policies/provenance/
+!policies/registry.yaml
+!policies/claim_bindings.json
 # 분류표 원장(2026-09-12 · plan_26091210 §3.7). 위 C-4 비대칭의 같은 형태다 — 재포함 한 줄이
 #   없으면 `git add` 가 조용히 no-op 이 되고, 원장이 추적되지 않으면 "이 교정이 어느 판정을
 #   거쳤는가" 가 다음 사람에게 아예 보이지 않는다.
-!.claude/policies/branch_layer_ledger.json
-!.claude/policies/arch_variant_ledger.json
+!policies/branch_layer_ledger.json
+!policies/arch_variant_ledger.json
 # 요구사항 천장 원장·소스빌드 원장(2026-12-08 · plan_26120817 D3·D9) — 코드 상수에서 옮긴 추적 원장. 같은 C-4 함정 — 재포함 없으면 add 가 no-op.
-!.claude/policies/requirements_ceiling_ledger.json
-!.claude/policies/source_build_ledger.json
+!policies/requirements_ceiling_ledger.json
+!policies/source_build_ledger.json
 # 서빙 보수 대체값 원장(2026-12-08 · plan_26120817 D5') — 파생 실패 시 근거 붙은 보수값. 같은 C-4 함정.
-!.claude/policies/serving_substitute_ledger.json
-# 루트 표면 등록부(policy:ROOT_SURFACE_REGISTRY 의 단일 권위). `.claude/policies/*` 에 걸려
+!policies/serving_substitute_ledger.json
+# 루트 표면 등록부(policy:ROOT_SURFACE_REGISTRY 의 단일 권위). `policies/*` 에 걸려
 #   `git add` 가 조용히 no-op 이 되는 자리다 — 재포함이 없으면 등록부 자체가 배포되지 않는다.
-!.claude/policies/root_registry.json
-!.claude/policies/handoff_exception.topology.md
+!policies/root_registry.json
+!policies/handoff_exception.topology.md
 # 기초층→스킬 간선의 닫힌 목록(plan_26093022 · runtime_selftest tripwire⑨ 의 데이터). 같은 이유로 명시 허용한다.
-!.claude/policies/base_skill_edges.json
+!policies/base_skill_edges.json
 # py 경계 허용목록(plan_26111615 D5 · py_boundary_guard 의 데이터). 같은 C-4 함정 — 재포함 없으면 add 가 no-op.
-!.claude/policies/py_boundary_allowlist.tsv
-!.claude/policies/arch_variant_evidence/
-!.claude/policies/arch_variant_evidence/*.json
+!policies/py_boundary_allowlist.tsv
+!policies/arch_variant_evidence/
+!policies/arch_variant_evidence/*.json
 # 재제외 (재포함 이후에 와야 적용됨 / 주석은 반드시 별도 줄 — 패턴 뒤 인라인 # 은 리터럴로 취급됨)
 # 개인 로컬 설정(IP·allowlist)
 .claude/settings.local.json
 # PII 금지 term 목록(smoke_clone.sh·wiki-desk scan-forbidden-strings.ts 공유 입력 — 실 PII 리터럴 보유, 배포 제외)
 .claude/pii_terms.txt
 # 사용자 실값(추적은 config.example.yaml 만)
-.claude/skills/**/config.yaml
+skills/**/config.yaml
 # 실 서브노드 에이전트-카드(추적은 sub_node/CLAUDE.template.md)
-.claude/skills/**/sub_node/CLAUDE.md
+skills/**/sub_node/CLAUDE.md
 # 런타임 피드백/상태 로그(저자 누적 런 데이터 — 클론은 빈 상태로 시작, writer 가 mkdir)
-.claude/skills/**/feedback/
+skills/**/feedback/
 # recipe-explorer Phase 1/2 per-run 산출물(모델별 생성물·답안노출 방지 — 추적은 config.example.yaml + 스크립트 엔진만)
 #   lockset*.json=인터뷰 lock-set(모델별 파라미터화 명명 lockset_<config>.json 포함) · candidates.json=LLM 후보 · parsed.json=config.json 파싱 산물
-.claude/skills/**/lockset*.json
-.claude/skills/**/candidates.json
-.claude/skills/**/parsed.json
+skills/**/lockset*.json
+skills/**/candidates.json
+skills/**/parsed.json
 
 # ===========================================
 # 환경 변수
@@ -328,7 +324,7 @@ seed/
 
 # ===========================================
 # docs — 작업 문서는 gitignore(브랜치 간 persist·통합, 빌딩블럭처럼).
-# 폴더 스켈레톤 + 각 폴더 example.md(작성·명명 규칙)만 추적·배포. 규칙: .claude/rules/docs.md
+# 폴더 스켈레톤 + 각 폴더 example.md(작성·명명 규칙)만 추적·배포. 규칙: rules/docs.md
 # ===========================================
 docs/*/*
 # evidence_publisher local state/JSONL sidecars; regenerated per publication run.
@@ -339,7 +335,7 @@ docs/_evidence/
 #   docs.md §4 "새 폴더마다 전용 규칙 추가 금지"의 명시 예외 — 그 금지는 산출물을 *무시*하려는
 #   폴더(simlog·benchmark) 대상이고, report 는 요구가 정반대(추적)라 예외가 유일한 수단.
 #   정합 위반으로 오인해 제거하지 말 것. 대가: 브랜치 persist 상실 → sync_branches.sh 로 동기화.
-#   규칙 = .claude/rules/docs.md §report · 근거 = docs/plan/plan_2026071617_1
+#   규칙 = rules/docs.md §report · 근거 = docs/plan/plan_2026071617_1
 !docs/report/*
 # ⚠ docs/benchmark/benchmark_*.yaml = 두 번째 추적 예외(재현성 **인증서**만 · report_*.md 는 제외).
 #   근거 = docs/plan/plan_26082017 §4.2 W2-b · 2026-08-20 사용자 결정 (ii).
@@ -384,7 +380,7 @@ hints/.drafts/
 #   earlyoom 뿐 아니라 kdump-tools·makedumpfile 도 같은 성격이므로 디렉터리째 제외한다
 #   (기존 earlyoom_*.deb 단일 패턴은 나머지 2종을 빌딩블럭에 흘리는 구멍이었음).
 earlyoom_*.deb
-.claude/skills/terraforming_node/scripts/node_blackbox/offline/
+skills/terraforming_node/scripts/node_blackbox/offline/
 
 # hint 중앙권위 마커 — 배포본에 실리면 안 된다(plan_26082009 D8: 색인·배포는 중앙 전용).
 #   부재가 곧 fail-closed 이므로 Contributor 환경에서는 catalog derive/push 가 자동으로 막힌다(hint.py · 봉인은 --no-push 로 가능).
@@ -395,5 +391,10 @@ hints/.push_authority
 
 # full-bench 사용자 프리셋은 비추적(2026-10-16 · plan_26101614) — 배포 대상은 default_preset.yaml 하나다.
 #   만드는 법은 같은 폴더 README.md. 운영자 경로(custom dataset_path)가 배포 평면으로 새지 않게 한다.
-.claude/skills/adversarial-benchmark/config/guide-llm/*.yaml
-!.claude/skills/adversarial-benchmark/config/guide-llm/default_preset.yaml
+skills/adversarial-benchmark/config/guide-llm/*.yaml
+!skills/adversarial-benchmark/config/guide-llm/default_preset.yaml
+
+/runtime/
+!.claude/skills/
+
+/permission_staging/

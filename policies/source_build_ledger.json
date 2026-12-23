@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "_note": "Tracked source-build ledger (plan_26120817 D9). validated_keys is the closed list of (NGC base tag, vLLM version) pairs whose source build and smoke passed; render_dockerfile's source-build guard reads it (a key outside it renders a build that fails, or warns under the HITL attempt-build override). Freezing a key is an edit of this tracked file with its evidence — never an automatic write. ray and compile_job_mib are the render inputs that have no upstream or manifest source of their own: ray is used only when the target's requirements declare no ray; compile_job_mib turns manifest host_safety (host_ram_mib − mem_floor_mib) into BUILD_JOBS.",
+  "validated_keys": [
+    {
+      "ngc_tag": "26.03-py3",
+      "vllm": "0.22.1",
+      "evidence": "Phase 2 source build first validated (testlog_260608_1; SKILL.md §4.6 of that period)."
+    },
+    {
+      "ngc_tag": "26.05-py3",
+      "vllm": "0.23.0",
+      "evidence": "Carried in the original VALIDATED_SOURCE_BUILD_KEYS set (render_dockerfile.py before bf23f11e); no per-key note was recorded."
+    },
+    {
+      "ngc_tag": "26.05-py3",
+      "vllm": "0.24.0",
+      "evidence": "Carried in the original VALIDATED_SOURCE_BUILD_KEYS set (render_dockerfile.py before bf23f11e); RUNTIME_PATCH_NO_CARRY_FORWARD.C4 binds this pair."
+    },
+    {
+      "ngc_tag": "26.05-py3",
+      "vllm": "0.25.1",
+      "evidence": "Tracked output/multi freeze; exact pair must remain synchronized (original note)."
+    },
+    {
+      "ngc_tag": "26.05-py3",
+      "vllm": "0.26.0",
+      "evidence": "2026-07-30: two-node build + TP=2 serving + smoke + agent-ready 3 checks PASS (testlog_26073015 §2), user graduation approval."
+    },
+    {
+      "ngc_tag": "26.07-py3",
+      "vllm": "0.27.0",
+      "evidence": "2026-08-11 single-node: torch 2.13.0 forced source build + gemma-4-12b-it-dgxspark smoke PASS. Preconditions: transformers<5.15.0 ceiling and the pip constraint file filled from requirements.txt with extras removed (testlog_26081111)."
+    },
+    {
+      "ngc_tag": "26.07-py3",
+      "vllm": "0.31.0",
+      "evidence": "2026-10-14 single-node: both-node source build + TP=1 four-model (Granite-4.2-8B, MiniCPM5-2B, Ornith-1.5-9B, LFM2.5-2.6B) smoke, tool call and lite PASS; preconditions tools/use_existing_torch.py self-adaptation (#58572), libdw-dev, transformers<5.15.0 (testlog_26101412, user HITL ④)."
+    },
+    {
+      "ngc_tag": "26.07-py3",
+      "vllm": "0.32.0",
+      "evidence": "2026-10-29: official 5df63a7 source core + NGC torch 2.13 alpha; core unchanged across deps2. Qwen TP2 CUTLASS/Marlin health and real generation PASS scope only — not a bare-stock model serving or i5/wheel promotion (testlog_26102923_공식032_source_build_key_codify.md)."
+    }
+  ],
+  "ray": {
+    "requirement": "ray==2.48.0",
+    "evidence": "The ray release every validated multi-node build installed (Dockerfile templates before plan_26120817; 2-node Ray TP=2 serving in testlog_26073015). vLLM v0.34.0 requirements/{common,cuda}.txt declare no ray, so the renderer needs this entry; a target that declares ray uses its own declaration instead."
+  },
+  "compile_job_mib": {
+    "value": 7168,
+    "evidence": "BUILD_JOBS=16 is the parallelism every validated GB10 source build used (host RAM 124608 MiB, memory-watchdog floor 10240 MiB): (124608 − 10240) / 16 ≈ 7148 MiB per compile job. nvcc heavy translation units take several GiB each (docker-compose.multi BUILD_JOBS note, 2026-08-15 measurement), so jobs = min(cpu count, (host_ram_mib − mem_floor_mib) / 7168)."
+  }
+}

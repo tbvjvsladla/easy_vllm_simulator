@@ -1,0 +1,777 @@
+//! `agent_card_contract.py` — Agent Card structural/capability metadata validator.
+//!
+//! Endpoint authentication belongs to the Terraform-provisioned OpenSSH transport. The card advertises interfaces,
+//! capabilities, skills and the derived node-role extension; it is neither a credential nor an authorization token.
+//! Exit codes: 0 OK · 2 usage · 5 contract violation (1 = an uncaught Python exception of the original).
+
+use crate::argp::{self, flag, store, Outcome, Spec, HELP};
+use crate::bb::{self, JsonRef, OpenJson, ScalarNumber};
+use crate::py;
+use agent_runtime_support::json::wire;
+use agent_runtime_support::repr_text::exact::repr_code_points;
+use agent_runtime_support::serde_json::{self, json, Value};
+use std::borrow::Cow;
+
+pub const EXIT_OK: i32 = 0;
+pub const EXIT_USAGE: i32 = 2;
+pub const EXIT_CONTRACT: i32 = 5;
+
+const CARD_REQUIRED: [&str; 8] = [
+    "name",
+    "description",
+    "supportedInterfaces",
+    "version",
+    "capabilities",
+    "defaultInputModes",
+    "defaultOutputModes",
+    "skills",
+];
+const CARD_OPTIONAL: [&str; 5] = [
+    "provider",
+    "documentationUrl",
+    "securitySchemes",
+    "securityRequirements",
+    "iconUrl",
+];
+const INTERFACE_REQUIRED: [&str; 3] = ["url", "protocolBinding", "protocolVersion"];
+const SKILL_REQUIRED: [&str; 6] = [
+    "id",
+    "name",
+    "description",
+    "tags",
+    "inputModes",
+    "outputModes",
+];
+const SKILL_EXTRA: [&str; 3] = ["examples", "securityRequirements", "extendedDocumentation"];
+const CAPABILITY_FIELDS: [&str; 4] = [
+    "streaming",
+    "pushNotifications",
+    "extendedAgentCard",
+    "extensions",
+];
+const EXTENSION_FIELDS: [&str; 4] = ["uri", "description", "required", "params"];
+const PROVIDER_REQUIRED: [&str; 2] = ["url", "organization"];
+const STANDARD_BINDINGS: [&str; 3] = ["JSONRPC", "GRPC", "HTTP+JSON"];
+pub const NODE_ROLE_EXT_URI: &str = "urn:easy-vllm:ext:node-role:v1";
+pub const NODE_ROLE_PARAMS: [&str; 9] = [
+    "topology",
+    "sub_mode",
+    "sub_mode_source",
+    "rank",
+    "rank_source",
+    "identity_authority",
+    "delivery_plane",
+    "tool_plane",
+    "tool_plane_source",
+];
+pub const EXPECTED_SKILL_IDS: [&str; 6] =
+    ["inspect", "config", "build", "serve", "bench", "publish"];
+
+pub use crate::raise::Raised;
+
+fn as_str(value: Option<JsonRef<'_>>) -> Option<Cow<'_, str>> {
+    value.and_then(JsonRef::text)
+}
+
+fn unknown_keys(record: JsonRef<'_>, allowed: &[&str]) -> Option<String> {
+    let mut keys: Vec<_> = record
+        .entries()
+        .map(|(key, _)| key)
+        .filter(|key| key.as_str().is_none_or(|key| !allowed.contains(&key)))
+        .collect();
+    keys.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+    (!keys.is_empty()).then(|| {
+        let shown: Vec<_> = keys.into_iter().map(|key| key.repr()).collect();
+        format!("[{}]", shown.join(", "))
+    })
+}
+
+/// `urllib.parse.urlparse(value)` reduced to the original's question: `scheme and (netloc or path)`.
+fn is_uri(value: Option<JsonRef<'_>>) -> Result<bool, Raised> {
+    let Some(s) = as_str(value) else {
+        return Ok(false);
+    };
+    if s.is_empty() {
+        return Ok(false);
+    }
+    let mut url: Vec<char> = s
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .collect();
+    let lead = url.iter().take_while(|&&c| (c as u32) <= 0x20).count();
+    url.drain(..lead);
+    let mut scheme = String::new();
+    if let Some(i) = url.iter().position(|&c| c == ':') {
+        if i > 0
+            && url[0].is_ascii_alphabetic()
+            && url[..i]
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        {
+            scheme = url[..i].iter().collect::<String>().to_ascii_lowercase();
+            url.drain(..=i);
+        }
+    }
+    let mut netloc = String::new();
+    if url.len() >= 2 && url[0] == '/' && url[1] == '/' {
+        let rest = &url[2..];
+        let end = rest
+            .iter()
+            .position(|c| matches!(c, '/' | '?' | '#'))
+            .unwrap_or(rest.len());
+        netloc = rest[..end].iter().collect();
+        url = rest[end..].to_vec();
+        let (o, c) = (netloc.contains('['), netloc.contains(']'));
+        if o != c {
+            return Err(Raised("ValueError: Invalid IPv6 URL".into()));
+        }
+        if o && c {
+            check_bracketed_netloc(&netloc)?;
+        }
+    }
+    if let Some(i) = url.iter().position(|&c| c == '#') {
+        url.truncate(i);
+    }
+    if let Some(i) = url.iter().position(|&c| c == '?') {
+        url.truncate(i);
+    }
+    const USES_PARAMS: [&str; 16] = [
+        "", "ftp", "hdl", "prospero", "http", "imap", "https", "shttp", "rtsp", "rtsps", "rtspu",
+        "sip", "sips", "mms", "sftp", "tel",
+    ];
+    if USES_PARAMS.contains(&scheme.as_str()) && url.contains(&';') {
+        let i = match url.iter().rposition(|&c| c == '/') {
+            Some(slash) => url[slash..]
+                .iter()
+                .position(|&c| c == ';')
+                .map(|k| k + slash),
+            None => url.iter().position(|&c| c == ';'),
+        };
+        if let Some(i) = i {
+            url.truncate(i);
+        }
+    }
+    Ok(!scheme.is_empty() && (!netloc.is_empty() || !url.is_empty()))
+}
+
+fn check_bracketed_netloc(netloc: &str) -> Result<(), Raised> {
+    let hp = netloc.rsplit_once('@').map_or(netloc, |(_, h)| h);
+    let host = match hp.split_once('[') {
+        Some((before, bracketed)) => {
+            if !before.is_empty() {
+                return Err(Raised("ValueError: Invalid IPv6 URL".into()));
+            }
+            let (h, port) = bracketed.split_once(']').unwrap_or((bracketed, ""));
+            if !port.is_empty() && !port.starts_with(':') {
+                return Err(Raised("ValueError: Invalid IPv6 URL".into()));
+            }
+            h.to_string()
+        }
+        None => hp.split_once(':').map_or(hp, |(h, _)| h).to_string(),
+    };
+    if let Some(rest) = host.strip_prefix('v') {
+        let ok = rest.split_once('.').is_some_and(|(hex, tail)| {
+            !hex.is_empty()
+                && hex.chars().all(|c| c.is_ascii_hexdigit())
+                && !tail.is_empty()
+                && !tail.contains('\n')
+        });
+        if !ok {
+            return Err(Raised("ValueError: IPvFuture address is invalid".into()));
+        }
+        return Ok(());
+    }
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return Err(Raised(
+            "ValueError: An IPv4 address cannot be in brackets".into(),
+        ));
+    }
+    let bare = host.split_once('%').map_or(host.as_str(), |(a, _)| a);
+    if bare.parse::<std::net::Ipv6Addr>().is_err() {
+        return Err(Raised(format!(
+            "ValueError: {} does not appear to be an IPv4 or IPv6 address",
+            bb::repr(&host)
+        )));
+    }
+    Ok(())
+}
+
+fn no_floats(value: JsonRef<'_>, path: &str) -> Option<String> {
+    if value.type_name() == "float" {
+        return Some(format!(
+            "{path}: float 금지(결정론 metadata는 정수/문자열로 표현)"
+        ));
+    }
+    if let Some(items) = value.items() {
+        return items
+            .into_iter()
+            .enumerate()
+            .find_map(|(index, item)| no_floats(item, &format!("{path}[{index}]")));
+    }
+    value
+        .fields()
+        .into_iter()
+        .find_map(|(key, item)| no_floats(item, &format!("{path}.{key}")))
+}
+
+fn check_skill_ids(ids: &[JsonRef<'_>]) -> Result<(), Raised> {
+    for id in ids {
+        if id.is_array() || id.is_object() {
+            return Err(Raised(format!(
+                "TypeError: unhashable type: '{}'",
+                id.type_name()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `validate_card(card)`.
+pub fn validate_card(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {
+    let mut v: Vec<String> = vec![];
+    if !card.is_object() {
+        return Ok(vec!["카드가 JSON 객체가 아니다".into()]);
+    }
+    if let Some(m) = no_floats(card, "$") {
+        v.push(m);
+    }
+    let all: Vec<&str> = CARD_REQUIRED
+        .iter()
+        .chain(CARD_OPTIONAL.iter())
+        .copied()
+        .collect();
+    if let Some(unknown) = unknown_keys(card, &all) {
+        v.push(format!(
+            "표준 밖 최상위 키 {unknown} — 고유 항목은 capabilities.extensions[] 에만 둔다"
+        ));
+    }
+    for k in CARD_REQUIRED {
+        if card.get(k).is_none() {
+            v.push(format!("필수 필드 누락: {k}"));
+        }
+    }
+    for k in ["name", "description", "version"] {
+        if let Some(x) = card.get(k) {
+            let bad = as_str(Some(x))
+                .is_none_or(|text| k != "description" && py::strip(&text).is_empty());
+            if bad {
+                v.push(format!("{k}: 비어 있지 않은 문자열이어야 한다"));
+            }
+        }
+    }
+    if let Some(interfaces) = card.get("supportedInterfaces").filter(|x| !x.is_null()) {
+        match interfaces.items() {
+            Some(l) if !l.is_empty() => {
+                for (i, iface) in l.into_iter().enumerate() {
+                    if !iface.is_object() {
+                        v.push(format!("supportedInterfaces[{i}]: 객체가 아니다"));
+                        continue;
+                    }
+                    for k in INTERFACE_REQUIRED {
+                        let ok = as_str(iface.get(k)).is_some_and(|s| !s.is_empty());
+                        if !ok {
+                            v.push(format!("supportedInterfaces[{i}].{k}: 필수 문자열"));
+                        }
+                    }
+                    if let Some(bad) = unknown_keys(
+                        iface,
+                        &["url", "protocolBinding", "protocolVersion", "tenant"],
+                    ) {
+                        v.push(format!("supportedInterfaces[{i}]: 표준 밖 키 {bad}"));
+                    }
+                    if let Some(b) = as_str(iface.get("protocolBinding")) {
+                        if !STANDARD_BINDINGS.contains(&b.as_ref())
+                            && !is_uri(iface.get("protocolBinding"))?
+                        {
+                            v.push(format!("supportedInterfaces[{i}].protocolBinding={}: 표준 binding 또는 URI여야 한다", iface.get("protocolBinding").unwrap().repr()));
+                        }
+                    }
+                }
+            }
+            _ => v.push("supportedInterfaces: 비어 있지 않은 배열".into()),
+        }
+    }
+    for k in ["defaultInputModes", "defaultOutputModes"] {
+        if let Some(x) = card.get(k).filter(|x| !x.is_null()) {
+            let ok = x.items().is_some_and(|items| {
+                !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| item.text().is_some_and(|text| !text.is_empty()))
+            });
+            if !ok {
+                v.push(format!("{k}: 비어 있지 않은 문자열 배열"));
+            }
+        }
+    }
+    if let Some(caps) = card.get("capabilities").filter(|x| !x.is_null()) {
+        if caps.is_object() {
+            validate_capabilities(caps, &mut v)?;
+        } else {
+            v.push("capabilities: 객체여야 한다".into());
+        }
+    }
+    if let Some(skills) = card.get("skills").filter(|x| !x.is_null()) {
+        match skills.items() {
+            Some(l) if !l.is_empty() => {
+                let mut ids = vec![];
+                for (i, skill) in l.into_iter().enumerate() {
+                    if !skill.is_object() {
+                        v.push(format!("skills[{i}]: 객체가 아니다"));
+                        continue;
+                    }
+                    for k in SKILL_REQUIRED {
+                        if skill.get(k).is_none() {
+                            v.push(format!("skills[{i}].{k}: 필수"));
+                        }
+                    }
+                    let allowed: Vec<&str> = SKILL_REQUIRED
+                        .iter()
+                        .chain(SKILL_EXTRA.iter())
+                        .copied()
+                        .collect();
+                    if let Some(bad) = unknown_keys(skill, &allowed) {
+                        v.push(format!("skills[{i}]: 표준 밖 키 {bad}"));
+                    }
+                    if let Some(t) = skill.get("tags") {
+                        if t.items().is_none_or(|items| items.is_empty()) {
+                            v.push(format!("skills[{i}].tags: 비어 있지 않은 배열"));
+                        }
+                    }
+                    ids.push(skill_id(skill));
+                }
+                if has_duplicate_ids(&ids)? {
+                    v.push("skills[].id 중복".into());
+                }
+            }
+            _ => v.push("skills: 비어 있지 않은 배열".into()),
+        }
+    }
+    if let Some(p) = card.get("provider").filter(|x| !x.is_null()) {
+        let ok = p.is_object() && PROVIDER_REQUIRED.iter().all(|k| as_str(p.get(k)).is_some());
+        if !ok {
+            v.push("provider: {url, organization} 둘 다 필수 문자열".into());
+        }
+    }
+    Ok(v)
+}
+
+fn validate_capabilities(caps: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), Raised> {
+    if let Some(bad) = unknown_keys(caps, &CAPABILITY_FIELDS) {
+        v.push(format!("capabilities: 표준 밖 키 {bad}"));
+    }
+    for k in ["streaming", "pushNotifications", "extendedAgentCard"] {
+        if let Some(x) = caps.get(k) {
+            if x.type_name() != "bool" {
+                v.push(format!("capabilities.{k}: bool"));
+            }
+        }
+    }
+    let extensions = match caps.get("extensions") {
+        None => Vec::new(),
+        Some(value) => value.items().unwrap_or_else(|| {
+            v.push("capabilities.extensions: 배열".into());
+            Vec::new()
+        }),
+    };
+    let mut role = Vec::new();
+    for (i, ext) in extensions.into_iter().enumerate() {
+        if !ext.is_object() {
+            v.push(format!("capabilities.extensions[{i}]: 객체가 아니다"));
+            continue;
+        }
+        if let Some(bad) = unknown_keys(ext, &EXTENSION_FIELDS) {
+            v.push(format!("capabilities.extensions[{i}]: 표준 밖 키 {bad}"));
+        }
+        if !is_uri(ext.get("uri"))? {
+            v.push(format!("capabilities.extensions[{i}].uri: URI여야 한다"));
+        }
+        if let Some(r) = ext.get("required") {
+            if r.type_name() != "bool" {
+                v.push(format!("capabilities.extensions[{i}].required: bool"));
+            }
+        }
+        if let Some(p) = ext.get("params") {
+            if !p.is_object() {
+                v.push(format!("capabilities.extensions[{i}].params: 객체"));
+            }
+        }
+        if as_str(ext.get("uri")).as_deref() == Some(NODE_ROLE_EXT_URI) {
+            role.push(ext);
+        }
+    }
+    if role.len() != 1 {
+        v.push(format!(
+            "노드 역할 확장 {NODE_ROLE_EXT_URI} 는 정확히 1개여야 한다(현재 {})",
+            role.len()
+        ));
+        return Ok(());
+    }
+    let ext = role[0];
+    let required = ext
+        .get("required")
+        .is_some_and(|value| value.type_name() == "bool" && value.truthy());
+    let empty_params = Value::Object(serde_json::Map::new());
+    let params = ext
+        .get("params")
+        .filter(|value| value.truthy())
+        .unwrap_or(JsonRef::Native(&empty_params));
+    if !params.is_object() {
+        // Ill-typed params retain the original membership and indexing diagnostics.
+        not_mapping(params, v)?;
+        if !required {
+            v.push("node-role 확장은 required: true".into());
+        }
+        return Ok(());
+    }
+    let missing: Vec<String> = NODE_ROLE_PARAMS
+        .iter()
+        .filter(|k| params.get(k).is_none())
+        .map(|k| bb::repr(k))
+        .collect();
+    let extra = unknown_keys(params, &NODE_ROLE_PARAMS);
+    if !missing.is_empty() {
+        v.push(format!(
+            "node-role 확장 params 누락: [{}]",
+            missing.join(", ")
+        ));
+    }
+    if let Some(extra) = extra {
+        v.push(format!("node-role 확장 params 표준 밖 키: {extra}"));
+    }
+    if let Some(r) = params.get("rank") {
+        if !matches!(r.type_name(), "NoneType" | "int" | "bool") {
+            v.push("node-role.rank: 정수 또는 null(single)".into());
+        }
+    }
+    if let Some(t) = params.get("tool_plane") {
+        let ok = t
+            .items()
+            .is_some_and(|items| items.iter().all(|item| item.type_name() == "str"));
+        if !ok {
+            v.push("node-role.tool_plane: 문자열 배열".into());
+        }
+    }
+    for k in [
+        "topology",
+        "sub_mode",
+        "sub_mode_source",
+        "rank_source",
+        "identity_authority",
+        "delivery_plane",
+        "tool_plane_source",
+    ] {
+        if let Some(x) = params.get(k) {
+            if x.text().is_none_or(|text| text.is_empty()) {
+                v.push(format!("node-role.{k}: 비어 있지 않은 문자열"));
+            }
+        }
+    }
+    if !required {
+        v.push("node-role 확장은 required: true".into());
+    }
+    Ok(())
+}
+
+/// The original with a truthy non-dict `params`: membership/iteration of a list or str, then the exception its
+/// `params["rank"]`-style subscripts (or `in` on a non-container) raise.
+fn not_mapping(params: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), Raised> {
+    let text = params.string();
+    let items: Vec<Vec<u32>> =
+        if let Some(text) = text {
+            text.code_points().map(|point| vec![point]).collect()
+        } else if params.is_array() {
+            params
+                .elements()
+                .map(|value| {
+                    value.string().map(|s| s.code_points().collect()).ok_or_else(||
+                Raised("TypeError: '<' not supported between instances (mixed params list)".into()))
+                })
+                .collect::<Result<_, _>>()?
+        } else {
+            return Err(Raised(format!(
+                "TypeError: argument of type '{}' is not iterable",
+                params.type_name()
+            )));
+        };
+    let members = |key: &str| match text {
+        Some(text) => text.lossy().contains(key),
+        None => items
+            .iter()
+            .any(|item| item.iter().copied().eq(key.chars().map(u32::from))),
+    };
+    let missing: Vec<String> = NODE_ROLE_PARAMS
+        .iter()
+        .filter(|k| !members(k))
+        .map(|k| bb::repr(k))
+        .collect();
+    let mut extra: Vec<_> = items
+        .iter()
+        .filter(|item| {
+            !NODE_ROLE_PARAMS
+                .iter()
+                .any(|k| item.iter().copied().eq(k.chars().map(u32::from)))
+        })
+        .collect();
+    if !missing.is_empty() {
+        v.push(format!(
+            "node-role 확장 params 누락: [{}]",
+            missing.join(", ")
+        ));
+    }
+    if !extra.is_empty() {
+        extra.sort();
+        let keys: Vec<_> = extra
+            .iter()
+            .map(|key| repr_code_points(key.iter().copied(), 0))
+            .collect();
+        v.push(format!(
+            "node-role 확장 params 표준 밖 키: [{}]",
+            keys.join(", ")
+        ));
+    }
+    let subscript = if text.is_some() {
+        "TypeError: string indices must be integers, not 'str'"
+    } else {
+        "TypeError: list indices must be integers or slices, not str"
+    };
+    for k in [
+        "rank",
+        "tool_plane",
+        "topology",
+        "sub_mode",
+        "sub_mode_source",
+        "rank_source",
+        "identity_authority",
+        "delivery_plane",
+        "tool_plane_source",
+    ] {
+        if members(k) {
+            return Err(Raised(subscript.into()));
+        }
+    }
+    Ok(())
+}
+
+fn skill_id(skill: JsonRef<'_>) -> JsonRef<'_> {
+    skill.get("id").unwrap_or(JsonRef::Native(&Value::Null))
+}
+
+fn has_duplicate_ids(ids: &[JsonRef<'_>]) -> Result<bool, Raised> {
+    if ids
+        .iter()
+        .all(|id| id.string().and_then(|text| text.as_str()).is_some())
+    {
+        let mut seen = std::collections::HashSet::new();
+        return Ok(ids
+            .iter()
+            .any(|id| !seen.insert(id.string().unwrap().as_str().unwrap())));
+    }
+    check_skill_ids(ids)?;
+    let is_nan =
+        |id: JsonRef<'_>| matches!(id.number(), Some(ScalarNumber::Float(n)) if n.is_nan());
+    // The Agent Card decoder treats the NaN literal as one shared set key.
+    Ok(ids.iter().enumerate().any(|(i, &id)| {
+        ids[..i]
+            .iter()
+            .any(|&previous| id.scalar_eq(previous, true) || is_nan(id) && is_nan(previous))
+    }))
+}
+
+pub fn require_skills(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {
+    if !card.is_object() {
+        return Err(Raised(format!(
+            "AttributeError: '{}' object has no attribute 'get'",
+            card.type_name()
+        )));
+    }
+    let mut ids = Vec::new();
+    if let Some(skills) = card.get("skills").filter(|value| value.truthy()) {
+        if let Some(items) = skills.items() {
+            ids.extend(
+                items
+                    .into_iter()
+                    .filter(|item| item.is_object())
+                    .map(skill_id),
+            );
+        } else if !skills.is_object() && skills.type_name() != "str" {
+            return Err(Raised(format!(
+                "TypeError: '{}' object is not iterable",
+                skills.type_name()
+            )));
+        }
+    }
+    if ids.iter().any(|id| id.type_name() != "str") {
+        check_skill_ids(&ids)?;
+    }
+    Ok(EXPECTED_SKILL_IDS
+        .into_iter()
+        .filter(|key| !ids.iter().any(|id| id.text().as_deref() == Some(key)))
+        .map(|key| format!("skill 누락: {key}"))
+        .collect())
+}
+
+fn fixture_card() -> Value {
+    let skills = EXPECTED_SKILL_IDS.map(|id| {
+        json!({
+            "id": id,
+            "name": id,
+            "description": id,
+            "tags": [id],
+            "inputModes": ["text/plain"],
+            "outputModes": ["application/json"],
+        })
+    });
+    json!({
+        "name": "fixture",
+        "description": "fixture",
+        "version": "2.0.0",
+        "supportedInterfaces": [{
+            "url": "ssh://sub",
+            "protocolBinding": "urn:test:ssh",
+            "protocolVersion": "1.0",
+        }],
+        "capabilities": {
+            "streaming": false,
+            "extensions": [{
+                "uri": NODE_ROLE_EXT_URI,
+                "required": true,
+                "params": {
+                    "topology": "single",
+                    "sub_mode": "a2a-agent",
+                    "sub_mode_source": "derived-from-topology",
+                    "rank": null,
+                    "rank_source": "not-applicable:single",
+                    "identity_authority": "ssh-public-key",
+                    "delivery_plane": "dormant",
+                    "tool_plane": [],
+                    "tool_plane_source": "fixture",
+                },
+            }],
+        },
+        "defaultInputModes": ["text/plain"],
+        "defaultOutputModes": ["application/json"],
+        "skills": skills,
+    })
+}
+
+fn self_test() -> i32 {
+    let mut ok = true;
+    let mut check = |name: &str, cond: bool| {
+        println!("  [{}] {}", if cond { "PASS" } else { "FAIL" }, name);
+        ok &= cond;
+    };
+    let vc = |c: &Value| validate_card(JsonRef::Native(c)).unwrap_or_default();
+    let any = |c: &Value, needle: &str| vc(c).iter().any(|m| m.contains(needle));
+    let card = fixture_card();
+    check(
+        "metadata card contract",
+        vc(&card).is_empty() && require_skills(JsonRef::Native(&card)).is_ok_and(|r| r.is_empty()),
+    );
+    let mut bad = card.clone();
+    bad["node_identity"] = json!({"role": "sub"});
+    check(
+        "unknown top-level identity field rejected",
+        any(&bad, "표준 밖 최상위"),
+    );
+    let mut bad = card.clone();
+    bad["supportedInterfaces"][0]["protocolBinding"] = json!("ssh-claude-p");
+    check("non-URI custom binding rejected", any(&bad, "URI"));
+    let mut bad = card.clone();
+    bad["capabilities"]["extensions"][0]["params"]
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("tool_plane");
+    check("missing role capability rejected", any(&bad, "params 누락"));
+    let mut bad = card.clone();
+    bad["version"] = json!(1.5);
+    check("float rejected", any(&bad, "float"));
+    let mut bad = card.clone();
+    bad["skills"].as_array_mut().unwrap().truncate(4);
+    check(
+        "missing skills reported",
+        require_skills(JsonRef::Native(&bad)).unwrap_or_default()
+            == vec![
+                "skill 누락: bench".to_string(),
+                "skill 누락: publish".to_string(),
+            ],
+    );
+    let mut bad = card.clone();
+    bad["signatures"] = json!([{"protected": "x", "signature": "y"}]);
+    check("credential field rejected", any(&bad, "표준 밖 최상위"));
+    println!("self-test: {}", if ok { "PASS" } else { "FAIL" });
+    if ok {
+        0
+    } else {
+        1
+    }
+}
+
+static VALIDATE: Spec = Spec {
+    prog: "agent_card_contract.sh validate",
+    usage: include_str!("../help/agent_card_contract.validate.usage"),
+    help: include_str!("../help/agent_card_contract.validate.help"),
+    args: &[
+        HELP,
+        store(&["--card"]).required(),
+        flag(&["--require-skills"]),
+    ],
+    subs: None,
+};
+
+pub static SPEC: Spec = Spec {
+    prog: "agent_card_contract.sh",
+    usage: include_str!("../help/agent_card_contract.usage"),
+    help: include_str!("../help/agent_card_contract.help"),
+    args: &[HELP, flag(&["--self-test"])],
+    subs: Some(("cmd", &[("validate", &VALIDATE)])),
+};
+
+/// `json.load(open(path, encoding="utf-8"))`; `Err` = the traceback's last line.
+pub fn load_card(path: &str) -> Result<OpenJson, Raised> {
+    let text = bb::read_json_text(path)?;
+    OpenJson::parse(&text).map_err(|e| match e {
+        wire::Error::Syntax { .. } => Raised(format!("json.decoder.JSONDecodeError: {e}")),
+        wire::Error::TooDeep { .. } => Raised(e.to_string()),
+        _ => Raised(format!("ValueError: {e}")),
+    })
+}
+
+pub fn main(args: &[String]) -> i32 {
+    let a = match argp::parse(&SPEC, args) {
+        Outcome::Ok(p) => p,
+        Outcome::Exit(c) => return c,
+    };
+    if a.flag(1) {
+        return self_test();
+    }
+    let Some((_, sub)) = &a.sub else {
+        argp::print_help_stdout(&SPEC);
+        return EXIT_USAGE;
+    };
+    let path = sub.text(1).unwrap_or("");
+    let run = || -> Result<i32, Raised> {
+        let card = load_card(path)?;
+        let mut violations = validate_card(card.as_ref())?;
+        violations.extend(require_skills(card.as_ref())?);
+        if !violations.is_empty() {
+            eprintln!("[agent-card] 계약 위반:\n  - {}", violations.join("\n  - "));
+            return Ok(EXIT_CONTRACT);
+        }
+        let card = card.as_ref();
+        let skills = card
+            .get("skills")
+            .and_then(JsonRef::items)
+            .map_or(0, |items| items.len());
+        println!(
+            "[agent-card] OK: metadata fields {} · skills {} · unsigned",
+            card.fields().len(),
+            skills
+        );
+        Ok(EXIT_OK)
+    };
+    match run() {
+        Ok(c) => c,
+        Err(r) => crate::raise::exit(&r),
+    }
+}

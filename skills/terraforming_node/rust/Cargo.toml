@@ -1,0 +1,137 @@
+[package]
+name = "terraforming-runtime"
+version = "0.1.0"
+edition = "2021"
+description = "Rust ports of terraforming_node programs that run on every node, the sub included (node blackbox, host safety, agent guard, Agent Card, sub-side probes); main-only programs are the sibling crate ../rust-main"
+publish = false
+autotests = false
+
+[lib]
+name = "terraforming_runtime"
+path = "src/lib.rs"
+
+[dependencies]
+agent-runtime-support = { path = "../../../rust/runtime-support" }
+role-contract = { path = "../../../rust/role-contract" }
+miniz_oxide = "0.9"
+crc32fast = "1"
+sha2 = "0.10"
+libc = "=0.2.191"
+# The command line of `bb_host` (builder API only; no derive, colour or suggestions — the same features as role-contract).
+clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
+
+[[bin]]
+name = "logs_lifecycle"
+path = "src/bin/logs_lifecycle.rs"
+
+[[bin]]
+name = "rust_package_check"
+path = "src/bin/rust_package_check.rs"
+
+[[bin]]
+name = "adversarial_stress"
+path = "src/bin/adversarial_stress.rs"
+
+[[bin]]
+name = "seed_from_journal"
+path = "src/bin/seed_from_journal.rs"
+
+[[bin]]
+name = "blackbox_eta"
+path = "src/bin/blackbox_eta.rs"
+
+[[bin]]
+name = "blackbox_session"
+path = "src/bin/blackbox_session.rs"
+
+[[bin]]
+name = "blackbox_collect"
+path = "src/bin/blackbox_collect.rs"
+
+[[bin]]
+name = "blackbox_thermal"
+path = "src/bin/blackbox_thermal.rs"
+
+[[bin]]
+name = "blackbox_events"
+path = "src/bin/blackbox_events.rs"
+
+[[bin]]
+name = "regen_envelope"
+path = "src/bin/regen_envelope.rs"
+
+[[bin]]
+name = "bb_capture_proven"
+path = "src/bin/bb_capture_proven.rs"
+
+[[bin]]
+name = "bb_host"
+path = "src/bin/bb_host.rs"
+
+[[bin]]
+name = "mem_watchdog"
+path = "src/bin/mem_watchdog.rs"
+
+[[bin]]
+name = "blackbox_watchdog"
+path = "src/bin/blackbox_watchdog.rs"
+
+[[bin]]
+name = "vllm_drop_caches"
+path = "src/bin/vllm_drop_caches.rs"
+
+[[bin]]
+name = "agent_guard"
+path = "src/bin/agent_guard.rs"
+
+[[bin]]
+name = "harness_permission_probe"
+path = "src/bin/harness_permission_probe.rs"
+
+[[bin]]
+name = "scoped_rm"
+path = "src/bin/scoped_rm.rs"
+
+[[bin]]
+name = "space_gate"
+path = "src/bin/space_gate.rs"
+
+[[bin]]
+name = "check_sub_hint_equip"
+path = "src/bin/check_sub_hint_equip.rs"
+
+[[test]]
+name = "agent_guard_trace"
+path = "checks/agent_guard_trace.rs"
+
+[[test]]
+name = "stress_checks"
+path = "checks/stress_checks.rs"
+
+[[test]]
+name = "contract_checks"
+path = "checks/contract_checks.rs"
+
+[[test]]
+name = "host_safety_contract"
+path = "checks/host_safety_contract.rs"
+
+[[test]]
+name = "node_identity_contract"
+path = "checks/node_identity_contract.rs"
+
+[[test]]
+name = "renew_loop_contract"
+path = "checks/renew_loop_contract.rs"
+
+[[test]]
+name = "watchdog_contract"
+path = "checks/watchdog_contract.rs"
+
+[[bin]]
+name = "native_runtime"
+path = "src/bin/native_runtime.rs"
+
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"

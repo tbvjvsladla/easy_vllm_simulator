@@ -1,0 +1,16 @@
+# 인라인 Python 허용목록 — plan_26111615 pass 3 (inline_python_scan 의 데이터 · c2o-s2-inline-python 허용 목록의 추적 계승).
+# 한 줄 = <repo 상대경로>\t<그 줄에 들어 있어야 할 리터럴>\t<분류>\t<사유>. '#' 줄과 빈 줄은 무시한다.
+# 분류: container = vLLM 컨테이너(또는 그 이미지) 안에서 도는 Python — vLLM 이 Python 이므로 그 메인 언어다.
+#       (golden-capture 분류는 2026-11-17 퇴역 — 원본 .py 가 삭제돼 재캡처할 수 없다 · 골든은 동결 · plan_26111717)
+# 호스트·서브 하네스가 Python 을 띄우는 줄은 여기 올리지 않는다 — Rust 로 옮긴다. Dockerfile* 은 스캐너가 in-image 로 센다.
+skills/adversarial-benchmark/scripts/lite_bench.sh	docker exec "$CTR" python3 -c	container	client 평면 health 를 서빙 컨테이너 안의 python3 urllib 로 잰다(컨테이너 네트워크 시점)
+skills/upstream-version-watch/assets/configs/arm_patch.sh	python3 -c 'import sysconfig	container	serve 컨테이너 안에서 source 된다 — 그 이미지 python 의 purelib 에 런타임 패치 .pth 를 건다
+skills/upstream-version-watch/scripts/multinode_comms_smoke.sh	vllm python3 - >"$M_OUT"	container	all-reduce 페이로드를 master 컨테이너(compose run vllm) 안의 python3 에 stdin 으로 넣는다
+skills/upstream-version-watch/scripts/multinode_comms_smoke.sh	vllm python3 -'"	container	같은 페이로드를 sub 노드의 컨테이너(compose run vllm) 안 python3 에 넣는다 — 서브 호스트 python 이 아니다
+skills/upstream-version-watch/scripts/multinode_serve_smoke.sh	docker exec "$c" python3 -c "import importlib.metadata as m;print(m.version('vllm'))"	container	attestation: 실행 중 컨테이너 안 vllm 배포판 버전(importlib.metadata)
+skills/upstream-version-watch/scripts/multinode_serve_smoke.sh	docker exec "$c" python3 -c "import importlib.metadata as m;print(m.version('torch'))"	container	attestation: 실행 중 컨테이너 안 torch 버전
+skills/upstream-version-watch/scripts/multinode_serve_smoke.sh	docker run --rm "$IMG" python3 -c 'import torch	container	빌드 후 대조: main 이미지 안 torch 버전
+skills/upstream-version-watch/scripts/multinode_serve_smoke.sh	docker run --rm '$IMG' python3 -c 'import torch	container	빌드 후 대조: sub 이미지 안 torch 버전(ssh 는 docker 만 부른다)
+skills/upstream-version-watch/scripts/multinode_serve_smoke.sh	docker run --rm --entrypoint python3 "$IMG" -c 'import vllm	container	빌드 후 대조: main 이미지 안 vllm 버전
+skills/upstream-version-watch/scripts/multinode_serve_smoke.sh	docker run --rm --entrypoint python3 '$IMG' -c 'import vllm	container	빌드 후 대조: sub 이미지 안 vllm 버전(ssh 는 docker 만 부른다)
+configs/arm_patch.sh	python3 -c 'import sysconfig	container	serve 컨테이너 안에서 source 된다 — 그 이미지 python 의 purelib 에 런타임 패치 .pth 를 건다

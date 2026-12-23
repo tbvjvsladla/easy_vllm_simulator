@@ -1,0 +1,125 @@
+//! `_run(name, argv, expected, cwd, env_overrides)`: one named child process with the original's environment
+//! (inherited + `PYTHONDONTWRITEBYTECODE=1` + overrides), 180 s timeout, text-mode capture (UTF-8, universal newlines)
+//! and the same result object.
+use crate::pytext::{py_list_repr, tail_chars, universal_newlines};
+use crate::{dict, json_int, json_str, list_ints, Value};
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const TIMEOUT_SECS: u64 = 180;
+
+/// Raw outcome of a child run (used by `run` and by the gitless hint check that parses the whole stdout).
+pub enum Outcome {
+    Done {
+        rc: i64,
+        stdout: String,
+        stderr: String,
+    },
+    Failed(String),
+}
+
+fn decode(bytes: &[u8]) -> String {
+    universal_newlines(&String::from_utf8_lossy(bytes))
+}
+
+/// Run `argv` in `cwd` with the original's environment construction and timeout.
+pub fn execute(argv: &[String], cwd: &Path, env_overrides: &[(&str, &str)]) -> Outcome {
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .current_dir(cwd)
+        .env("PYTHONDONTWRITEBYTECODE", "1");
+    for (k, v) in env_overrides {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return Outcome::Failed(format!(
+                "could not start {:?} in {}: {e}",
+                argv[0],
+                cwd.display()
+            ));
+        }
+    };
+    let mut out_pipe = child.stdout.take().unwrap();
+    let mut err_pipe = child.stderr.take().unwrap();
+    let t_out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = out_pipe.read_to_end(&mut b);
+        b
+    });
+    let t_err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = err_pipe.read_to_end(&mut b);
+        b
+    });
+    let deadline = Instant::now() + Duration::from_secs(TIMEOUT_SECS);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => break child.wait().ok(),
+        }
+    };
+    let stdout = t_out.join().unwrap_or_default();
+    let stderr = t_err.join().unwrap_or_default();
+    match status {
+        None => Outcome::Failed(format!(
+            "TimeoutExpired: Command '{}' timed out after {TIMEOUT_SECS} seconds",
+            py_list_repr(argv)
+        )),
+        Some(s) => {
+            use std::os::unix::process::ExitStatusExt;
+            let rc = match s.code() {
+                Some(c) => c as i64,
+                None => -(s.signal().unwrap_or(0) as i64),
+            };
+            Outcome::Done {
+                rc,
+                stdout: decode(&stdout),
+                stderr: decode(&stderr),
+            }
+        }
+    }
+}
+
+/// `_run`.
+pub fn run(
+    name: &str,
+    argv: &[String],
+    expected: &[i64],
+    cwd: &Path,
+    env_overrides: &[(&str, &str)],
+) -> Value {
+    let mut exp = expected.to_vec();
+    exp.sort();
+    match execute(argv, cwd, env_overrides) {
+        Outcome::Done { rc, stdout, stderr } => dict(vec![
+            ("name", json_str(name)),
+            ("ok", Value::Bool(exp.contains(&rc))),
+            ("rc", json_int(rc)),
+            ("expected_rc", list_ints(&exp)),
+            ("stdout_tail", json_str(&tail_chars(&stdout, 1000))),
+            ("stderr_tail", json_str(&tail_chars(&stderr, 1000))),
+        ]),
+        Outcome::Failed(error) => dict(vec![
+            ("name", json_str(name)),
+            ("ok", Value::Bool(false)),
+            ("rc", Value::Null),
+            ("expected_rc", list_ints(&exp)),
+            ("error", json_str(&error)),
+        ]),
+    }
+}

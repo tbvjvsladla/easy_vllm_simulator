@@ -1,0 +1,2602 @@
+{
+  "schema_version": 4,
+  "policies": [
+    {
+      "policy_id": "HOST_SAFETY_LAYERED_DEFENSE",
+      "owner": "terraforming_node",
+      "statement": "Unified-memory nodes are protected from host hard-down by layered defense that is only partly installation-independent -- opt-out changes what infrastructure is absent, never what the pre-load RAM gate itself still refuses.",
+      "scope": [
+        "multi-node",
+        "single-node"
+      ],
+      "origin_failure": "plan_26071019",
+      "clauses": [
+        {
+          "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Layered defense = a systemd-resident mem_watchdog (broad @vllm mode) plus a harness-scoped watchdog instance auto-started by run_trial/multinode_serve_smoke.sh, container oom_score_adj=800, earlyoom as a process-level backstop, and a pre-load RAM gate that compares checkpoint total_size/TP plus a floor against MemAvailable. Broad mode selects kill targets by matching vllm against the container name and the image repository name only; registry and organisation path segments are outside the matching plane (rationale: terraforming_node references/blackbox/policy_rationale.md §C1)."
+        },
+        {
+          "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Installation is offered only as a terraforming session-final opt-in choice, surfaced after the completion Flag has already been issued, in an informative rather than mandatory tone, via human-executed sudo (install_host_safety.sh --apply), identically on main and sub."
+        },
+        {
+          "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Host-safety installation status is independent of the completion Flag -- the Flag stays valid whether or not host-safety is installed. An opt-out node is recorded as host_safety.installed:false in the manifest (a neutral record, not a rebuke) and gets exactly one chat-only warning line, only when serving on unified memory, with no serve-script or log banner code change."
+        },
+        {
+          "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Only the harness-scoped watchdog is guaranteed installation-independent: it keeps protecting an opt-out node's trials regardless of whether the systemd-resident watchdog was ever installed. The systemd-resident watchdog and the installed vllm-drop-caches helper may both be genuinely absent on an opt-out node -- when the helper is missing, try_drop_caches is skipped and truthfully reported, but the gate's own refusal (exit code 7 on insufficient memory) is preserved either way."
+        },
+        {
+          "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C5",
+          "allowed_evidence_kinds": ["file", "predicate", "approval"],
+          "protected": true,
+          "statement": "The standing watchdog daemon (observation plus protective-kill only, deployed via install_host_safety) is a deliberate, explicit exception to the project's 'no unattended autorun' trigger policy -- it never triggers a build, bump, or model download, which stay fully manual."
+        },
+        {
+          "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C6",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "sudo delegation for page-cache drops uses exactly one fixed helper path via a single sudoers NOPASSWD entry; watchdog shutdown is PID-based only -- a blanket process-name kill is forbidden because it can match and kill its own invoking shell."
+        },
+        {
+          "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C7",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Post-mortem capture on unified-memory nodes is efi_pstore, not kdump: node-blackbox level L3 removes crashkernel and ramoops and disarms kdump-tools (one reboot, explicit HITL), the legacy installer's --with-kdump is refused with that reason rather than silently removed, multi-node additionally cross-streams kmsg to the peer via netconsole, and capture is claimed only after verify_node_blackbox.sh --crash-test/--post-crash writes capture_verified (rationale: terraforming_node references/blackbox/policy_rationale.md §C7)."
+        },
+        {
+          "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C8",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "The vllm-recipe-explorer owner-local cleanup_docker.sh reclaims docker image/cache debris: it always prints a dry-run table of deletion candidates against a deterministic preserve-set first, and only deletes once a human explicitly re-invokes it with --apply; it is never a periodic/scheduled job -- its trigger points are the end of a version-bump S4 commit step and an end-of-session human query."
+        },
+        {
+          "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C9",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Removal of the legacy host-safety installation is only the separate non-installing script node_blackbox/purge_host_safety.sh: dry-run by default and destructive only on a human root --apply; refused before the Phase 0 journal harvest unless waived with --no-require-seed or given --seed-dir; every destructive step's rc folds into a single FAIL verdict; stray narrow-scope watchdogs are terminated by PID resolved through argv field anchors only, never pgrep -f/pkill -f; GRUB is regenerated only after a verified backup, and an unreadable grub.cfg is reported as undecidable, never as clean (rationale: terraforming_node references/blackbox/policy_rationale.md §C9)."
+        },
+        {
+          "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C10",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "The full-mode measurement tool runs as a separate container owned by the benchmark skill under a teardown contract, which is a host-safety concern because the load generator shares unified memory with the inference server: its memory budget is explicitly declared with no default and enforced by the kernel via --memory, it is launched with --rm and removed by a teardown trap on every exit path so a crashed run cannot leak a container that keeps holding memory, and its image is resolved from a tracked digest pin whose absence and drift are distinguishable fail-closed refusals rather than an implicit pull. The inference server itself is still never started or stopped by this skill."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "skills/terraforming_node/rust/src/hostsafety/target.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C1",
+            "HOST_SAFETY_LAYERED_DEFENSE.C6"
+          ],
+          "assertion_ids": [
+            "bb_target_match",
+            "DEFAULT_FILTER"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/src/hostsafety/daemon.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C1",
+            "HOST_SAFETY_LAYERED_DEFENSE.C6"
+          ],
+          "assertion_ids": [
+            "targets",
+            "docker_kill"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/checks/watchdog_contract.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C1",
+            "HOST_SAFETY_LAYERED_DEFENSE.C6"
+          ],
+          "assertion_ids": [
+            "target_table_and_defaults",
+            "the_three_watchdogs_use_the_one_predicate",
+            "new_executables_make_no_forbidden_call"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/src/hostsafety/units.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C1",
+            "HOST_SAFETY_LAYERED_DEFENSE.C5",
+            "HOST_SAFETY_LAYERED_DEFENSE.C6"
+          ],
+          "assertion_ids": [
+            "earlyoom_defaults",
+            "sudoers_line",
+            "memwatch_service"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/src/hostsafety/host_safety.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C2",
+            "HOST_SAFETY_LAYERED_DEFENSE.C5",
+            "HOST_SAFETY_LAYERED_DEFENSE.C6"
+          ],
+          "assertion_ids": [
+            "run",
+            "kdump_refusal",
+            "watchdog_dropin"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/checks/host_safety_contract.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C2"
+          ],
+          "assertion_ids": [
+            "without_apply_nothing_is_written_and_nothing_is_run",
+            "apply_refuses_without_privilege"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/checks/host_safety_contract.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C5"
+          ],
+          "assertion_ids": [
+            "host_safety_apply_enables_the_memwatch_unit_and_arms_the_watchdog"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/checks/host_safety_contract.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C6"
+          ],
+          "assertion_ids": [
+            "a_failing_visudo_leaves_no_fragment_and_exits_2",
+            "the_sources_never_run_pkill_or_pgrep"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/checks/host_safety_contract.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C7"
+          ],
+          "assertion_ids": [
+            "l3_apply_is_judged_by_kernel_facts",
+            "with_kdump_is_refused",
+            "the_crash_test_refuses_while_vllm_runs_or_docker_cannot_answer",
+            "check_carries_a_previous_proof_and_never_creates_one"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/templates/docker-compose.multi.template.yaml",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C1"
+          ],
+          "assertion_ids": [
+            "oom_score_adj"
+          ]
+        },
+        {
+          "path": "skills/vllm-recipe-explorer/rust/runtime/src/memory.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C1",
+            "HOST_SAFETY_LAYERED_DEFENSE.C4"
+          ],
+          "assertion_ids": [
+            "gate",
+            "try_drop_caches",
+            "mem_available_mib"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C1",
+            "HOST_SAFETY_LAYERED_DEFENSE.C4"
+          ],
+          "assertion_ids": [
+            "_mf_sub",
+            "REQ_MIB"
+          ]
+        },
+        {
+          "path": "skills/vllm-recipe-explorer/rust/runtime/src/run_trial_session.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C1"
+          ],
+          "assertion_ids": [
+            "start_memwatch"
+          ]
+        },
+        {
+          "path": "rust/role-contract/src/scan_node_manifest.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C3"
+          ],
+          "assertion_ids": [
+            "emit_manifest_block"
+          ]
+        },
+        {
+          "path": "skills/vllm-recipe-explorer/rust/runtime/src/cleanup_docker.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C8"
+          ],
+          "assertion_ids": [
+            "preserve_set",
+            "main"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_recipe.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C1"
+          ],
+          "assertion_ids": [
+            "predicate_HOST_SAFETY_LAYERED_DEFENSE_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C2"
+          ],
+          "assertion_ids": [
+            "predicate_HOST_SAFETY_LAYERED_DEFENSE_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_owner.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C3"
+          ],
+          "assertion_ids": [
+            "predicate_HOST_SAFETY_LAYERED_DEFENSE_C3"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_recipe.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C4"
+          ],
+          "assertion_ids": [
+            "predicate_HOST_SAFETY_LAYERED_DEFENSE_C4"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C5"
+          ],
+          "assertion_ids": [
+            "predicate_HOST_SAFETY_LAYERED_DEFENSE_C5"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C6"
+          ],
+          "assertion_ids": [
+            "predicate_HOST_SAFETY_LAYERED_DEFENSE_C6"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C7"
+          ],
+          "assertion_ids": [
+            "predicate_HOST_SAFETY_LAYERED_DEFENSE_C7"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_recipe.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C8"
+          ],
+          "assertion_ids": [
+            "predicate_HOST_SAFETY_LAYERED_DEFENSE_C8"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/src/hostsafety/install.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C7"
+          ],
+          "assertion_ids": [
+            "run",
+            "l3",
+            "GRUB_DROPIN_BODY"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/src/hostsafety/common.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C6"
+          ],
+          "assertion_ids": [
+            "place_sudoers"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/src/hostsafety/verify.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C7"
+          ],
+          "assertion_ids": [
+            "crash_test",
+            "carried_proof",
+            "post_crash",
+            "record"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/src/hostsafety/purge.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C9"
+          ],
+          "assertion_ids": [
+            "GRUB_BAK",
+            "gone",
+            "run",
+            "verify_pkg_absent",
+            "verify_sysctl",
+            "wd_pids"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust/checks/host_safety_contract.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C9"
+          ],
+          "assertion_ids": [
+            "a_purge_dry_run_changes_nothing",
+            "the_seed_gate_refuses_before_any_step_and_apply_needs_privilege",
+            "a_stale_backup_with_a_failed_copy_never_regenerates_grub",
+            "purge_ends_narrow_watchdogs_by_argv_anchor_and_spares_a_decoy"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C9"
+          ],
+          "assertion_ids": [
+            "predicate_HOST_SAFETY_LAYERED_DEFENSE_C9"
+          ]
+        },
+        {
+          "path": "skills/adversarial-benchmark/scripts/run_bench.sh",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C10"
+          ],
+          "assertion_ids": [
+            "TOOL",
+            "BENCH_BUDGET_MIB",
+            "bench_with_guidellm",
+            "bench_with_vllm"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C10"
+          ],
+          "assertion_ids": [
+            "predicate_HOST_SAFETY_LAYERED_DEFENSE_C10",
+            "assert_bench_tool_resolution"
+          ]
+        }
+      ],
+      "remove_when": "Removable only via an HITL-approved superseding plan that documents a replacement host-hard-down defense mechanism for unified-memory nodes (e.g. a kernel-level cgroup memory ceiling that makes the userspace watchdog redundant), verified by a repeat of the DSpark stress-gate scenario that originally motivated this policy.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE",
+      "owner": "upstream-version-watch",
+      "statement": "Image identity is cluster-wide on the build plane; model serve configuration stays Band2-only on the serve plane -- the two planes are independent.",
+      "scope": [
+        "multi-node"
+      ],
+      "origin_failure": "plan_26062818",
+      "clauses": [
+        {
+          "clause_id": "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "A non-default image variant (e.g. a '...-source-sm12x' fork build) is cluster-wide on the build plane: every node, including Band2-only slaves, must build and run the exact same image identity (IMAGE_TAG / VLLM_REPO / VLLM_REF)."
+        },
+        {
+          "clause_id": "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "This is strictly a build-plane invariant -- it does not relax the separate serve-plane invariant that a TP slave's runtime env stays Band2-only (.env.cluster + .env.interconnect, no per-model CONFIG_FILE)."
+        },
+        {
+          "clause_id": "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "The two planes are independent: a slave can and must build a cluster-wide variant image while still receiving zero model-serve configuration at the container env_file level."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
+          "supports": [
+            "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C1",
+            "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C2",
+            "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C3"
+          ],
+          "assertion_ids": [
+            "IMG",
+            "SLAVE_IMGVARS"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/templates/docker-compose.multi.template.yaml",
+          "supports": [
+            "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C2"
+          ],
+          "assertion_ids": [
+            "VLLM_REPO",
+            "VLLM_REF"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/rust/runtime/src/slave_forward.rs",
+          "supports": [
+            "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C1"
+          ],
+          "assertion_ids": [
+            "candidates",
+            "derive",
+            "prefix"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_owner.rs",
+          "supports": [
+            "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C1"
+          ],
+          "assertion_ids": [
+            "predicate_VARIANT_IMAGE_BUILD_VS_SERVE_PLANE_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C2"
+          ],
+          "assertion_ids": [
+            "predicate_VARIANT_IMAGE_BUILD_VS_SERVE_PLANE_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C3"
+          ],
+          "assertion_ids": [
+            "predicate_VARIANT_IMAGE_BUILD_VS_SERVE_PLANE_C3"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if the project drops per-node image-variant builds entirely (e.g. a future registry-push-based distribution model replaces node-local compose build), documented in a superseding plan and re-verified against a live multi-node variant smoke.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "MODEL_TRIPLET_NO_SUB_PROPAGATION",
+      "owner": "upstream-version-watch",
+      "statement": "The per-model triplet is structurally excluded from main-to-sub propagation; a TP slave is Band2-only.",
+      "scope": [
+        "multi-node"
+      ],
+      "origin_failure": "plan_26062811_30_33",
+      "clauses": [
+        {
+          "clause_id": "MODEL_TRIPLET_NO_SUB_PROPAGATION.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "The per-model triplet (<model>.{yaml,sh} and .env.<model>) is never propagated main-to-sub -- it is structurally excluded from sync_to_sub.sh's delivery set (the runtime patch <model>_patch.py is the sole model-keyed exception)."
+        },
+        {
+          "clause_id": "MODEL_TRIPLET_NO_SUB_PROPAGATION.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "A multi-node TP slave is Band2-only: it must boot from .env.cluster (including MoE-JIT MAX_JOBS) plus .env.interconnect alone."
+        },
+        {
+          "clause_id": "MODEL_TRIPLET_NO_SUB_PROPAGATION.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "A slave that depends on .env.<model> to start is itself the signal that this invariant has been violated by a direct-rsync workaround, which is explicitly forbidden."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "supports": [
+            "MODEL_TRIPLET_NO_SUB_PROPAGATION.C1",
+            "MODEL_TRIPLET_NO_SUB_PROPAGATION.C2",
+            "MODEL_TRIPLET_NO_SUB_PROPAGATION.C3"
+          ],
+          "assertion_ids": [
+            "_band2_filters",
+            "BAND2_CONFIGS",
+            "BAND2_ENVS"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "MODEL_TRIPLET_NO_SUB_PROPAGATION.C1"
+          ],
+          "assertion_ids": [
+            "predicate_MODEL_TRIPLET_NO_SUB_PROPAGATION_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_owner.rs",
+          "supports": [
+            "MODEL_TRIPLET_NO_SUB_PROPAGATION.C2"
+          ],
+          "assertion_ids": [
+            "predicate_MODEL_TRIPLET_NO_SUB_PROPAGATION_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "MODEL_TRIPLET_NO_SUB_PROPAGATION.C3"
+          ],
+          "assertion_ids": [
+            "predicate_MODEL_TRIPLET_NO_SUB_PROPAGATION_C3"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if the TP slave role is redesigned to consume per-model config directly (a structural change to the Band2/Band3 split), documented in a superseding plan and re-verified by a live multi-node TP serve.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "HINT_TAG_ACTIVATION_GATE",
+      "owner": "hint-publisher",
+      "statement": "Validated serving knowledge is published one cell at a time as hint tags that point at a payload commit whose parent is the hint-branch guide commit (the tag's zip is the reproduction kit), authored on main -- or, for its own approved cells only, by a single-node sub (a2a-agent) from a separate hint clone outside its workspace git with the approval carried by its derived campaign slice, while the catalog stays main-only -- with fail-closed PII scanning (including the synthetic commit/tagger identity) and a fixed map-not-answer revalidation banner, pushed as exactly one tag refspec so local rollback anchors never leak, and activated only by a recorded per-cell human Y/N.",
+      "scope": [
+        "multi-node",
+        "single-node"
+      ],
+      "origin_failure": "plan_26070222",
+      "clauses": [
+        {
+          "clause_id": "HINT_TAG_ACTIVATION_GATE.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "A hint tag is an annotated tag on a payload commit whose single parent is the hint-branch guide commit (a README-only commit carrying the branch format marker), never on a source-tree commit: the payload tree is built by plumbing from a closed allowlist (README.md, 00-hint.md..03-benchmark.md, PAYLOAD.json, LINEAGE.json, PROVENANCE.json, artifacts/<slot>/**; a declared lite-only cell -- PAYLOAD.json cell_grade lite -- omits 03-benchmark.md and is labelled lite(기동 가능), never a performance verdict) without touching the main working tree, the index or any ref -- the payload commit is not stacked on the hint branch, only the tag reaches it -- so the tag's archive (zip) is exactly the reproduction kit. The annotation is only a brief (the first paragraph of 00-hint.md §0.1, machine-extracted) + a zip pointer + the 7-field evidence footer v2 (an address with bench_ref + bench_kind, not digests), streamed through stdin with --cleanup=verbatim; the full map lives in 00-hint.md inside the zip. The hint branch itself moves only by a human-approved format transition (hint.sh branch-transition), whose push follows ENV_SECRET_KEY_LEDGER.C3 -- the rule lives there and this clause only points to it; a publication never pushes it."
+        },
+        {
+          "clause_id": "HINT_TAG_ACTIVATION_GATE.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "PII scanning is fail-closed on everything that ships: the payload tree, its file names, the payload commit message and the tag annotation are scanned with the deployment profile (4 generic patterns + the literal terms), and the payload commit's author/committer and the tagger must BE the synthetic project identity (judged by equality, not by PII-list membership) -- a hit or a non-synthetic identity blocks the commit, the seal and the push before the object is created."
+        },
+        {
+          "clause_id": "HINT_TAG_ACTIVATION_GATE.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "Every hint carries the fixed carry-forward revalidation banner (a map, not an answer; re-verify through the consumer's own smoke; do not copy-paste -- re-plan) as text outside every PROMPT block and comment of the 00-hint template, so sealing cannot remove it; the payload linter blocks a 00-hint.md missing any banner line (HINT_BANNER_ABSENT), so a stale hint can never read as an executable recipe."
+        },
+        {
+          "clause_id": "HINT_TAG_ACTIVATION_GATE.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Publication is main-only with one exception, the single-node sub (sub_mode a2a-agent) for its own cells (2026-10-11, plan_26101104): the hint engine (hint.sh, the Rust crate hint-publisher/rust) never executes a remote shell or calls the sub delivery/relay tooling; the main-to-sub delivery carries the engine and the hints/ contract+vocabulary only to a sub whose contract-derived runtime-skill plane includes hint-publisher and never carries the catalog (hints/index.json, HINTS.md) or any role marker (hints/.central_authority, hints/.push_authority); a derived campaign slice carries exactly that node's hint_targets with their approvals when the node self-publishes and none otherwise (other nodes' entries, main's included, are cut), and a sub instance holding another node's entry or belonging to a non-self-publishing topology is refused; the sub pushes from a separate hint clone outside its workspace git, holds only the push-role marker, skips the catalog and reports by document -- catalog derivation stays main-only and multi-node subs never author or publish hints. The sub's hint clone fetches and pushes over https only: the equip tool (check_sub_hint_equip.sh --clone) pins its push address remote.origin.pushurl to the credential-free https --remote-url on a new clone and on an equipped one alike and refuses an ssh, scp-like or local --remote-url, and the equip verdict reads the push URLs too -- an ssh or scp-like fetch or push is a violation and an unpinned push address is pushurl_unpinned (not ready; the sub reinstalls). On every sync the main judges, after delivery, the sub's hint-clone push transport (sync_to_sub.sh check_sub_push_transport runs check_sub_hint_equip.sh --push-transport over its sub_run channel): only exit 0 passes; an ssh or scp-like push, an unpinned or non-https push URL, a sub executable that predates the mode, an absent launcher or an unreadable answer is a normal block -- the sync still closes its delivery transaction, so the delivered content stays, and then ends non-zero (sub rebuild, then reinstall, sub_agent_env.md §2.5.1); the main never corrects it, and a ray-worker (multi-node) sub, which has no equip tool, is not applicable and is not called."
+        },
+        {
+          "clause_id": "HINT_TAG_ACTIVATION_GATE.C5",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Push is selective -- exactly one refspec refs/tags/<tag>:refs/tags/<tag> for a single validated hint/ tag (no glob, no refs/heads, never --tags, and --no-follow-tags so git config cannot widen it), verified locally for this tag only before it leaves and checked against the remote object after -- so no local ref beyond that one tag (a last-good-* anchor, another hint tag, the hint branch) reaches a public origin. The canonical tag-push remote is https with the PAT (main: origin; a single-node sub: its hint clone's origin). The rollback anchor is a local COMMIT, never a tag (2026-09-03 correction; the GIT_SINGLE_AUTHORITY tripwire forbids a last-good-* tag from existing at all), and the origin-side last-good-* existence scan the old verify carried stays deleted -- it asserted a condition about a tag this repo never creates."
+        },
+        {
+          "clause_id": "HINT_TAG_ACTIVATION_GATE.C6",
+          "allowed_evidence_kinds": ["file", "predicate", "approval"],
+          "protected": true,
+          "statement": "Activation is proposal-only and per cell: after that cell's serving, measurement and docs are finished, the agent proposes publishing (Y/N) -- unattended auto-tagging is never allowed. The Y/N is a recorded human approval: the campaign declaration's per-cell pre-approval (hint_targets[].approval, written by campaign_init --hint-approve from the declaration popup) or a transcription given to continue (--approved-by/--approved-utc); continue consults it before any branch, tag or push side effect. A published tag is immutable -- a name that already exists locally or on the remote is refused and a revision is a new tag. The tag push that follows an approved Y/N is the agent's standing call (2026-08-24); every branch push, the hint branch included, stays outside publication and remains the user's decision."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "skills/hint-publisher/rust/src/tag.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C1"
+          ],
+          "assertion_ids": [
+            "annotation",
+            "seal",
+            "verify_local"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/branch.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C1"
+          ],
+          "assertion_ids": [
+            "PAYLOAD_ALLOWLIST_TOP",
+            "commit_payload",
+            "require_payload_anchor"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_hint.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C1"
+          ],
+          "assertion_ids": [
+            "predicate_HINT_TAG_ACTIVATION_GATE_C1"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/pii.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C2"
+          ],
+          "assertion_ids": [
+            "GENERIC_PII",
+            "scan_text"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/branch.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C2"
+          ],
+          "assertion_ids": [
+            "commit_violations",
+            "synthetic_identity"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_hint.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C2"
+          ],
+          "assertion_ids": [
+            "predicate_HINT_TAG_ACTIVATION_GATE_C2"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/template/t1.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C3"
+          ],
+          "assertion_ids": [
+            "REVALIDATION_BANNERS"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/template/t2.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C3"
+          ],
+          "assertion_ids": [
+            "lint"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_hint.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C3"
+          ],
+          "assertion_ids": [
+            "predicate_HINT_TAG_ACTIVATION_GATE_C3"
+          ]
+        },
+        {
+          "path": "rust/role-contract/src/lib.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C4"
+          ],
+          "assertion_ids": [
+            "tool_plane_by_sub_mode"
+          ]
+        },
+        {
+          "path": "skills/adversarial-benchmark/rust/src/campaign_write.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C4"
+          ],
+          "assertion_ids": [
+            "op_emit_slice"
+          ]
+        },
+        {
+          "path": "skills/adversarial-benchmark/rust/src/campaign_validator.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C4"
+          ],
+          "assertion_ids": [
+            "hint_target_reasons"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C4"
+          ],
+          "assertion_ids": [
+            "check_sub_push_transport"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_hint.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C4"
+          ],
+          "assertion_ids": [
+            "predicate_HINT_TAG_ACTIVATION_GATE_C4"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/tag.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C5"
+          ],
+          "assertion_ids": [
+            "PUSH_SCOPE_ARGS",
+            "git_push_authenticated",
+            "push_tag"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_hint.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C5"
+          ],
+          "assertion_ids": [
+            "predicate_HINT_TAG_ACTIVATION_GATE_C5"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/cli/mod.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C6"
+          ],
+          "assertion_ids": [
+            "HINT_ACTION_FOR_CMD"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/evidence/e4.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C6"
+          ],
+          "assertion_ids": [
+            "approval_for"
+          ]
+        },
+        {
+          "path": "skills/adversarial-benchmark/rust/src/campaign_validator.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C6"
+          ],
+          "assertion_ids": [
+            "hint_approval_reason"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/tag.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C6"
+          ],
+          "assertion_ids": [
+            "name_collision"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_hint.rs",
+          "supports": [
+            "HINT_TAG_ACTIVATION_GATE.C6"
+          ],
+          "assertion_ids": [
+            "predicate_HINT_TAG_ACTIVATION_GATE_C6"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if the hint-tag distribution layer itself is retired in favor of a different recipe-sharing mechanism, documented in a superseding plan and re-verified against the hint issuance contract (hints/HINT_ISSUANCE_CONTRACT.md) and the catalog derived from the remote publishing tags (hints/index.json).",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "LAST_GOOD_ROLLBACK_ANCHOR",
+      "owner": "upstream-version-watch",
+      "statement": "The rollback anchor is always the last local commit that passed smoke; single-node and multi-node roll back independently.",
+      "scope": [
+        "multi-node",
+        "single-node"
+      ],
+      "universal_invariant": "This is a foundational reproducibility guarantee from the project's original bootstrap design (smoke-before-commit, Karpathy B4), not a fix derived from any single incident -- every version-bump cycle depends on it, so it is declared a universal invariant rather than backfilling a speculative incident citation.",
+      "clauses": [
+        {
+          "clause_id": "LAST_GOOD_ROLLBACK_ANCHOR.C1",
+          "allowed_evidence_kinds": ["file"],
+          "protected": false,
+          "statement": "The rollback anchor is always the last local commit that passed smoke -- never a partially-applied or uncommitted working tree, which is treated as disposable."
+        },
+        {
+          "clause_id": "LAST_GOOD_ROLLBACK_ANCHOR.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "single-node and multi-node roll back independently -- a multi-node-only failure never reverts a passing single-node state."
+        },
+        {
+          "clause_id": "LAST_GOOD_ROLLBACK_ANCHOR.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "Recovery restores the working tree to that anchor commit; origin, when configured, comes from the user's own environment value (manifest.origin_url) -- there is no hardcoded remote."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "skills/hint-publisher/rust/src/tag.rs",
+          "supports": [
+            "LAST_GOOD_ROLLBACK_ANCHOR.C1",
+            "LAST_GOOD_ROLLBACK_ANCHOR.C3"
+          ],
+          "assertion_ids": [
+            "push_tag"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/cli/mod.rs",
+          "supports": [
+            "LAST_GOOD_ROLLBACK_ANCHOR.C3"
+          ],
+          "assertion_ids": [
+            "build_parser"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/scripts/sync_branches.sh",
+          "supports": [
+            "LAST_GOOD_ROLLBACK_ANCHOR.C2"
+          ],
+          "assertion_ids": [
+            "ALLOWLIST",
+            "GATE_MODE"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_selftest.rs",
+          "supports": [
+            "LAST_GOOD_ROLLBACK_ANCHOR.C1"
+          ],
+          "assertion_ids": [
+            "predicate_GIT_SINGLE_AUTHORITY_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "LAST_GOOD_ROLLBACK_ANCHOR.C2"
+          ],
+          "assertion_ids": [
+            "predicate_LAST_GOOD_ROLLBACK_ANCHOR_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_hint.rs",
+          "supports": [
+            "LAST_GOOD_ROLLBACK_ANCHOR.C3"
+          ],
+          "assertion_ids": [
+            "predicate_LAST_GOOD_ROLLBACK_ANCHOR_C3"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if local git commits stop being the system of record for deployability (e.g. a future promotion-manifest-only rollback model fully replaces commit-based anchoring), documented in a superseding plan.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "MODEL_ACQUISITION_TERNARY_GATE",
+      "owner": "terraforming_node",
+      "statement": "Model-weight acquisition follows exactly one of three manifest-declared modes, each fetch gated by per-event user approval, with external strategy cross-checks always required regardless of mode.",
+      "scope": [
+        "multi-node",
+        "single-node"
+      ],
+      "origin_failure": "plan_26063018",
+      "clauses": [
+        {
+          "clause_id": "MODEL_ACQUISITION_TERNARY_GATE.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "model_source has exactly three modes: managed (pre-staged on a read-only NAS, no unauthorized HF download), ephemeral (downloaded into the container's HF cache, deleted on container down -- the majority default), and custom (downloaded once to a user-specified path, volume-mounted)."
+        },
+        {
+          "clause_id": "MODEL_ACQUISITION_TERNARY_GATE.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Any external fetch (download) requires per-event user approval through the acquisition decision tree only -- selecting a mode is not a standing blanket authorization for unattended downloads."
+        },
+        {
+          "clause_id": "MODEL_ACQUISITION_TERNARY_GATE.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "External cross-check of a serving strategy against the HF model card and vLLM GitHub is always required regardless of acquisition mode -- that obligation sits on a separate plane from acquisition-mode gating and is never blocked by acquisition isolation."
+        },
+        {
+          "clause_id": "MODEL_ACQUISITION_TERNARY_GATE.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "HF_TOKEN, when needed, is the key HF_TOKEN in the untracked workspace file envs/.env (a fixed path; ENV_SECRET_KEY_LEDGER) -- there is no manifest pointer field; the value is never tracked, never emitted, never printed; a download that uses it still needs the per-event approval of C2."
+        },
+        {
+          "clause_id": "MODEL_ACQUISITION_TERNARY_GATE.C5",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "For ephemeral/custom approval requests, a pre-download size estimate (crosscheck_model_card.sh --ephemeral-estimate, no download performed) must accompany the approval ask; a failed lookup is reported honestly, never replaced by a fabricated substitute value."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "skills/vllm-recipe-explorer/rust/runtime/src/model_card.rs",
+          "supports": [
+            "MODEL_ACQUISITION_TERNARY_GATE.C3",
+            "MODEL_ACQUISITION_TERNARY_GATE.C5"
+          ],
+          "assertion_ids": [
+            "fetch_hf_safetensors_total",
+            "crosscheck_external_vram",
+            "crosscheck"
+          ]
+        },
+        {
+          "path": "rust/role-contract/src/manifest_gate.rs",
+          "supports": [
+            "MODEL_ACQUISITION_TERNARY_GATE.C1"
+          ],
+          "assertion_ids": [
+            "VALID_MODES",
+            "effective_model_source"
+          ]
+        },
+        {
+          "path": "rust/role-contract/src/manifest_gate.rs",
+          "supports": [
+            "MODEL_ACQUISITION_TERNARY_GATE.C1"
+          ],
+          "assertion_ids": [
+            "VALID_MODES",
+            "effective_model_source"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/rust/runtime/src/smoke_model.rs",
+          "supports": [
+            "MODEL_ACQUISITION_TERNARY_GATE.C2"
+          ],
+          "assertion_ids": [
+            "run",
+            "read_manifest_field"
+          ]
+        },
+        {
+          "path": "rust/role-contract/src/env_secret.rs",
+          "supports": [
+            "MODEL_ACQUISITION_TERNARY_GATE.C4"
+          ],
+          "assertion_ids": [
+            "HF_TOKEN_KEY",
+            "hf_token_present",
+            "remote_presence_test"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_owner.rs",
+          "supports": [
+            "MODEL_ACQUISITION_TERNARY_GATE.C1"
+          ],
+          "assertion_ids": [
+            "predicate_MODEL_ACQUISITION_TERNARY_GATE_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_owner.rs",
+          "supports": [
+            "MODEL_ACQUISITION_TERNARY_GATE.C2"
+          ],
+          "assertion_ids": [
+            "predicate_MODEL_ACQUISITION_TERNARY_GATE_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_recipe.rs",
+          "supports": [
+            "MODEL_ACQUISITION_TERNARY_GATE.C3"
+          ],
+          "assertion_ids": [
+            "predicate_MODEL_ACQUISITION_TERNARY_GATE_C3"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_tf.rs",
+          "supports": [
+            "MODEL_ACQUISITION_TERNARY_GATE.C4"
+          ],
+          "assertion_ids": [
+            "predicate_MODEL_ACQUISITION_TERNARY_GATE_C4"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_recipe.rs",
+          "supports": [
+            "MODEL_ACQUISITION_TERNARY_GATE.C5"
+          ],
+          "assertion_ids": [
+            "predicate_MODEL_ACQUISITION_TERNARY_GATE_C5"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if the manifest model_source ternary is replaced by a different acquisition-policy model, documented in a superseding plan and re-verified against the model-acquisition decision tree's three exit branches.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "KV_ABSOLUTE_CLAMP_PORTABILITY",
+      "owner": "vllm-recipe-explorer",
+      "statement": "A final serving recipe sizes KV cache by a measured, absolute per-target-GPU byte value, config-time target intent stays orthogonal to manifest-observed hardware facts, and porting to a different GPU transfers the host-measured invariants rather than approximating them.",
+      "scope": [
+        "multi-node",
+        "single-node"
+      ],
+      "origin_failure": "plan_26070809_47_07",
+      "clauses": [
+        {
+          "clause_id": "KV_ABSOLUTE_CLAMP_PORTABILITY.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "A final serving recipe controls KV cache sizing by a measured, absolute per-target-GPU kv-cache-memory-bytes value, never by a gpu-memory-utilization ratio alone -- gmu-derived KV sizing does not survive a host-to-target VRAM difference and can OOM."
+        },
+        {
+          "clause_id": "KV_ABSOLUTE_CLAMP_PORTABILITY.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "gpu-memory-utilization is still emitted alongside it, but only as the startup free-memory gate and total cap (clamped to <= 0.90 on unified-memory targets); vLLM itself ignores gmu for KV sizing once the absolute byte value is set."
+        },
+        {
+          "clause_id": "KV_ABSOLUTE_CLAMP_PORTABILITY.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "When porting host-measured weights/overhead/per-token-KV to a different target GPU, the budget is the target GPU's VRAM times its target_gmu -- an invariant transfer, not an approximation, and not a reversal of any prior verdict."
+        },
+        {
+          "clause_id": "KV_ABSOLUTE_CLAMP_PORTABILITY.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "Target hardware is config-time intent, declared in vllm-recipe-explorer's own config.yaml -- orthogonal to manifest-observed hardware facts: what manifest.yaml physically scans on this node is a different plane from what config.yaml declares as the porting destination."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs",
+          "supports": [
+            "KV_ABSOLUTE_CLAMP_PORTABILITY.C1",
+            "KV_ABSOLUTE_CLAMP_PORTABILITY.C2",
+            "KV_ABSOLUTE_CLAMP_PORTABILITY.C3",
+            "KV_ABSOLUTE_CLAMP_PORTABILITY.C4"
+          ],
+          "assertion_ids": [
+            "resolve_target_gpu_budget",
+            "lookup_gpu_spec",
+            "target_tp",
+            "cmd_estimate"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_recipe.rs",
+          "supports": [
+            "KV_ABSOLUTE_CLAMP_PORTABILITY.C1"
+          ],
+          "assertion_ids": [
+            "predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_recipe.rs",
+          "supports": [
+            "KV_ABSOLUTE_CLAMP_PORTABILITY.C2"
+          ],
+          "assertion_ids": [
+            "predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_recipe.rs",
+          "supports": [
+            "KV_ABSOLUTE_CLAMP_PORTABILITY.C3"
+          ],
+          "assertion_ids": [
+            "predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C3"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_recipe.rs",
+          "supports": [
+            "KV_ABSOLUTE_CLAMP_PORTABILITY.C4"
+          ],
+          "assertion_ids": [
+            "predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C4"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if vLLM's own KV-cache sizing contract changes such that gpu-memory-utilization becomes sufficient on its own for portable, safe sizing across heterogeneous target GPUs, documented in a superseding plan and re-verified by a fresh host-to-target KV trial.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "RUNTIME_PATCH_NO_CARRY_FORWARD",
+      "owner": "vllm-recipe-explorer",
+      "statement": "A model that cannot boot on stock is fixed with a volatile, main-authored runtime patch, re-derived per environment rather than carried forward, with a source-build-time exception frozen for reproducibility.",
+      "scope": [
+        "multi-node",
+        "single-node"
+      ],
+      "origin_failure": "plan_26062711",
+      "clauses": [
+        {
+          "clause_id": "RUNTIME_PATCH_NO_CARRY_FORWARD.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "A model that cannot boot on the current stock image is fixed with a stock image plus a volatile, untracked runtime patch (<model>_patch.py), never by baking a derived image -- that would violate the image-naming invariant (one image serves every model)."
+        },
+        {
+          "clause_id": "RUNTIME_PATCH_NO_CARRY_FORWARD.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "The patch is authored main-side only and delivered downward; it is re-derived per environment or version bump rather than carried forward."
+        },
+        {
+          "clause_id": "RUNTIME_PATCH_NO_CARRY_FORWARD.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "Deterministic arming (.pth auto-apply via arm_patch.sh / serve_runner) applies the patch at container start."
+        },
+        {
+          "clause_id": "RUNTIME_PATCH_NO_CARRY_FORWARD.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "A source-build-time patch is the one exception: because it is baked at build time, it is frozen into the tracked Dockerfile.source-build for reproducibility instead of staying volatile."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "skills/upstream-version-watch/assets/configs/arm_patch.sh",
+          "supports": [
+            "RUNTIME_PATCH_NO_CARRY_FORWARD.C3"
+          ],
+          "assertion_ids": [
+            "_cfg",
+            "_patch"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "supports": [
+            "RUNTIME_PATCH_NO_CARRY_FORWARD.C1",
+            "RUNTIME_PATCH_NO_CARRY_FORWARD.C2"
+          ],
+          "assertion_ids": [
+            "_band2_filters",
+            "BAND2_CONFIGS"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/rust/runtime/src/runtime_patch.rs",
+          "supports": [
+            "RUNTIME_PATCH_NO_CARRY_FORWARD.C2"
+          ],
+          "assertion_ids": [
+            "stamp",
+            "verify"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/rust/runtime/src/render_template.rs",
+          "supports": [
+            "RUNTIME_PATCH_NO_CARRY_FORWARD.C4"
+          ],
+          "assertion_ids": [
+            "build_context",
+            "patch_guard_with"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_upstream.rs",
+          "supports": [
+            "RUNTIME_PATCH_NO_CARRY_FORWARD.C1"
+          ],
+          "assertion_ids": [
+            "predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "RUNTIME_PATCH_NO_CARRY_FORWARD.C2"
+          ],
+          "assertion_ids": [
+            "predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "RUNTIME_PATCH_NO_CARRY_FORWARD.C3"
+          ],
+          "assertion_ids": [
+            "predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C3"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_upstream.rs",
+          "supports": [
+            "RUNTIME_PATCH_NO_CARRY_FORWARD.C4"
+          ],
+          "assertion_ids": [
+            "predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C4"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if the project adopts per-model derived images as the sanctioned distribution unit (a reversal of the image-naming invariant), documented in a superseding plan and re-verified against a live runtime-patch serve.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "SUB_SYNC_DIRTY_AUTOSAVE",
+      "owner": "upstream-version-watch",
+      "statement": "Delivery to a sub node checks working-tree cleanliness first and, on dirty, preserves the sub's work as an [improve] commit before proceeding -- never stashing (volatile) and never demanding consent from a sub that has no approval subject. Delivery is refused only if preservation itself fails.",
+      "scope": [
+        "single-node",
+        "multi-node"
+      ],
+      "origin_failure": "plan_26081313",
+      "clauses": [
+        {
+          "clause_id": "SUB_SYNC_DIRTY_AUTOSAVE.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Before sync_to_sub.sh delivers anything to a sub node, it checks the sub's working-tree cleanliness (git status --porcelain)."
+        },
+        {
+          "clause_id": "SUB_SYNC_DIRTY_AUTOSAVE.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "If it is not clean, the main node preserves the sub's work as an [improve] commit in the sub's local git -- never a stash, because a stash is volatile while sub git exists precisely so main can track sub work history."
+        },
+        {
+          "clause_id": "SUB_SYNC_DIRTY_AUTOSAVE.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "The preservation commit strictly precedes any checkout or rsync, so no sub-authored change is ever overwritten before it is recorded."
+        },
+        {
+          "clause_id": "SUB_SYNC_DIRTY_AUTOSAVE.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Delivery is refused (non-zero exit) only when preservation fails or dirt remains after it -- delivering without preservation is the sole real loss risk."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "supports": [
+            "SUB_SYNC_DIRTY_AUTOSAVE.C1",
+            "SUB_SYNC_DIRTY_AUTOSAVE.C2",
+            "SUB_SYNC_DIRTY_AUTOSAVE.C3",
+            "SUB_SYNC_DIRTY_AUTOSAVE.C4"
+          ],
+          "assertion_ids": [
+            "sub_dirty",
+            "sub_commit"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "SUB_SYNC_DIRTY_AUTOSAVE.C1"
+          ],
+          "assertion_ids": [
+            "predicate_SUB_SYNC_DIRTY_AUTOSAVE_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "SUB_SYNC_DIRTY_AUTOSAVE.C2"
+          ],
+          "assertion_ids": [
+            "predicate_SUB_SYNC_DIRTY_AUTOSAVE_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "SUB_SYNC_DIRTY_AUTOSAVE.C3"
+          ],
+          "assertion_ids": [
+            "predicate_SUB_SYNC_DIRTY_AUTOSAVE_C3"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "SUB_SYNC_DIRTY_AUTOSAVE.C4"
+          ],
+          "assertion_ids": [
+            "predicate_SUB_SYNC_DIRTY_AUTOSAVE_C4"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if the main-to-sub delivery mechanism is redesigned around a conflict-free merge model that makes dirty-tree rejection unnecessary, documented in a superseding plan and re-verified by a live dirty-sub delivery attempt.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "SUB_GIT_LOCAL_ONLY",
+      "owner": "upstream-version-watch",
+      "statement": "A sub node's git workspace never has a remote -- it exists only for local branch selection and history. The policy governs the sub's workspace repository only: a separate hint clone outside the workspace, used by a single-node sub solely to publish one approved hint tag (HINT_TAG_ACTIVATION_GATE.C4), is a different repository and is not covered -- it never becomes a remote of, or a recovery path into, the workspace git.",
+      "scope": [
+        "multi-node",
+        "single-node"
+      ],
+      "origin_failure": "plan_26062411",
+      "clauses": [
+        {
+          "clause_id": "SUB_GIT_LOCAL_ONLY.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "A sub node's git workspace is local-only: origin is permanently unconfigured; the main sync attests this on every sync -- at B0 and at the start of each B1 target -- with one read-only git remote read (sync_to_sub.sh assert_sub_origin_zero), and a remote present or an unreadable answer stops the sync."
+        },
+        {
+          "clause_id": "SUB_GIT_LOCAL_ONLY.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "push/pull/fetch/remote on the sub workspace repo are denied at the persona layer, backed by the structural fact that no remote exists, which the main sync attests on every sync (B0 and each B1 target)."
+        },
+        {
+          "clause_id": "SUB_GIT_LOCAL_ONLY.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "git on a sub node exists only to switch between the single/multi branches for model-load-strategy selection and to keep local history/rollback -- it is never a recovery or publication vehicle back to main."
+        },
+        {
+          "clause_id": "SUB_GIT_LOCAL_ONLY.C4",
+          "allowed_evidence_kinds": ["file", "predicate", "approval"],
+          "protected": true,
+          "statement": "Cloning an external repository for reference (code, recipes, patches) is permitted on main and sub, outside the workspace repo's git (no remote is added to it); weight repositories (huggingface.co, hf.co) and git-lfs are excluded so model acquisition stays under MODEL_ACQUISITION_TERNARY_GATE; anything built or served from a clone is pinned to a commit SHA."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "supports": [
+            "SUB_GIT_LOCAL_ONLY.C1",
+            "SUB_GIT_LOCAL_ONLY.C2",
+            "SUB_GIT_LOCAL_ONLY.C3"
+          ],
+          "assertion_ids": [
+            "sub_has_git",
+            "sub_branch_current"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "supports": [
+            "SUB_GIT_LOCAL_ONLY.C1",
+            "SUB_GIT_LOCAL_ONLY.C2"
+          ],
+          "assertion_ids": [
+            "assert_sub_origin_zero"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "SUB_GIT_LOCAL_ONLY.C1"
+          ],
+          "assertion_ids": [
+            "predicate_SUB_GIT_LOCAL_ONLY_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "SUB_GIT_LOCAL_ONLY.C2"
+          ],
+          "assertion_ids": [
+            "predicate_SUB_GIT_LOCAL_ONLY_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "SUB_GIT_LOCAL_ONLY.C4"
+          ],
+          "assertion_ids": [
+            "predicate_SUB_GIT_LOCAL_ONLY_C4"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "SUB_GIT_LOCAL_ONLY.C3"
+          ],
+          "assertion_ids": [
+            "predicate_SUB_GIT_LOCAL_ONLY_C3"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if sub nodes are given a sanctioned path back to a shared remote (a structural change to the main/sub topology's trust model), documented in a superseding plan and re-verified by a live sub-node git audit.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "TERRAFORM_FLAG_GATE",
+      "owner": "terraforming_node",
+      "statement": "terraforming_node runs first and only writes a conservative completion Flag on genuine completion; without it the three runtime skills stay info-only, enforced two-layered, with wiki-desk explicitly exempt.",
+      "scope": [
+        "multi-node",
+        "single-node"
+      ],
+      "origin_failure": "plan_26063018",
+      "clauses": [
+        {
+          "clause_id": "TERRAFORM_FLAG_GATE.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "terraforming_node runs first; a completion Flag attestation is written into the manifest only on genuine completion (topology confirmed, branch-topology match verified) -- conservatively fail-closed, never issued speculatively. A sub node's manifest is readiness only when the sub issued it itself (issued_by: sub) and the main confirmed it by supervision (confirmed_by: main with its time); the main never issues it on the sub's behalf."
+        },
+        {
+          "clause_id": "TERRAFORM_FLAG_GATE.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Flag absence keeps the three runtime skills (upstream, recipe, adversarial) info-only: informational/advisory answers and HF lookups are allowed, but no environment-specific deliverable may be generated."
+        },
+        {
+          "clause_id": "TERRAFORM_FLAG_GATE.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Enforcement is two-layered: a deterministic script-level non-zero exit (_require_terraform_flag in recipe.sh, run_bench.sh via manifest_contract.sh --require-flag) plus a persona-level redirect template so a verbal generic command cannot leak past it. The same script-level gate rejects a sub manifest that is not sub-issued and main-confirmed (info-only)."
+        },
+        {
+          "clause_id": "TERRAFORM_FLAG_GATE.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "wiki-desk (the self-improvement-loop librarian) is explicitly exempt from this gate -- outside it, always available, regardless of Flag state."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "rust/role-contract/src/manifest_gate.rs",
+          "supports": [
+            "TERRAFORM_FLAG_GATE.C1",
+            "TERRAFORM_FLAG_GATE.C3"
+          ],
+          "assertion_ids": [
+            "evaluate_contract",
+            "resolve_topology"
+          ]
+        },
+        {
+          "path": "rust/role-contract/src/manifest_gate.rs",
+          "supports": [
+            "TERRAFORM_FLAG_GATE.C1",
+            "TERRAFORM_FLAG_GATE.C3"
+          ],
+          "assertion_ids": [
+            "evaluate_contract",
+            "resolve_topology"
+          ]
+        },
+        {
+          "path": "skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs",
+          "supports": [
+            "TERRAFORM_FLAG_GATE.C1",
+            "TERRAFORM_FLAG_GATE.C2",
+            "TERRAFORM_FLAG_GATE.C3"
+          ],
+          "assertion_ids": [
+            "require_terraform_flag",
+            "guard_tp"
+          ]
+        },
+        {
+          "path": "skills/adversarial-benchmark/scripts/run_bench.sh",
+          "supports": [
+            "TERRAFORM_FLAG_GATE.C2",
+            "TERRAFORM_FLAG_GATE.C3"
+          ],
+          "assertion_ids": [
+            "MC"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/companion.rs",
+          "supports": [
+            "TERRAFORM_FLAG_GATE.C4"
+          ],
+          "assertion_ids": [
+            "test_wiki_desk_scripts_never_reference_the_flag_gate"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_tf.rs",
+          "supports": [
+            "TERRAFORM_FLAG_GATE.C1"
+          ],
+          "assertion_ids": [
+            "predicate_TERRAFORM_FLAG_GATE_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_tf.rs",
+          "supports": [
+            "TERRAFORM_FLAG_GATE.C2"
+          ],
+          "assertion_ids": [
+            "predicate_TERRAFORM_FLAG_GATE_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_tf.rs",
+          "supports": [
+            "TERRAFORM_FLAG_GATE.C3"
+          ],
+          "assertion_ids": [
+            "predicate_TERRAFORM_FLAG_GATE_C3"
+          ]
+        },
+        {
+          "path": "skills/wiki-desk/rust/src/cli.rs",
+          "supports": [
+            "TERRAFORM_FLAG_GATE.C4"
+          ],
+          "assertion_ids": [
+            "run"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_owner.rs",
+          "supports": [
+            "TERRAFORM_FLAG_GATE.C4"
+          ],
+          "assertion_ids": [
+            "predicate_TERRAFORM_FLAG_GATE_C4"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if the init/runtime two-mode gate is replaced by a different completion-attestation contract, documented in a superseding plan and re-verified against both the deterministic script gate and the persona redirect behavior.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "A2A_IDENTITY_PROOF_FAIL_CLOSED",
+      "owner": "terraforming_node",
+      "statement": "A2A endpoint identity is the already-provisioned SSH public-key relationship verified by terraforming; Git author and work-manifest approval atoms record human/work attribution, while assignment and scope separately authorize execution. Agent Card is capability metadata, not a second credential.",
+      "scope": [
+        "single-node",
+        "multi-node"
+      ],
+      "origin_failure": "plan_26063021_14_37",
+      "clauses": [
+        {
+          "clause_id": "A2A_IDENTITY_PROOF_FAIL_CLOSED.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Terraforming must verify non-interactive SSH public-key authentication and reject host-key mismatch or client-key rejection; unverified reachability is not identity."
+        },
+        {
+          "clause_id": "A2A_IDENTITY_PROOF_FAIL_CLOSED.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Git user identity and exact work-manifest approval atoms record who approved and authored work, but do not replace SSH endpoint authentication or grant execution by themselves."
+        },
+        {
+          "clause_id": "A2A_IDENTITY_PROOF_FAIL_CLOSED.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Execution additionally requires current work-manifest HITL, campaign assignment, capability and scope checks; authenticated SSH never substitutes for authorization."
+        },
+        {
+          "clause_id": "A2A_IDENTITY_PROOF_FAIL_CLOSED.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Agent Card remains unsigned capability and endpoint metadata; no topology-output private key, co-delivered trust store, or app-level fingerprint/digest ledger is an identity authority."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "rust/role-contract/src/scan_node_probe.rs",
+          "supports": [
+            "A2A_IDENTITY_PROOF_FAIL_CLOSED.C1"
+          ],
+          "assertion_ids": [
+            "collect_peer_hw",
+            "peer_ssh_diag"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "A2A_IDENTITY_PROOF_FAIL_CLOSED.C1"
+          ],
+          "assertion_ids": [
+            "predicate_A2A_IDENTITY_PROOF_FAIL_CLOSED_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-gate/src/completion_gate.rs",
+          "supports": [
+            "A2A_IDENTITY_PROOF_FAIL_CLOSED.C2"
+          ],
+          "assertion_ids": [
+            "cmd_authorize"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "A2A_IDENTITY_PROOF_FAIL_CLOSED.C2"
+          ],
+          "assertion_ids": [
+            "predicate_A2A_IDENTITY_PROOF_FAIL_CLOSED_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-gate/src/completion_gate.rs",
+          "supports": [
+            "A2A_IDENTITY_PROOF_FAIL_CLOSED.C3"
+          ],
+          "assertion_ids": [
+            "cmd_authorize"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust-main/src/agent_control.rs",
+          "supports": [
+            "A2A_IDENTITY_PROOF_FAIL_CLOSED.C3"
+          ],
+          "assertion_ids": [
+            "request_contract_violations",
+            "cmd_invoke"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "A2A_IDENTITY_PROOF_FAIL_CLOSED.C3"
+          ],
+          "assertion_ids": [
+            "predicate_A2A_IDENTITY_PROOF_FAIL_CLOSED_C3"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust-main/src/render_sub_env.rs",
+          "supports": [
+            "A2A_IDENTITY_PROOF_FAIL_CLOSED.C4"
+          ],
+          "assertion_ids": [
+            "render_tree"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "A2A_IDENTITY_PROOF_FAIL_CLOSED.C4"
+          ],
+          "assertion_ids": [
+            "predicate_A2A_IDENTITY_PROOF_FAIL_CLOSED_C4"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if the A2A trust model is redesigned around a different credential scheme, documented in a superseding plan and re-verified by a live key-present / key-absent A2A delegation test on heterogeneous and homogeneous hardware.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "ARCH_WALL_VARIANT_LADDER",
+      "owner": "upstream-version-watch",
+      "statement": "An arch-walled model may only be enabled by expanding Docker patch scope along one fixed, single-active-track ladder, each rung HITL-approved with reference-grounded evidence and regression-re-smoked before promotion.",
+      "scope": [
+        "multi-node",
+        "single-node"
+      ],
+      "origin_failure": "plan_26062818",
+      "clauses": [
+        {
+          "clause_id": "ARCH_WALL_VARIANT_LADDER.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "When stock vLLM is structurally incapable (an arch-wall) of serving a target model, Docker patch scope may only expand along one fixed ladder: dependency patch, then source-gate patch, then a vLLM source-repo override pinned to a fork commit SHA (VLLM_REPO/VLLM_REF build-arg), then checkpoint replacement."
+        },
+        {
+          "clause_id": "ARCH_WALL_VARIANT_LADDER.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "The result is a superset variant image (e.g. '...-source-sm12x'), never a model-keyed image."
+        },
+        {
+          "clause_id": "ARCH_WALL_VARIANT_LADDER.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "Only one variant track may be active at a time."
+        },
+        {
+          "clause_id": "ARCH_WALL_VARIANT_LADDER.C4",
+          "allowed_evidence_kinds": ["file", "predicate", "approval"],
+          "protected": true,
+          "statement": "Every override requires HITL approval backed by reference-grounded evidence -- never speculative."
+        },
+        {
+          "clause_id": "ARCH_WALL_VARIANT_LADDER.C5",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "Promotion requires a regression re-smoke of existing models on the new track before it becomes the default."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "skills/upstream-version-watch/rust/runtime/src/ngc_tag.rs",
+          "supports": [
+            "ARCH_WALL_VARIANT_LADDER.C1",
+            "ARCH_WALL_VARIANT_LADDER.C4"
+          ],
+          "assertion_ids": [
+            "inspect_env",
+            "gen_candidates"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/rust/runtime/src/classify_source.rs",
+          "supports": [
+            "ARCH_WALL_VARIANT_LADDER.C1",
+            "ARCH_WALL_VARIANT_LADDER.C2",
+            "ARCH_WALL_VARIANT_LADDER.C3",
+            "ARCH_WALL_VARIANT_LADDER.C5"
+          ],
+          "assertion_ids": [
+            "load_patterns",
+            "matched_lines"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_upstream.rs",
+          "supports": [
+            "ARCH_WALL_VARIANT_LADDER.C1"
+          ],
+          "assertion_ids": [
+            "predicate_ARCH_WALL_VARIANT_LADDER_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_upstream.rs",
+          "supports": [
+            "ARCH_WALL_VARIANT_LADDER.C2"
+          ],
+          "assertion_ids": [
+            "predicate_ARCH_WALL_VARIANT_LADDER_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_upstream.rs",
+          "supports": [
+            "ARCH_WALL_VARIANT_LADDER.C3"
+          ],
+          "assertion_ids": [
+            "predicate_ARCH_WALL_VARIANT_LADDER_C3"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_upstream.rs",
+          "supports": [
+            "ARCH_WALL_VARIANT_LADDER.C4"
+          ],
+          "assertion_ids": [
+            "predicate_ARCH_WALL_VARIANT_LADDER_C4"
+          ]
+        },
+        {
+          "path": "policies/arch_variant_evidence/source-sm12x-vllm-0.23.0-approval.json",
+          "supports": [
+            "ARCH_WALL_VARIANT_LADDER.C4"
+          ],
+          "assertion_ids": [
+            "kind",
+            "result",
+            "approved_by",
+            "variant_id"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_upstream.rs",
+          "supports": [
+            "ARCH_WALL_VARIANT_LADDER.C5"
+          ],
+          "assertion_ids": [
+            "predicate_ARCH_WALL_VARIANT_LADDER_C5"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if stock vLLM upstream closes the underlying arch-wall class this ladder exists to work around (verified by a clean stock build/smoke on the previously-walled architecture), documented in a superseding plan.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "GIT_SINGLE_AUTHORITY",
+      "owner": "upstream-version-watch",
+      "statement": "Git is the single authority over the bytes it already carries: an integrity digest or a copy belongs only where git does NOT carry the bytes, recovery is git history plus regeneration rather than a side copy, and reproducibility is proven by rebuild+smoke rather than by comparing one transcription of git against another.",
+      "scope": [
+        "multi-node",
+        "single-node"
+      ],
+      "origin_failure": "2026-09-01/03 full audit (docs/report/audit_26090121_해시_버전매칭_무결성_과잉_전수감사.md, plan_26090222): duplicated integrity layers had accumulated over git itself -- a tracked_index transcribing git blob sha1s, an evidence_manifest transcribing sha256s of the same tracked files, and a governed_prose_snapshot transcribing four prose digests. Every one of them re-stated a fact git already held, so the two copies could (and did) drift apart silently, and the recorded remedy for drift was to re-stamp the transcription rather than to ask git. The same habit produced backup artifacts (.bak/.orig copies, backup branches and folders) that git history already made unnecessary while hiding them from `git status` via ignore lines.",
+      "clauses": [
+        {
+          "clause_id": "GIT_SINGLE_AUTHORITY.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Backup practice is forbidden outright rather than hidden: no path whose name carries a `.bak`/`.orig` suffix or a `backup`/`백업` token may exist in the working tree, `.gitignore` may not carry `*.bak`/`*.orig` lines that would hide such a path from `git status`, `refs/heads` must stay a subset of {single-node, multi-node, hint}, and every tag must live under the `hint/` prefix -- a last-good anchor is a commit, never a tag or a branch of its own."
+        },
+        {
+          "clause_id": "GIT_SINGLE_AUTHORITY.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "No tracked .json/.yaml/.yml file may restate a digest of bytes git already carries: the check is a derived predicate over the live tracked-blob digest set (git blob sha1 union sha256) with no allowlist, so a constant that moves file or a newly created file is still caught. Digests of inputs git does NOT carry -- upstream source payloads, fork pins, commit/tag object ids -- are outside the predicate's reach by construction, not exempted from it."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "rust/policy-selftest/src/tripwires.rs",
+          "supports": [
+            "GIT_SINGLE_AUTHORITY.C1"
+          ],
+          "assertion_ids": [
+            "no_backup_artifacts"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_selftest.rs",
+          "supports": [
+            "GIT_SINGLE_AUTHORITY.C1"
+          ],
+          "assertion_ids": [
+            "predicate_GIT_SINGLE_AUTHORITY_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-selftest/src/tripwires.rs",
+          "supports": [
+            "GIT_SINGLE_AUTHORITY.C2"
+          ],
+          "assertion_ids": [
+            "no_tracked_digest_rewrite"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_selftest.rs",
+          "supports": [
+            "GIT_SINGLE_AUTHORITY.C2"
+          ],
+          "assertion_ids": [
+            "predicate_GIT_SINGLE_AUTHORITY_C2"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if git stops being the system of record for this project's tracked bytes -- for example a future model where deployability is anchored in an external content-addressed store rather than in local commits -- documented in a superseding plan that also names what replaces the two tripwires.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "ROOT_SURFACE_REGISTRY",
+      "owner": "terraforming_node",
+      "statement": "The repository root is a shared surface no skill owns, so what may live there is declared once in policies/root_registry.json and everything a campaign produces lives in the campaigns/ artifact chain instead: skeleton tracked, instance volatile, evidence born in the docs plane, and the next campaign's init purges the previous instance only after those evidence pointers are proven to resolve.",
+      "scope": [
+        "multi-node",
+        "single-node"
+      ],
+      "origin_failure": "2026-09-06 audit (plan_26090616): a 30h campaign wrote per-cell recipe inputs to the repository root as config.campaign-*.yaml / lockset.camp1-*.json. The root .gitignore rule was prefix-exact (/config.yaml, /lockset.json) so the varied names escaped it, the pre-commit PII tripwire's reach was .claude/ + docs/report/ + hints/, and verify_distribution scanned only the build plane -- no gate had jurisdiction over the root, and 21 files carrying operator NAS absolute paths reached a public remote with 5 forks. The same campaign published 2 of 3 expected hint tags because the information each stage needed from the previous one was carried by conversation memory rather than by an artifact, so a compacted or restarted session silently fell back to root defaults.",
+      "clauses": [
+        {
+          "clause_id": "ROOT_SURFACE_REGISTRY.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "root_registry.json is the single authority over the repository root: every root entry is declared there with its kind, git state, owner and role, retired entries stay as tombstones naming their successor path, and an unlisted root artifact is a placement error to be re-derived into a channel (campaigns/, output/, docs/) rather than an addition to the list. The list is deliberately closed so that changing the root surface forces human review."
+        },
+        {
+          "clause_id": "ROOT_SURFACE_REGISTRY.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "campaigns/ splits by lifetime, not by content: campaigns/README.md and campaigns/_template/** are tracked skeleton the user maintains, campaigns/<camp-id>/** is an untracked volatile instance the agent authors, and no integrity digest is placed on either -- git already carries the skeleton's bytes and the instance has no second copy to compare against. A new campaign's init purges the previous instance, and that deletion opens only when the previous instance's evidence pointers all resolve in the docs plane and its relay summary has been published as a testlog; sync_staging/ is a standing root resource outside the purge."
+        },
+        {
+          "clause_id": "ROOT_SURFACE_REGISTRY.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "Campaign stages exchange information through artifacts, not conversation memory: a phase records its result with a proof carrying the producing command or file, a failed phase still writes its status file, and every producer derives its output path from the active campaign declaration with no root default (procedure: terraforming_node references/campaign/phases.md)."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "policies/root_registry.json",
+          "supports": [
+            "ROOT_SURFACE_REGISTRY.C1"
+          ],
+          "assertion_ids": [
+            "entries",
+            "tombstones"
+          ]
+        },
+        {
+          "path": "rust/policy-selftest/src/tripwires.rs",
+          "supports": [
+            "ROOT_SURFACE_REGISTRY.C1"
+          ],
+          "assertion_ids": [
+            "root_surface_registry"
+          ]
+        },
+        {
+          "path": "rust/policy-selftest/src/suite.rs",
+          "supports": [
+            "ROOT_SURFACE_REGISTRY.C1"
+          ],
+          "assertion_ids": [
+            "root_registry_predicate"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_selftest.rs",
+          "supports": [
+            "ROOT_SURFACE_REGISTRY.C1"
+          ],
+          "assertion_ids": [
+            "predicate_ROOT_SURFACE_REGISTRY_C1"
+          ]
+        },
+        {
+          "path": "skills/adversarial-benchmark/rust/src/campaign_write.rs",
+          "supports": [
+            "ROOT_SURFACE_REGISTRY.C2"
+          ],
+          "assertion_ids": [
+            "purge_gate_reasons",
+            "do_purge"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_tf.rs",
+          "supports": [
+            "ROOT_SURFACE_REGISTRY.C2"
+          ],
+          "assertion_ids": [
+            "predicate_ROOT_SURFACE_REGISTRY_C2"
+          ]
+        },
+        {
+          "path": "rules/workflow.md",
+          "supports": [
+            "ROOT_SURFACE_REGISTRY.C2"
+          ],
+          "assertion_ids": [
+            "배치와 수명",
+            "purge 게이트 — 지우기 전에 증거가 docs 평면에 도착했는가"
+          ]
+        },
+        {
+          "path": "skills/adversarial-benchmark/rust/src/campaign_validator.rs",
+          "supports": [
+            "ROOT_SURFACE_REGISTRY.C3"
+          ],
+          "assertion_ids": [
+            "validate_instance",
+            "find_fill_paths",
+            "validate_campaign"
+          ]
+        },
+        {
+          "path": "rust/role-contract/src/campaign.rs",
+          "supports": [
+            "ROOT_SURFACE_REGISTRY.C3"
+          ],
+          "assertion_ids": [
+            "derive_path",
+            "active_campaign_id"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_tf.rs",
+          "supports": [
+            "ROOT_SURFACE_REGISTRY.C3"
+          ],
+          "assertion_ids": [
+            "predicate_ROOT_SURFACE_REGISTRY_C3"
+          ]
+        },
+        {
+          "path": "rules/docs.md",
+          "supports": [
+            "ROOT_SURFACE_REGISTRY.C2"
+          ],
+          "assertion_ids": [
+            "캠페인 워크스페이스 — `campaigns/` (9번째, 두 번째 비-문서)"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if campaigns stop producing per-cell inputs and per-node stage state -- for example a future model where a single declarative run spec is consumed end-to-end by one process with no intermediate handoff -- documented in a superseding plan that also names what replaces the root tripwire and the purge gate.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "LIBRARY_GROUNDING_FAIL_CLOSED",
+      "owner": "wiki-desk",
+      "statement": "Serving and benchmarking decisions must cite the project's library before they are made: a campaign records a librarian query derived from its own control variables, the serve/trial entry points refuse to start without that record, every artifact declares its own grounding status and source, publication feeds the shelf back so the shelf can never answer 'nothing found' from a stale index, and the library is ONE shelf on the main host reached by N wiki-desk access points (main local, each sub through its manifest `library` accessor -- an ssh forced-command gateway) whose concurrent writes follow a declared concurrency protocol. An empty answer is an honest gap that is recorded and passed; only a refusal blocks.",
+      "scope": [
+        "single-node",
+        "multi-node"
+      ],
+      "origin_failure": "2026-09-08 post-hoc audit of camp-26090721 (plan_26090813 F6): the librarian was called ZERO times during a 30h serving campaign, the shelf had been frozen since 2026-09-03 with 147 published documents never indexed, the serving-chain scripts contained no librarian call, the publishers contained no intake hook, and library_relay.py -- the physical channel built for exactly this -- had no caller in relay.py, so all five sub-side library_request entries came back null. The procedure existed only as advisory prose in SKILL.md with zero executors and zero gates, which the user judged an accident (사고) and directed to be raised to safety-invariant strength, modelled on the adversarial-benchmark external-search invariant.",
+      "clauses": [
+        {
+          "clause_id": "LIBRARY_GROUNDING_FAIL_CLOSED.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "A campaign records a grounding record under campaigns/<id>/grounding/<utc>.json in a three-part shape (request/export/attestation), with the query terms DERIVED from the campaign's own control_variables rather than hand-written, so the query cannot drift from what the campaign actually runs. Main and sub write it with the same function; the sub's query reaches the main library through its accessor."
+        },
+        {
+          "clause_id": "LIBRARY_GROUNDING_FAIL_CLOSED.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "The serve and trial entry points are fail-closed backstops: without a grounding record they exit 4 and never start a container. The check is a no-op outside a campaign (ACTIVE=_bootstrap) and on dry-run/mock, so ordinary serving is unaffected. A librarian answer of 'unresolved' PASSES -- an honest gap is recorded and the work proceeds -- and only 'refused' blocks, because blocking on emptiness would make a genuinely new subject impossible to ever run."
+        },
+        {
+          "clause_id": "LIBRARY_GROUNDING_FAIL_CLOSED.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "Artifacts declare their own grounding: every cell status carries grounding.status, grounding.source (the record it was decided against) and grounding.gap, and the absence of a record is written as status 'absent' rather than left empty -- without that field, 'decided from a reference' and 'decided from nothing' are indistinguishable in the data and the constitution's invariant B is unenforceable."
+        },
+        {
+          "clause_id": "LIBRARY_GROUNDING_FAIL_CLOSED.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "Publication feeds the shelf: evidence_publisher finalize and the publish phase writer both trigger an incremental intake (wiki-desk `sync --apply` -- on a sub this is mirror push + remote intake), and a grounding query ingests before asking; a stale shelf's 'nothing found' is a false negative, not an absence. An unreachable library is recorded as not-yet-ingested and never blocks the publication; the next intake catches up."
+        },
+        {
+          "clause_id": "LIBRARY_GROUNDING_FAIL_CLOSED.C5",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "A sub reaches the same library with the same CLI as main -- only the accessor path differs (2026-10-19 · plan_26101912): the manifest `library` block is the accessor (main transport local, sub transport ssh), the sub's key is bound by main to a forced-command gateway that accepts only a closed list of librarian commands plus a write-only rsync into that node's own mirror, the node identity is fixed by the key line (never claimed by the sub), and the retired A2A library exchange (library_request relay, export, attestation judge) leaves no surviving part -- coexistence with it was rejected."
+        },
+        {
+          "clause_id": "LIBRARY_GROUNDING_FAIL_CLOSED.C6",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "N access points writing one library follow the concurrency protocol in wiki-desk references/concurrency.md, chosen by the h_report decision order: single owner per card key (C12), kernel flock -- exclusive for writes, shared for reads -- whose release on process death leaves no stale lock (so no lease and no fencing token, C15 rejected with reason), a write-ahead journal that the next exclusive holder rolls back so no intermediate state is ever observable, and an idempotency ledger keyed by node_id + request_id + payload sha256 (C16) inside the same transaction as the effect. Proven by running real CLI processes through the h_report section 6.1 failure orders, with a lock-off negative control."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "rust/policy-predicates/src/claims_tf.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C1"
+          ],
+          "assertion_ids": [
+            "predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C1"
+          ]
+        },
+        {
+          "path": "skills/adversarial-benchmark/rust/src/campaign_write.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C1"
+          ],
+          "assertion_ids": [
+            "op_ground",
+            "grounding_terms",
+            "GROUNDING_TOP"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_tf.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C2"
+          ],
+          "assertion_ids": [
+            "predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C2"
+          ]
+        },
+        {
+          "path": "skills/adversarial-benchmark/rust/src/campaign_write.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C2"
+          ],
+          "assertion_ids": [
+            "grounding_reasons",
+            "latest_grounding"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/scripts/single_serve_up.sh",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C2"
+          ],
+          "assertion_ids": [
+            "_CI"
+          ]
+        },
+        {
+          "path": "skills/vllm-recipe-explorer/rust/runtime/src/run_trial_cli.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C2"
+          ],
+          "assertion_ids": [
+            "run_trial_main"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_tf.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C3"
+          ],
+          "assertion_ids": [
+            "predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C3"
+          ]
+        },
+        {
+          "path": "skills/adversarial-benchmark/rust/src/campaign_write.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C3"
+          ],
+          "assertion_ids": [
+            "op_cell_set"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_tf.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C4"
+          ],
+          "assertion_ids": [
+            "predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C4"
+          ]
+        },
+        {
+          "path": "skills/adversarial-benchmark/rust/src/campaign_write.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C4"
+          ],
+          "assertion_ids": [
+            "warm_start_library"
+          ]
+        },
+        {
+          "path": "rust/policy-publisher/src/publisher.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C4"
+          ],
+          "assertion_ids": [
+            "cmd_finalize"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C5"
+          ],
+          "assertion_ids": [
+            "predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C5"
+          ]
+        },
+        {
+          "path": "skills/wiki-desk/rust/src/cli.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C4"
+          ],
+          "assertion_ids": [
+            "run"
+          ]
+        },
+        {
+          "path": "skills/wiki-desk/rust/src/accessor.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C5"
+          ],
+          "assertion_ids": [
+            "resolve"
+          ]
+        },
+        {
+          "path": "skills/wiki-desk/rust/src/gateway.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C5"
+          ],
+          "assertion_ids": [
+            "vet",
+            "wiki_args"
+          ]
+        },
+        {
+          "path": "skills/terraforming_node/rust-main/src/library_access.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C5"
+          ],
+          "assertion_ids": [
+            "gateway_line",
+            "run"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C6"
+          ],
+          "assertion_ids": [
+            "predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C6"
+          ]
+        },
+        {
+          "path": "skills/wiki-desk/rust/src/shelf.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C6"
+          ],
+          "assertion_ids": [
+            "lock"
+          ]
+        },
+        {
+          "path": "skills/wiki-desk/rust/src/shelf/sources.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C6"
+          ],
+          "assertion_ids": [
+            "owner_of"
+          ]
+        },
+        {
+          "path": "skills/wiki-desk/rust/src/shelf/requests.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C6"
+          ],
+          "assertion_ids": [
+            "replay"
+          ]
+        },
+        {
+          "path": "skills/wiki-desk/rust/src/shelf/transaction.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C6"
+          ],
+          "assertion_ids": [
+            "recover"
+          ]
+        }
+      ],
+      "remove_when": "The librarian is called by the serving chain without a gate for three consecutive campaigns AND the shelf's intake is never observed to lag publication -- i.e. the behaviour has become structural rather than enforced. Until then the invariant is what makes the procedure exist at all; before it, the procedure was advisory prose with zero executors and it was followed zero times.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "BRANCH_CONSTITUTION_LAYERING",
+      "owner": "upstream-version-watch",
+      "statement": "The constitution is split into a common layer that must be byte-identical across the single-node and multi-node branches, and a topology-specialized layer that lives at the same path with branch-specific content and is never propagated by branch synchronisation. The branch selects which specialized layer and which per-topology output tree is read; it is a filter, not the authority on topology. The authority remains the per-topology manifest, and any disagreement between branch, specialized self-declaration, manifest, and the active campaign declaration is fail-closed and never auto-corrected.",
+      "scope": [
+        "single-node",
+        "multi-node"
+      ],
+      "origin_failure": "2026-09-11: a 14-cell multi-node campaign ran under a single-node checkout for hours and the only tripwire that fired was the user. The 2026-09-12 audit found the mechanism: the constitution declared that topology is never inferred from the branch, but that declaration had zero executors while 13 code sites derived topology from the branch name and used it to choose the per-topology manifest, so in the execution plane 'the manifest is the authority' had inverted into 'the branch chooses the manifest'. Meanwhile the synchronisation script, self-described as a one-way mirror whose source branch does not exist, had been run 99 times in both directions with an allowlist covering everything not topology-specific and no dirty-tree check, so the two branches converged to byte-identical building blocks and the single/multi distinction survived only as prose nobody enforced.",
+      "clauses": [
+        {
+          "clause_id": "BRANCH_CONSTITUTION_LAYERING.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "A constitution file is topology-specialized if and only if its path matches the suffix convention *.topology.md. Membership is derived from the path, never from a hand-maintained per-file registration: a list that must be edited alongside each new file is the shape that produced four silent omissions in the branch-synchronisation allowlist. The convention is expressed once as a git pathspec and both the predicate that enumerates specialized files and the synchronisation that excludes them use that same pathspec, because pathlib and git disagree about what a leading double-star matches and a split there would be silent."
+        },
+        {
+          "clause_id": "BRANCH_CONSTITUTION_LAYERING.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "Every specialized file carries a self-declaration header in its body: a line beginning with a bold topology marker naming single or multi, within the first ten lines, exactly once. The declaration lives in the body rather than in frontmatter or an HTML comment because the disposition of unrecognized frontmatter keys is not documented behaviour and block HTML comments are stripped before context injection; either would let the bytes the predicate reads diverge from the context the agent reads. The format is closed, so a malformed, absent, or duplicated declaration fails rather than degrading quietly."
+        },
+        {
+          "clause_id": "BRANCH_CONSTITUTION_LAYERING.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Branch synchronisation copies the common layer only. Specialized files are excluded from the checkout pathspec in either direction, and the exclusion is carried inside the path array rather than appended to the checkout invocation, whose exact text is asserted elsewhere. The hint catalog is re-derived on each branch from the remote publishing tags rather than copied. Outbound reports converge by union: paths absent on the destination are added, identical paths are skipped, and a path present on both with different content stops the run instead of being overwritten, because a report is an append-only announcement whose publication time is fixed."
+        },
+        {
+          "clause_id": "BRANCH_CONSTITUTION_LAYERING.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "Common-layer constitutional prose carries no vocabulary that is true of only one topology. The vocabulary is a closed list held by the enforcing tripwire so that widening or narrowing it forces a review, comparison is case-sensitive, and every exemption must carry a written reason. This is the second line of defence against misclassification: a correction wrongly promoted to the common layer is caught on the opposite branch even after a human approved it."
+        },
+        {
+          "clause_id": "BRANCH_CONSTITUTION_LAYERING.C5",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
+          "statement": "Branch, specialized self-declaration, the topology recorded in the per-topology manifest, and the active campaign's declared topology must agree. A single deterministic predicate decides this, is executed at commit time and at serving, benchmarking, and delivery entry points, and never auto-corrects, because choosing which side to correct would re-invert the authority the policy exists to protect. Absence and disagreement are different findings: untracked inputs that are simply not present are reported as absent and do not fail, while the count of legs actually judged is always disclosed so a partial judgment is never read as a full one."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "rust/policy-predicates/src/claims_lib.rs",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C1"
+          ],
+          "assertion_ids": [
+            "predicate_BRANCH_CONSTITUTION_LAYERING_C1"
+          ]
+        },
+        {
+          "path": "rust/role-contract/src/topology.rs",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C1"
+          ],
+          "assertion_ids": [
+            "LAYER_PATHSPEC",
+            "layer_files"
+          ]
+        },
+        {
+          "path": "rust/policy-selftest/src/tripwires.rs",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C1"
+          ],
+          "assertion_ids": [
+            "LAYER_EXCLUDE_PATHSPEC"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/scripts/sync_branches.sh",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C1"
+          ],
+          "assertion_ids": [
+            "PATHS"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_lib.rs",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C2"
+          ],
+          "assertion_ids": [
+            "predicate_BRANCH_CONSTITUTION_LAYERING_C2"
+          ]
+        },
+        {
+          "path": "rust/role-contract/src/topology.rs",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C2"
+          ],
+          "assertion_ids": [
+            "declared_topology",
+            "HEADER_WINDOW",
+            "read_layer_header"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_text.rs",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C3"
+          ],
+          "assertion_ids": [
+            "predicate_BRANCH_CONSTITUTION_LAYERING_C3"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/scripts/sync_branches.sh",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C3"
+          ],
+          "assertion_ids": [
+            "ALLOWLIST",
+            "MIRROR_DIRS",
+            "REPORT_ADD",
+            "REPORT_CONFLICT"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_selftest.rs",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C4"
+          ],
+          "assertion_ids": [
+            "predicate_BRANCH_CONSTITUTION_LAYERING_C4"
+          ]
+        },
+        {
+          "path": "rust/policy-selftest/src/tripwires.rs",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C4"
+          ],
+          "assertion_ids": [
+            "TOPOLOGY_ONLY_VOCABULARY",
+            "TOPOLOGY_VOCABULARY_EXEMPTIONS",
+            "vocabulary_offenders",
+            "common_layer_prose"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_selftest.rs",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C5"
+          ],
+          "assertion_ids": [
+            "predicate_BRANCH_CONSTITUTION_LAYERING_C5"
+          ]
+        },
+        {
+          "path": "rust/role-contract/src/topology.rs",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C5"
+          ],
+          "assertion_ids": [
+            "evaluate",
+            "TOPOLOGIES"
+          ]
+        },
+        {
+          "path": "rust/policy-selftest/src/tripwires.rs",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C5"
+          ],
+          "assertion_ids": [
+            "topology_layer_parity"
+          ]
+        },
+        {
+          "path": "rust/policy-selftest/src/suite.rs",
+          "supports": [
+            "BRANCH_CONSTITUTION_LAYERING.C5"
+          ],
+          "assertion_ids": [
+            "topology_layer_parity_predicate"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if the two branches stop being independent deployment lines: for example if a single tree serves both topologies from one checkout with the manifest alone selecting the output path, so that no constitutional text is branch-dependent and nothing needs excluding from synchronisation. Until then, removing this policy returns the repository to the state the 2026-09-11 incident came from: a declaration with no executor, and a synchronisation allowlist that quietly makes the two branches the same.",
+      "status": "candidate"
+    },
+    {
+      "policy_id": "ENV_SECRET_KEY_LEDGER",
+      "owner": "terraforming_node",
+      "statement": "The workspace secret file envs/.env holds a closed ledger of keys, each with a storage owner, a use owner and an allowed use; it is untracked, never delivered, placed by a human, kept at mode 600 or narrower by terraforming_node, and its values are never printed.",
+      "scope": [
+        "multi-node",
+        "single-node"
+      ],
+      "origin_failure": "plan_26112012",
+      "clauses": [
+        {
+          "clause_id": "ENV_SECRET_KEY_LEDGER.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "Storage: envs/.env is untracked (.gitignore), never delivered, and placed by a human; terraforming_node reads only its mode bits (stat, never the content), narrows a wider mode to mode & 0o600 (never widening) and records before/after; no value is ever printed. It covers the workspace envs/.env of main and of every sub (single a2a-agent, multi ray-worker); when both topologies share one sub workspace (node_role_contract sub_workspace_shared=shared) the one file is corrected once in a2a-agent mode for both; the main sync only observes and records the sub's mode on every delivery and never blocks on it; main never corrects a sub's file itself."
+        },
+        {
+          "clause_id": "ENV_SECRET_KEY_LEDGER.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "The ledger is a closed list (a tripwire: a new key needs a revised plan and HITL): GITHUB_TOKEN (secret; use owner hint-publisher), HF_TOKEN (secret; use rule MODEL_ACQUISITION_TERNARY_GATE), HINT_CLONE_DIR (not secret; single-node sub; use owner terraforming_node then hint-publisher)."
+        },
+        {
+          "clause_id": "ENV_SECRET_KEY_LEDGER.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
+          "statement": "GITHUB_TOKEN authenticates only the hint tag push and its remote query; no branch push is ever authenticated with it -- a branch push (the closing-sequence push_branches and the hint branch-transition) runs on main and over an ssh key only."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "rust/role-contract/src/env_file_mode.rs",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C1"
+          ],
+          "assertion_ids": [
+            "observe",
+            "narrow",
+            "NARROWEST_ALLOWED_MODE",
+            "ENV_FILE_REL"
+          ]
+        },
+        {
+          "path": "rust/role-contract/src/lib.rs",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C1"
+          ],
+          "assertion_ids": [
+            "sub_workspace_shared",
+            "SUB_WORKSPACE_SHARED"
+          ]
+        },
+        {
+          "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C1"
+          ],
+          "assertion_ids": [
+            "observe_sub_env_mode",
+            "ENV_MODE_PROBE"
+          ]
+        },
+        {
+          "path": "rust/role-contract/src/env_secret.rs",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C2"
+          ],
+          "assertion_ids": [
+            "HF_TOKEN_KEY",
+            "hf_token_present"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/tag.rs",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C2"
+          ],
+          "assertion_ids": [
+            "TOKEN_KEY",
+            "TOKEN_ENV_FILE_REL",
+            "read_push_token"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/branch.rs",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C3"
+          ],
+          "assertion_ids": [
+            "BRANCH_PUSH_TRANSPORTS",
+            "_require_branch_push_ssh",
+            "_require_branch_push_main",
+            "branch_transition"
+          ]
+        },
+        {
+          "path": "skills/hint-publisher/rust/src/tag.rs",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C3"
+          ],
+          "assertion_ids": [
+            "read_push_token",
+            "_remote_env"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_hint.rs",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C1"
+          ],
+          "assertion_ids": [
+            "predicate_ENV_SECRET_KEY_LEDGER_C1"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_tf.rs",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C2"
+          ],
+          "assertion_ids": [
+            "predicate_ENV_SECRET_KEY_LEDGER_C2"
+          ]
+        },
+        {
+          "path": "rust/policy-predicates/src/claims_hint.rs",
+          "supports": [
+            "ENV_SECRET_KEY_LEDGER.C3"
+          ],
+          "assertion_ids": [
+            "predicate_ENV_SECRET_KEY_LEDGER_C3"
+          ]
+        }
+      ],
+      "remove_when": "Removable only if the workspace stops keeping secrets in a file (every key moves to a credential store outside envs/.env that no harness source reads), documented in a superseding plan with HITL and re-verified by a scan of the tracked tree that no harness source opens envs/.env.",
+      "status": "candidate"
+    }
+  ]
+}

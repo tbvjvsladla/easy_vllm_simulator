@@ -1,0 +1,2 @@
+usage: staleness_gate.sh [-h] [--topology {single,multi}] [--repo REPO]
+                         [--observed OBSERVED] [--json] [--self-test]

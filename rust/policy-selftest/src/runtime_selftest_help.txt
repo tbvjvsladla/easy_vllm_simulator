@@ -1,0 +1,4 @@
+Owner-local deterministic regression probe for the constitution runtime modules.
+This is production distribution evidence, not a development-only root test
+suite: it exercises security-critical negative paths, and harness_verify.sh and
+verify_distribution.sh run it.

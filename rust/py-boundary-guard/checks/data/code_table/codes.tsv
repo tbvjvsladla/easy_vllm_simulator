@@ -1,0 +1,18 @@
+# code_table_scan --self-test base table (the base fixture tree passes against it).
+scope	kind	field	value	meaning	status	owner_cell	evidence	approval_ref
+global	exit	*	0	pass	fixed	-	-	evs-rust-261122:h30
+global	exit	*	1	failure	fixed	-	-	evs-rust-261122:h30
+global	exit	*	2	usage	fixed	-	-	evs-rust-261122:h30
+global	exit	*	128+N	signal	fixed	-	-	evs-rust-261122:h30
+exec	exit	tool.sh	3	shell exit 3	fixed	-	fx/scripts/tool.sh	-
+exec	exit	tool.sh	5	shell exit 5 waiting for its cell	clash-pending	c99-fixture	fx/scripts/tool.sh	evs-rust-261122:h30
+exec	exit	fx_bin	4	EXIT_* constant	fixed	-	fx/src/lib.rs	-
+exec	exit	fx_bin	6	ExitCode::from literal	fixed	-	fx/src/lib.rs	-
+exec	exit	fx_bin	7	process::exit literal	fixed	-	fx/src/lib.rs	-
+exec	exit	cli.ts	3	TypeScript exitCode	fixed	-	fx/web/cli.ts	-
+exec	exit	sub_tool	9	boundary value	clash-pending	x1-sync-common	consumers.md「A2A 와이어 형식」fixture	evs-rust-261122:h30
+fx	status	status	ok	operation ok	fixed	-	fx/scripts/tool.sh	-
+fx	status	status	PASS	check passed	fixed	-	fx/data.json	-
+fx	status	status	pass	old spelling	clash-pending	c20-code-table	fx/scripts/tool.sh	evs-rust-261122:h32
+schema:fx/x.schema.json	status	status	a	schema value a	fixed	-	fx/x.schema.json	-
+schema:fx/x.schema.json	status	status	b	schema value b	fixed	-	fx/x.schema.json	-

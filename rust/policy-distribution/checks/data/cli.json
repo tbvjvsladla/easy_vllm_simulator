@@ -1,0 +1,47 @@
+[
+  {
+    "id": "PD-help",
+    "args": [
+      "--help"
+    ],
+    "exit_code": 0
+  },
+  {
+    "id": "PD-unknown-arg",
+    "args": [
+      "--bogus",
+      "x"
+    ],
+    "exit_code": 2
+  },
+  {
+    "id": "PD-missing-value",
+    "args": [
+      "--json-out"
+    ],
+    "exit_code": 2
+  },
+  {
+    "id": "PD-help-explicit",
+    "args": [
+      "-h=1"
+    ],
+    "exit_code": 0
+  },
+  {
+    "id": "PD-double-dash",
+    "args": [
+      "--",
+      "a"
+    ],
+    "exit_code": 2
+  },
+  {
+    "id": "PD-json-out-value-looks-like-option",
+    "args": [
+      "--json-out",
+      "--bogus"
+    ],
+    "exit_code": 2
+  }
+]

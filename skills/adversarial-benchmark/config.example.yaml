@@ -1,0 +1,39 @@
+# adversarial-benchmark 입력 스키마 (예시 · 사람 참고용) — 어떤 스크립트도 이 파일을 읽지 않는다.
+# 이 스킬은 *돌고 있는* vLLM serve 를 적대적으로 검증한다(기동 안 함 — recipe-explorer/compose 가 기동).
+# ★ full-bench(현재 구현체 GuideLLM)의 측정 형상(동시성 레벨·input/output 길이·요청 수·워밍업·반복·backend·벤치 예산)은
+#   이 파일이 아니라 `config/guide-llm/default_preset.yaml` 이 유일한 기본값 층이다(2026-10-10 · plan_26101011 —
+#   여기 있던 bench 측정 형상 키는 두 번째 자리라 지웠다). 바인딩은 `config/bench_bindings.yaml`.
+
+serving:
+  config_name: deepseek-v4-flash      # 검증 대상 트리플렛 키(.env.<config>/configs/<config>.yaml 와 동일)
+# topology: multi                     # (선택) 미지정 시 manifest 파생(resolve_topology.py — 4자일치 술어 · 브랜치 이름 추론 ✗)
+
+# === 루브릭 (3중 방어막) ===
+# reference_tps:                      # (선택) E = 외부 현실-달성치. 미지정 시 검증기(Devil's Advocate)가 외부검색(HF카드·포럼·PR).
+# target_tps:                         # (선택) c = 사용자 선언 목표(백스톱). E·expected 모두 불가할 때 사용.
+#   ⚠ 0/NULL 금지 — 0 이 정본으로 낙찰되면 floor=0 인 **공허 PASS**(어떤 측정치도 통과)가 된다.
+#     verdict_rule.py 가 exit 2 로 거부한다. '게이트 미설정'은 **키를 두지 않는 것**이고,
+#     광범위 탐색은 `--authority explore`(CLI 트리거 — reference_tps 에도 동일 규칙 적용).
+#   ※ `authority` 는 이 파일의 키가 아니다 — 트리거는 사용자 HITL 이며, 파일에 적히면
+#     "사용자가 당겼다"는 증거가 약해진다(SKILL.md §2).
+# tolerance:                          # (선택) PASS 허용오차(M ≥ primary×(1−tol)) — 0 ≤ tol < 1(tol=1 이면 floor=0).
+#                                     미지정 시 기본값의 단일 소유자 = rust/src/verdict.rs `TOLERANCE`(값을 여기 다시 적지 않는다).
+# realistic_fraction:                 # (선택) MBU 보정(batch=1 MoE 통상 0.25~0.4). expected_achievable = fraction × R_token.
+#                                     미지정 시 기본값의 단일 소유자 = rust/src/roofline.rs `REALISTIC_FRACTION`.
+# ※ 재탐색 루프의 횟수 상한 키는 없다(2026-12-09 · plan_26120919 · 횟수 cap 은퇴). 루프는 내용 신호로 멈춘다 —
+#   `scripts/bench_signals.sh stall` 의 bench 정체 판정(best-so-far 가 재현대역 초과 이득으로만 갱신 · 연속 무갱신 라운드 = bench_stall).
+
+# === 모델 (루프라인 입력) — 보통 serving config 에서 자동 해소 ===
+# model_path: /app/models/DeepSeek/DeepSeek-V4/DeepSeek-V4-Flash   # configs/<config>.yaml 의 model: 과 동일(미지정 시 거기서 읽음)
+# nas_host_root: /mnt/models          # /app/models 매핑 호스트 NAS 루트(미지정 시 manifest.nas_model_path)
+spec_supported: true                  # 모델이 speculative(MTP) 지원 — off 면 강제함수("enable MTP" 처방)
+# ※ accept_len 은 이 파일의 키가 아니다(2026-09-14 · plan_26091407 §4.1). 정본은 판정 레벨 measured.json 의
+#   **실측**이고 judge_bench.sh 가 자동 승계한다(accept_len_source=measured). spec 선언 여부는 서빙 yaml 의
+#   speculative-config 가 정하며(sweep meta.spec_declared), 선언 ∧ 실측 결손이면 판정기가
+#   NEEDS_RUBRIC + SPEC_ACCEPT_LEN_MISSING 을 낸다 — 파일에 값을 적어 메우지 않는다. 값을 알고 있으면
+#   judge_bench.sh --accept-len L 로 명시하라(출처 declared 로 기록된다).
+
+# === 벤치 파라미터 — lite(vllm bench serve) 전용 ===
+#   full-bench 측정 형상은 config/guide-llm/default_preset.yaml(위 ★). lite 는 이번 프리셋 범위 밖이라 여기 남는다.
+bench:
+  lite_burst_n: 3                     # (선택·lite 모드) 경량 벤치 warm burst N(기본 3·warmup 1 제외·cold TTFT 별도). lite_bench.sh --burst-n 로도 override. plan_26071115 D26

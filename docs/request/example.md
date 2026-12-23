@@ -1,7 +1,7 @@
 # docs/request/ — 사람 수행지시서 (7번째 산문 문서형)
 
 > 이 파일은 폴더의 목적을 설명하는 **추적되는 스켈레톤**이다. 실제 지시서는 gitignored 다.
-> 규칙 정본: `.claude/rules/docs.md` §명명 SSOT · §`request/` · §보관·전파 matrix.
+> 규칙 정본: `rules/docs.md` §명명 SSOT · §`request/` · §보관·전파 matrix.
 
 ## 이 폴더에 무엇을 발행하나
 

@@ -1,8 +1,20 @@
 {
   "permissions": {
     "allow": [
-      "Bash(bash .claude/skills/upstream-version-watch/scripts/fetch_sub_docs.sh *)",
-      "Bash(bash .claude/skills/terraforming_node/scripts/relay.sh *)"
+      "Bash(bash skills/upstream-version-watch/scripts/fetch_sub_docs.sh *)",
+      "Bash(bash skills/terraforming_node/scripts/relay.sh *)"
+    ],
+    "deny": [
+      "Bash(rm *)",
+      "Bash(bash -c *)",
+      "Bash(sh -c *)",
+      "Bash(python3 -c *)",
+      "Bash(python -c *)",
+      "Bash(setsid rm *)",
+      "Bash(nohup rm *)",
+      "Bash(unlink *)",
+      "Bash(xargs rm *)",
+      "Bash(env rm *)"
     ]
   }
 }

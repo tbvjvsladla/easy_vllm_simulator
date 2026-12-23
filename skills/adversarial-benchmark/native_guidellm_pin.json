@@ -1,0 +1,5 @@
+{
+  "distribution": "guidellm",
+  "origin": "https://github.com/vllm-project/guidellm",
+  "supervisor": "guidellm_host_supervisor/c23-systemd-v1"
+}

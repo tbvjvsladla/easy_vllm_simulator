@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "_note": "Tracked requirement-ceiling ledger (plan_26120817 D3). A ceiling is a recorded incompatibility between a dependency release and vLLM, with its evidence and the vLLM versions it was observed for. regen_requirements judges every active entry against the target's own upstream declaration at render time: withdrawn (upstream range ∩ ceiling = ∅ — not applied, reason recorded, no HITL) · duplicate (upstream is already as strict — recorded, not applied) · applied (appended) · not_applicable (target outside applies_vllm, or package not declared). An unreadable upstream line for a ledger package fails closed. The verdicts go to the rendered requirements header and resolved.json#requirements. Entries are retired (status=retired), not deleted, while their evidence is still referenced.",
+  "_schema": "ceilings[]: {package: PEP 503 normalized name, ceiling: PEP 440 specifier set, applies_vllm: PEP 440 specifier set over the vLLM version, evidence: text with the observing testlog/issue, status: active|retired}",
+  "ceilings": [
+    {
+      "package": "fastapi",
+      "ceiling": "<0.137.0",
+      "applies_vllm": ">=0",
+      "evidence": "fastapi 0.137.0 include_router refactor (_IncludedRouter, no .path) breaks prometheus-fastapi-instrumentator → /health 500 (vLLM issue #45596; testlog 2026062220, first applied in commit 7f5630c0 2026-06-22). No vLLM version bound was recorded when it was introduced, so it applies to every target; vLLM v0.34.0 declares the same bound itself (fastapi[standard] >= 0.133.0, < 0.137.0), where it judges as duplicate.",
+      "status": "active"
+    },
+    {
+      "package": "transformers",
+      "ceiling": "<5.15.0",
+      "applies_vllm": ">=0.27.0",
+      "evidence": "transformers 5.15.0 (PyPI 2026-08-10) added the heterogeneity guard (integrations/heterogeneity/configuration_utils.py) that turns ModelConfig.__post_init__ getattr(hf_text_config, 'head_dim', 0) into AmbiguousGlobalPerLayerAttributeError for hybrid sliding/global attention models (gemma-4). Observed on vLLM 0.27.0: gemma-4-12b-it-dgxspark smoke FAIL 2026-08-11 single-node bump (testlog_26081111; commit 02b22d47). Recorded from 0.27.0 on. vLLM v0.32.0 already required transformers >= 5.16.1 (formerly a hand exemption for exactly 0.32.0) and v0.34.0 requires >= 5.16.1, < 5.23.0, where the ceiling judges as withdrawn.",
+      "status": "active"
+    }
+  ]
+}

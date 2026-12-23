@@ -1,0 +1,126 @@
+//! `recipe_numeric_api`: the numeric functions as a JSON-lines service for callers that keep their own process.
+//!
+//! `constants` prints the original modules' constants as one JSON object. `evaluate-jsonl` reads one request object per
+//! line (`{id, operation: "module.function", args, kwargs}`) and writes exactly one record per request, in order:
+//! `{id, kind: "value", value, stdout, stderr}` or `{id, kind: "exception", type, message, stdout, stderr}`. A tuple
+//! result is `{"__tuple__": [...]}`; every other value is plain JSON (NaN, Infinity, large integers and lone surrogates
+//! as the common reader and writer carry them). A request that is not a usable request object is answered by a record
+//! of kind `exception` with a `RequestError` class, never skipped and never mixed with a function's own exception.
+
+use crate::error::{Error, ErrorKind};
+use crate::operations::resolve;
+use crate::operation_record::{integer, string, ObjectFields};
+use crate::{estimate_vram, quant_table};
+use agent_runtime_support::json::call::{BindError, ErrorKind as BindErrorKind};
+use agent_runtime_support::json::wire::{self, Array, Document, Fields, Kind, Record};
+
+/// The constants object of the numeric operation service.
+pub fn constants() -> Record {
+    let mut all = quant_table::constants();
+    all.set("GIB", integer(estimate_vram::GIB));
+    all.set("KV_BLOCK_ALIGN_BUFFER", Record::Float(estimate_vram::KV_BLOCK_ALIGN_BUFFER));
+    Record::Object(all)
+}
+
+fn record(id: Record, outcome: Result<Record, Error>) -> Record {
+    let mut fields = vec![("id".to_owned().into(), id)];
+    match outcome {
+        Ok(value) => {
+            fields.set("kind", string("value"));
+            fields.set("value", value);
+        }
+        Err(failure) => {
+            fields.set("kind", string("exception"));
+            fields.set("type", string(failure.class()));
+            fields.set("message", Record::String(failure.wire_message()));
+        }
+    }
+    fields.set("stdout", string(""));
+    fields.set("stderr", string(""));
+    Record::Object(fields)
+}
+
+fn request_error(message: &str) -> Error {
+    Error::new(ErrorKind::Request, message)
+}
+
+/// Request fields shared by the numeric and model operation owners.
+pub(crate) struct WireRequest<'a> {
+    pub id: wire::Value<'a>,
+    pub operation: &'a str,
+    pub args: Array<'a>,
+    pub kwargs: Fields<'a>,
+    pub members: Fields<'a>,
+}
+
+pub(crate) fn read_request(bytes: &[u8]) -> Result<Document<'_>, String> {
+    wire::from_stdin(bytes).map_err(|error| format!("not JSON: {error}"))
+}
+
+pub(crate) fn bind_failure(error: BindError<'_>) -> Error {
+    let message = match &error.kind {
+        BindErrorKind::UnexpectedKeyword(key) => format!(
+            "{}() got an unexpected keyword argument {}",
+            error.function,
+            agent_runtime_support::repr_text::exact::repr_code_points(key.code_points(), 0),
+        ),
+        _ => error.to_string(),
+    };
+    Error::new(ErrorKind::Type, &message)
+}
+
+impl<'a> WireRequest<'a> {
+    pub fn parse(
+        document: &'a Document<'a>,
+        extra_members: Option<&[&str]>,
+    ) -> Result<Self, (Option<wire::Value<'a>>, String)> {
+        let Kind::Object(members) = document.root().kind() else {
+            return Err((None, "the request is not an object".into()));
+        };
+        let Some(id) = members.get("id") else {
+            return Err((None, "the request has no id".into()));
+        };
+        if let Some(extra_members) = extra_members {
+            for (key, _) in members.iter() {
+                let known = ["id", "operation", "args", "kwargs"].iter().chain(extra_members)
+                    .any(|name| key.as_str() == Some(*name));
+                if !known {
+                    let name = agent_runtime_support::repr_text::exact::repr_code_points(key.code_points(), 0);
+                    return Err((Some(id), format!("the request has a member this service does not take: {name}")));
+                }
+            }
+        }
+        let operation = match members.get("operation").map(|value| value.kind()) {
+            Some(Kind::String(operation)) => operation.as_str().unwrap_or_default(),
+            _ => return Err((Some(id), "operation must be a string 'module.function'".into())),
+        };
+        let args = match members.get("args").map(|value| value.kind()) {
+            None => Array::default(),
+            Some(Kind::Array(items)) => items,
+            Some(_) => return Err((Some(id), "args must be an array".into())),
+        };
+        let kwargs = match members.get("kwargs").map(|value| value.kind()) {
+            None => Fields::default(),
+            Some(Kind::Object(map)) => map,
+            Some(_) => return Err((Some(id), "kwargs must be an object".into())),
+        };
+        Ok(Self { id, operation, args, kwargs, members })
+    }
+}
+
+/// Answers one request line.
+pub fn answer(line: &[u8]) -> Record {
+    let document = match read_request(line) {
+        Ok(document) => document,
+        Err(error) => return record(Record::Null, Err(request_error(&error))),
+    };
+    let request = match WireRequest::parse(&document, None) {
+        Ok(request) => request,
+        Err((id, message)) => return record(id.map_or(Record::Null, Record::decode), Err(request_error(&message))),
+    };
+    let outcome = resolve(request.operation)
+        .and_then(|function| function.call_wire(request.args, request.kwargs));
+    record(Record::decode(request.id), outcome)
+}
+
+pub use crate::operation_record::render_line as render;

@@ -1,7 +1,7 @@
 # simlog/ — serve/시뮬레이션 원시증거 vault (모든 trial-loop run 산출)
 
 > 이 `example.md`는 **추적되는 스켈레톤**이다(폴더 구조 + 작성 규칙 배포용). 실제 run은
-> 이 폴더에 **run 디렉토리**로 추가하되 **git 추적 대상이 아니다**(gitignore — 브랜치 간 persist·통합). 작성 규칙 정본: `.claude/rules/docs.md`.
+> 이 폴더에 **run 디렉토리**로 추가하되 **git 추적 대상이 아니다**(gitignore — 브랜치 간 persist·통합). 작성 규칙 정본: `rules/docs.md`.
 
 ## 역할
 - trial-loop **한 run의 원시 증거 적재함**("실측이 정확히 무엇이었나").
@@ -19,7 +19,7 @@ docs/simlog/<YYMMDDHH>[_<MM>_<SS>]_<주제>/
 - `_MM_SS`: 같은 `YYMMDDHH`에 충돌 시에만 분·초 접미(구 `_seq_` 표기는 폐지됨).
 - `주제`: 한국어, 밑줄(`_`) 구분, 버전·대상 포함 권장.
 - 예: `docs/simlog/26062121_vLLM0.22.1_KV클램프_시뮬/`
-- 명명 SSOT(결정론 헬퍼): `.claude/skills/wiki-desk/rust/src/doc_naming.rs`(Rust 런처 `.claude/policies/runtime/doc_naming.sh`)(`simlog_dirname` — evidence_publisher.sh가 소비).
+- 명명 SSOT(결정론 헬퍼): `skills/wiki-desk/rust/src/doc_naming.rs`(Rust 런처 `policies/runtime/doc_naming.sh`)(`simlog_dirname` — evidence_publisher.sh가 소비).
 
 ## 수동 serve 스윕 run 내용 (에이전트가 동형 구조로 적재)
 - `serve_logs/` — trial 별 docker logs 원문(`trialNN_<svc>.log`).

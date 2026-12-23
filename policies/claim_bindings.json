@@ -1,0 +1,1055 @@
+{
+  "schema_version": 1,
+  "bindings": {
+    "A2A_IDENTITY_PROOF_FAIL_CLOSED.C1": [
+      {
+        "path": "rust/role-contract/src/scan_node_probe.rs",
+        "assertion_ids": ["collect_peer_hw", "peer_ssh_diag"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_A2A_IDENTITY_PROOF_FAIL_CLOSED_C1"]
+      }
+    ],
+    "A2A_IDENTITY_PROOF_FAIL_CLOSED.C2": [
+      {
+        "path": "rust/policy-gate/src/completion_gate.rs",
+        "assertion_ids": ["cmd_authorize"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_A2A_IDENTITY_PROOF_FAIL_CLOSED_C2"]
+      }
+    ],
+    "A2A_IDENTITY_PROOF_FAIL_CLOSED.C3": [
+      {
+        "path": "rust/policy-gate/src/completion_gate.rs",
+        "assertion_ids": ["cmd_authorize"]
+      },
+      {
+        "path": "skills/terraforming_node/rust-main/src/agent_control.rs",
+        "assertion_ids": ["request_contract_violations", "cmd_invoke"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_A2A_IDENTITY_PROOF_FAIL_CLOSED_C3"]
+      }
+    ],
+    "A2A_IDENTITY_PROOF_FAIL_CLOSED.C4": [
+      {
+        "path": "skills/terraforming_node/rust-main/src/render_sub_env.rs",
+        "assertion_ids": ["render_tree"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_A2A_IDENTITY_PROOF_FAIL_CLOSED_C4"]
+      }
+    ],
+    "ARCH_WALL_VARIANT_LADDER.C1": [
+      {
+        "path": "skills/upstream-version-watch/rust/runtime/src/classify_source.rs",
+        "assertion_ids": ["load_patterns", "matched_lines"]
+      },
+      {
+        "path": "skills/upstream-version-watch/rust/runtime/src/ngc_tag.rs",
+        "assertion_ids": ["gen_candidates", "inspect_env"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_upstream.rs",
+        "assertion_ids": ["predicate_ARCH_WALL_VARIANT_LADDER_C1"]
+      }
+    ],
+    "ARCH_WALL_VARIANT_LADDER.C2": [
+      {
+        "path": "skills/upstream-version-watch/rust/runtime/src/classify_source.rs",
+        "assertion_ids": ["load_patterns", "matched_lines"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_upstream.rs",
+        "assertion_ids": ["predicate_ARCH_WALL_VARIANT_LADDER_C2"]
+      }
+    ],
+    "ARCH_WALL_VARIANT_LADDER.C3": [
+      {
+        "path": "skills/upstream-version-watch/rust/runtime/src/classify_source.rs",
+        "assertion_ids": ["load_patterns", "matched_lines"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_upstream.rs",
+        "assertion_ids": ["predicate_ARCH_WALL_VARIANT_LADDER_C3"]
+      }
+    ],
+    "ARCH_WALL_VARIANT_LADDER.C4": [
+      {
+        "path": "policies/arch_variant_evidence/source-sm12x-vllm-0.23.0-approval.json",
+        "assertion_ids": ["approved_by", "kind", "result", "variant_id"]
+      },
+      {
+        "path": "skills/upstream-version-watch/rust/runtime/src/ngc_tag.rs",
+        "assertion_ids": ["gen_candidates", "inspect_env"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_upstream.rs",
+        "assertion_ids": ["predicate_ARCH_WALL_VARIANT_LADDER_C4"]
+      }
+    ],
+    "ARCH_WALL_VARIANT_LADDER.C5": [
+      {
+        "path": "skills/upstream-version-watch/rust/runtime/src/classify_source.rs",
+        "assertion_ids": ["load_patterns", "matched_lines"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_upstream.rs",
+        "assertion_ids": ["predicate_ARCH_WALL_VARIANT_LADDER_C5"]
+      }
+    ],
+    "GIT_SINGLE_AUTHORITY.C1": [
+      {
+        "path": "rust/policy-selftest/src/tripwires.rs",
+        "assertion_ids": ["no_backup_artifacts"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_selftest.rs",
+        "assertion_ids": ["predicate_GIT_SINGLE_AUTHORITY_C1"]
+      }
+    ],
+    "GIT_SINGLE_AUTHORITY.C2": [
+      {
+        "path": "rust/policy-selftest/src/tripwires.rs",
+        "assertion_ids": ["no_tracked_digest_rewrite"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_selftest.rs",
+        "assertion_ids": ["predicate_GIT_SINGLE_AUTHORITY_C2"]
+      }
+    ],
+    "HINT_TAG_ACTIVATION_GATE.C1": [
+      {
+        "path": "skills/hint-publisher/rust/src/tag.rs",
+        "assertion_ids": ["annotation", "seal", "verify_local"]
+      },
+      {
+        "path": "skills/hint-publisher/rust/src/branch.rs",
+        "assertion_ids": ["PAYLOAD_ALLOWLIST_TOP", "commit_payload", "require_payload_anchor"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_hint.rs",
+        "assertion_ids": ["predicate_HINT_TAG_ACTIVATION_GATE_C1"]
+      }
+    ],
+    "HINT_TAG_ACTIVATION_GATE.C2": [
+      {
+        "path": "skills/hint-publisher/rust/src/pii.rs",
+        "assertion_ids": ["GENERIC_PII", "scan_text"]
+      },
+      {
+        "path": "skills/hint-publisher/rust/src/branch.rs",
+        "assertion_ids": ["commit_violations", "synthetic_identity"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_hint.rs",
+        "assertion_ids": ["predicate_HINT_TAG_ACTIVATION_GATE_C2"]
+      }
+    ],
+    "HINT_TAG_ACTIVATION_GATE.C3": [
+      {
+        "path": "skills/hint-publisher/rust/src/template/t1.rs",
+        "assertion_ids": ["REVALIDATION_BANNERS"]
+      },
+      {
+        "path": "skills/hint-publisher/rust/src/template/t2.rs",
+        "assertion_ids": ["lint"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_hint.rs",
+        "assertion_ids": ["predicate_HINT_TAG_ACTIVATION_GATE_C3"]
+      }
+    ],
+    "HINT_TAG_ACTIVATION_GATE.C4": [
+      {
+        "path": "rust/role-contract/src/lib.rs",
+        "assertion_ids": ["tool_plane_by_sub_mode"]
+      },
+      {
+        "path": "skills/adversarial-benchmark/rust/src/campaign_write.rs",
+        "assertion_ids": ["op_emit_slice"]
+      },
+      {
+        "path": "skills/adversarial-benchmark/rust/src/campaign_validator.rs",
+        "assertion_ids": ["hint_target_reasons"]
+      },
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["check_sub_push_transport"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_hint.rs",
+        "assertion_ids": ["predicate_HINT_TAG_ACTIVATION_GATE_C4"]
+      }
+    ],
+    "HINT_TAG_ACTIVATION_GATE.C5": [
+      {
+        "path": "skills/hint-publisher/rust/src/tag.rs",
+        "assertion_ids": ["PUSH_SCOPE_ARGS", "git_push_authenticated", "push_tag"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_hint.rs",
+        "assertion_ids": ["predicate_HINT_TAG_ACTIVATION_GATE_C5"]
+      }
+    ],
+    "HINT_TAG_ACTIVATION_GATE.C6": [
+      {
+        "path": "skills/hint-publisher/rust/src/cli/mod.rs",
+        "assertion_ids": ["HINT_ACTION_FOR_CMD"]
+      },
+      {
+        "path": "skills/hint-publisher/rust/src/evidence/e4.rs",
+        "assertion_ids": ["approval_for"]
+      },
+      {
+        "path": "skills/adversarial-benchmark/rust/src/campaign_validator.rs",
+        "assertion_ids": ["hint_approval_reason"]
+      },
+      {
+        "path": "skills/hint-publisher/rust/src/tag.rs",
+        "assertion_ids": ["name_collision"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_hint.rs",
+        "assertion_ids": ["predicate_HINT_TAG_ACTIVATION_GATE_C6"]
+      }
+    ],
+    "HOST_SAFETY_LAYERED_DEFENSE.C1": [
+      {
+        "path": "rust/policy-predicates/src/claims_recipe.rs",
+        "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C1"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/units.rs",
+        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "memwatch_service"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/target.rs",
+        "assertion_ids": ["DEFAULT_FILTER", "bb_target_match"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/daemon.rs",
+        "assertion_ids": ["docker_kill", "targets"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/checks/watchdog_contract.rs",
+        "assertion_ids": ["new_executables_make_no_forbidden_call", "target_table_and_defaults", "the_three_watchdogs_use_the_one_predicate"]
+      },
+      {
+        "path": "skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
+        "assertion_ids": ["REQ_MIB", "_mf_sub"]
+      },
+      {
+        "path": "skills/upstream-version-watch/templates/docker-compose.multi.template.yaml",
+        "assertion_ids": ["oom_score_adj"]
+      },
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/memory.rs",
+        "assertion_ids": ["gate", "mem_available_mib", "try_drop_caches"]
+      },
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/run_trial_session.rs",
+        "assertion_ids": ["start_memwatch"]
+      }
+    ],
+    "HOST_SAFETY_LAYERED_DEFENSE.C2": [
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C2"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/host_safety.rs",
+        "assertion_ids": ["run", "kdump_refusal", "watchdog_dropin"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": ["without_apply_nothing_is_written_and_nothing_is_run", "apply_refuses_without_privilege"]
+      }
+    ],
+    "HOST_SAFETY_LAYERED_DEFENSE.C3": [
+      {
+        "path": "rust/role-contract/src/scan_node_manifest.rs",
+        "assertion_ids": ["emit_manifest_block"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_owner.rs",
+        "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C3"]
+      }
+    ],
+    "HOST_SAFETY_LAYERED_DEFENSE.C4": [
+      {
+        "path": "skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
+        "assertion_ids": ["REQ_MIB", "_mf_sub"]
+      },
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/memory.rs",
+        "assertion_ids": ["gate", "mem_available_mib", "try_drop_caches"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_recipe.rs",
+        "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C4"]
+      }
+    ],
+    "HOST_SAFETY_LAYERED_DEFENSE.C5": [
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C5"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/host_safety.rs",
+        "assertion_ids": ["run", "kdump_refusal", "watchdog_dropin"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/units.rs",
+        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "memwatch_service"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": ["host_safety_apply_enables_the_memwatch_unit_and_arms_the_watchdog"]
+      }
+    ],
+    "HOST_SAFETY_LAYERED_DEFENSE.C6": [
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C6"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/host_safety.rs",
+        "assertion_ids": ["run", "kdump_refusal", "watchdog_dropin"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/units.rs",
+        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "memwatch_service"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/target.rs",
+        "assertion_ids": ["DEFAULT_FILTER", "bb_target_match"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/daemon.rs",
+        "assertion_ids": ["docker_kill", "targets"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/checks/watchdog_contract.rs",
+        "assertion_ids": ["new_executables_make_no_forbidden_call", "target_table_and_defaults", "the_three_watchdogs_use_the_one_predicate"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/common.rs",
+        "assertion_ids": ["place_sudoers"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": ["a_failing_visudo_leaves_no_fragment_and_exits_2", "the_sources_never_run_pkill_or_pgrep"]
+      }
+    ],
+    "HOST_SAFETY_LAYERED_DEFENSE.C7": [
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C7"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/install.rs",
+        "assertion_ids": ["run", "l3", "GRUB_DROPIN_BODY"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": ["l3_apply_is_judged_by_kernel_facts", "with_kdump_is_refused", "the_crash_test_refuses_while_vllm_runs_or_docker_cannot_answer", "check_carries_a_previous_proof_and_never_creates_one"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/verify.rs",
+        "assertion_ids": ["crash_test", "carried_proof", "post_crash", "record"]
+      }
+    ],
+    "HOST_SAFETY_LAYERED_DEFENSE.C8": [
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/cleanup_docker.rs",
+        "assertion_ids": ["main", "preserve_set"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_recipe.rs",
+        "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C8"]
+      }
+    ],
+    "HOST_SAFETY_LAYERED_DEFENSE.C9": [
+      {
+        "path": "skills/terraforming_node/rust/src/hostsafety/purge.rs",
+        "assertion_ids": ["GRUB_BAK", "gone", "run", "verify_pkg_absent", "verify_sysctl", "wd_pids"]
+      },
+      {
+        "path": "skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": [
+          "a_purge_dry_run_changes_nothing",
+          "the_seed_gate_refuses_before_any_step_and_apply_needs_privilege",
+          "a_stale_backup_with_a_failed_copy_never_regenerates_grub",
+          "purge_ends_narrow_watchdogs_by_argv_anchor_and_spares_a_decoy"
+        ]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C9"]
+      }
+    ],
+    "KV_ABSOLUTE_CLAMP_PORTABILITY.C1": [
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs",
+        "assertion_ids": ["lookup_gpu_spec", "cmd_estimate", "target_tp", "resolve_target_gpu_budget"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_recipe.rs",
+        "assertion_ids": ["predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C1"]
+      }
+    ],
+    "KV_ABSOLUTE_CLAMP_PORTABILITY.C2": [
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs",
+        "assertion_ids": ["lookup_gpu_spec", "cmd_estimate", "target_tp", "resolve_target_gpu_budget"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_recipe.rs",
+        "assertion_ids": ["predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C2"]
+      }
+    ],
+    "KV_ABSOLUTE_CLAMP_PORTABILITY.C3": [
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs",
+        "assertion_ids": ["lookup_gpu_spec", "cmd_estimate", "target_tp", "resolve_target_gpu_budget"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_recipe.rs",
+        "assertion_ids": ["predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C3"]
+      }
+    ],
+    "KV_ABSOLUTE_CLAMP_PORTABILITY.C4": [
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs",
+        "assertion_ids": ["lookup_gpu_spec", "cmd_estimate", "target_tp", "resolve_target_gpu_budget"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_recipe.rs",
+        "assertion_ids": ["predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C4"]
+      }
+    ],
+    "LAST_GOOD_ROLLBACK_ANCHOR.C1": [
+      {
+        "path": "skills/hint-publisher/rust/src/tag.rs",
+        "assertion_ids": ["push_tag"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_selftest.rs",
+        "assertion_ids": ["predicate_GIT_SINGLE_AUTHORITY_C1"]
+      }
+    ],
+    "LAST_GOOD_ROLLBACK_ANCHOR.C2": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_branches.sh",
+        "assertion_ids": ["ALLOWLIST", "GATE_MODE"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_LAST_GOOD_ROLLBACK_ANCHOR_C2"]
+      }
+    ],
+    "LAST_GOOD_ROLLBACK_ANCHOR.C3": [
+      {
+        "path": "skills/hint-publisher/rust/src/tag.rs",
+        "assertion_ids": ["push_tag"]
+      },
+      {
+        "path": "skills/hint-publisher/rust/src/cli/mod.rs",
+        "assertion_ids": ["build_parser"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_hint.rs",
+        "assertion_ids": ["predicate_LAST_GOOD_ROLLBACK_ANCHOR_C3"]
+      }
+    ],
+    "MODEL_ACQUISITION_TERNARY_GATE.C1": [
+      {
+        "path": "rust/role-contract/src/manifest_gate.rs",
+        "assertion_ids": ["VALID_MODES", "effective_model_source"]
+      },
+      {
+        "path": "rust/role-contract/src/manifest_gate.rs",
+        "assertion_ids": ["VALID_MODES", "effective_model_source"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_owner.rs",
+        "assertion_ids": ["predicate_MODEL_ACQUISITION_TERNARY_GATE_C1"]
+      }
+    ],
+    "MODEL_ACQUISITION_TERNARY_GATE.C2": [
+      {
+        "path": "skills/upstream-version-watch/rust/runtime/src/smoke_model.rs",
+        "assertion_ids": ["run", "read_manifest_field"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_owner.rs",
+        "assertion_ids": ["predicate_MODEL_ACQUISITION_TERNARY_GATE_C2"]
+      }
+    ],
+    "MODEL_ACQUISITION_TERNARY_GATE.C3": [
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/model_card.rs",
+        "assertion_ids": ["crosscheck", "crosscheck_external_vram", "fetch_hf_safetensors_total"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_recipe.rs",
+        "assertion_ids": ["predicate_MODEL_ACQUISITION_TERNARY_GATE_C3"]
+      }
+    ],
+    "MODEL_ACQUISITION_TERNARY_GATE.C4": [
+      {
+        "path": "rust/role-contract/src/env_secret.rs",
+        "assertion_ids": ["HF_TOKEN_KEY", "hf_token_present", "remote_presence_test"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_tf.rs",
+        "assertion_ids": ["predicate_MODEL_ACQUISITION_TERNARY_GATE_C4"]
+      }
+    ],
+    "MODEL_ACQUISITION_TERNARY_GATE.C5": [
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/model_card.rs",
+        "assertion_ids": ["crosscheck", "crosscheck_external_vram", "fetch_hf_safetensors_total"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_recipe.rs",
+        "assertion_ids": ["predicate_MODEL_ACQUISITION_TERNARY_GATE_C5"]
+      }
+    ],
+    "MODEL_TRIPLET_NO_SUB_PROPAGATION.C1": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["BAND2_CONFIGS", "BAND2_ENVS", "_band2_filters"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_MODEL_TRIPLET_NO_SUB_PROPAGATION_C1"]
+      }
+    ],
+    "MODEL_TRIPLET_NO_SUB_PROPAGATION.C2": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["BAND2_CONFIGS", "BAND2_ENVS", "_band2_filters"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_owner.rs",
+        "assertion_ids": ["predicate_MODEL_TRIPLET_NO_SUB_PROPAGATION_C2"]
+      }
+    ],
+    "MODEL_TRIPLET_NO_SUB_PROPAGATION.C3": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["BAND2_CONFIGS", "BAND2_ENVS", "_band2_filters"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_MODEL_TRIPLET_NO_SUB_PROPAGATION_C3"]
+      }
+    ],
+    "RUNTIME_PATCH_NO_CARRY_FORWARD.C1": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["BAND2_CONFIGS", "_band2_filters"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_upstream.rs",
+        "assertion_ids": ["predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C1"]
+      }
+    ],
+    "RUNTIME_PATCH_NO_CARRY_FORWARD.C2": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["BAND2_CONFIGS", "_band2_filters"]
+      },
+      {
+        "path": "skills/upstream-version-watch/rust/runtime/src/runtime_patch.rs",
+        "assertion_ids": ["stamp", "verify"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C2"]
+      }
+    ],
+    "RUNTIME_PATCH_NO_CARRY_FORWARD.C3": [
+      {
+        "path": "skills/upstream-version-watch/assets/configs/arm_patch.sh",
+        "assertion_ids": ["_cfg", "_patch"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C3"]
+      }
+    ],
+    "RUNTIME_PATCH_NO_CARRY_FORWARD.C4": [
+      {
+        "path": "skills/upstream-version-watch/rust/runtime/src/render_template.rs",
+        "assertion_ids": ["patch_guard_with", "build_context"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_upstream.rs",
+        "assertion_ids": ["predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C4"]
+      }
+    ],
+    "SUB_GIT_LOCAL_ONLY.C1": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["assert_sub_origin_zero", "sub_branch_current", "sub_has_git"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_SUB_GIT_LOCAL_ONLY_C1"]
+      }
+    ],
+    "SUB_GIT_LOCAL_ONLY.C2": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["assert_sub_origin_zero", "sub_branch_current", "sub_has_git"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_SUB_GIT_LOCAL_ONLY_C2"]
+      }
+    ],
+    "SUB_GIT_LOCAL_ONLY.C4": [
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_SUB_GIT_LOCAL_ONLY_C4"]
+      }
+    ],
+    "SUB_GIT_LOCAL_ONLY.C3": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["sub_branch_current", "sub_has_git"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_SUB_GIT_LOCAL_ONLY_C3"]
+      }
+    ],
+    "SUB_SYNC_DIRTY_AUTOSAVE.C1": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["sub_commit", "sub_dirty"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_SUB_SYNC_DIRTY_AUTOSAVE_C1"]
+      }
+    ],
+    "SUB_SYNC_DIRTY_AUTOSAVE.C2": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["sub_commit", "sub_dirty"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_SUB_SYNC_DIRTY_AUTOSAVE_C2"]
+      }
+    ],
+    "SUB_SYNC_DIRTY_AUTOSAVE.C3": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["sub_commit", "sub_dirty"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_SUB_SYNC_DIRTY_AUTOSAVE_C3"]
+      }
+    ],
+    "SUB_SYNC_DIRTY_AUTOSAVE.C4": [
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["sub_commit", "sub_dirty"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_SUB_SYNC_DIRTY_AUTOSAVE_C4"]
+      }
+    ],
+    "TERRAFORM_FLAG_GATE.C1": [
+      {
+        "path": "rust/role-contract/src/manifest_gate.rs",
+        "assertion_ids": ["evaluate_contract", "resolve_topology"]
+      },
+      {
+        "path": "rust/role-contract/src/manifest_gate.rs",
+        "assertion_ids": ["evaluate_contract", "resolve_topology"]
+      },
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs",
+        "assertion_ids": ["guard_tp", "require_terraform_flag"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_tf.rs",
+        "assertion_ids": ["predicate_TERRAFORM_FLAG_GATE_C1"]
+      }
+    ],
+    "TERRAFORM_FLAG_GATE.C2": [
+      {
+        "path": "skills/adversarial-benchmark/scripts/run_bench.sh",
+        "assertion_ids": ["MC"]
+      },
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs",
+        "assertion_ids": ["guard_tp", "require_terraform_flag"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_tf.rs",
+        "assertion_ids": ["predicate_TERRAFORM_FLAG_GATE_C2"]
+      }
+    ],
+    "TERRAFORM_FLAG_GATE.C3": [
+      {
+        "path": "skills/adversarial-benchmark/scripts/run_bench.sh",
+        "assertion_ids": ["MC"]
+      },
+      {
+        "path": "rust/role-contract/src/manifest_gate.rs",
+        "assertion_ids": ["evaluate_contract", "resolve_topology"]
+      },
+      {
+        "path": "rust/role-contract/src/manifest_gate.rs",
+        "assertion_ids": ["evaluate_contract", "resolve_topology"]
+      },
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs",
+        "assertion_ids": ["guard_tp", "require_terraform_flag"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_tf.rs",
+        "assertion_ids": ["predicate_TERRAFORM_FLAG_GATE_C3"]
+      }
+    ],
+    "TERRAFORM_FLAG_GATE.C4": [
+      {
+        "path": "skills/wiki-desk/rust/src/cli.rs",
+        "assertion_ids": ["run"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_owner.rs",
+        "assertion_ids": ["predicate_TERRAFORM_FLAG_GATE_C4"]
+      },
+      {
+        "path": "rust/policy-predicates/src/companion.rs",
+        "assertion_ids": ["test_wiki_desk_scripts_never_reference_the_flag_gate"]
+      }
+    ],
+    "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C1": [
+      {
+        "path": "skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
+        "assertion_ids": ["IMG", "SLAVE_IMGVARS"]
+      },
+      {
+        "path": "skills/upstream-version-watch/rust/runtime/src/slave_forward.rs",
+        "assertion_ids": ["candidates", "derive", "prefix"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_owner.rs",
+        "assertion_ids": ["predicate_VARIANT_IMAGE_BUILD_VS_SERVE_PLANE_C1"]
+      }
+    ],
+    "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C2": [
+      {
+        "path": "skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
+        "assertion_ids": ["IMG", "SLAVE_IMGVARS"]
+      },
+      {
+        "path": "skills/upstream-version-watch/templates/docker-compose.multi.template.yaml",
+        "assertion_ids": ["VLLM_REF", "VLLM_REPO"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_VARIANT_IMAGE_BUILD_VS_SERVE_PLANE_C2"]
+      }
+    ],
+    "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C3": [
+      {
+        "path": "skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
+        "assertion_ids": ["IMG", "SLAVE_IMGVARS"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_VARIANT_IMAGE_BUILD_VS_SERVE_PLANE_C3"]
+      }
+    ],
+    "HOST_SAFETY_LAYERED_DEFENSE.C10": [
+      {
+        "path": "skills/adversarial-benchmark/scripts/run_bench.sh",
+        "assertion_ids": ["TOOL", "BENCH_BUDGET_MIB", "bench_with_guidellm", "bench_with_vllm"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C10", "assert_bench_tool_resolution"]
+      }
+    ],
+    "ROOT_SURFACE_REGISTRY.C1": [
+      {
+        "path": "rust/policy-predicates/src/claims_selftest.rs",
+        "assertion_ids": ["predicate_ROOT_SURFACE_REGISTRY_C1"]
+      },
+      {
+        "path": "policies/root_registry.json",
+        "assertion_ids": ["entries", "tombstones"]
+      },
+      {
+        "path": "rust/policy-selftest/src/suite.rs",
+        "assertion_ids": ["root_registry_predicate"]
+      },
+      {
+        "path": "rust/policy-selftest/src/tripwires.rs",
+        "assertion_ids": ["root_surface_registry"]
+      }
+    ],
+    "ROOT_SURFACE_REGISTRY.C2": [
+      {
+        "path": "rust/policy-predicates/src/claims_tf.rs",
+        "assertion_ids": ["predicate_ROOT_SURFACE_REGISTRY_C2"]
+      },
+      {
+        "path": "rules/docs.md",
+        "assertion_ids": ["캠페인 워크스페이스 — `campaigns/` (9번째, 두 번째 비-문서)"]
+      },
+      {
+        "path": "rules/workflow.md",
+        "assertion_ids": ["purge 게이트 — 지우기 전에 증거가 docs 평면에 도착했는가", "배치와 수명"]
+      },
+      {
+        "path": "skills/adversarial-benchmark/rust/src/campaign_write.rs",
+        "assertion_ids": ["do_purge", "purge_gate_reasons"]
+      }
+    ],
+    "ROOT_SURFACE_REGISTRY.C3": [
+      {
+        "path": "rust/policy-predicates/src/claims_tf.rs",
+        "assertion_ids": ["predicate_ROOT_SURFACE_REGISTRY_C3"]
+      },
+      {
+        "path": "rust/role-contract/src/campaign.rs",
+        "assertion_ids": ["active_campaign_id", "derive_path"]
+      },
+      {
+        "path": "skills/adversarial-benchmark/rust/src/campaign_validator.rs",
+        "assertion_ids": ["find_fill_paths", "validate_campaign", "validate_instance"]
+      }
+    ],
+    "LIBRARY_GROUNDING_FAIL_CLOSED.C1": [
+      {
+        "path": "rust/policy-predicates/src/claims_tf.rs",
+        "assertion_ids": ["predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C1"]
+      },
+      {
+        "path": "skills/adversarial-benchmark/rust/src/campaign_write.rs",
+        "assertion_ids": ["op_ground", "grounding_terms", "GROUNDING_TOP"]
+      }
+    ],
+    "LIBRARY_GROUNDING_FAIL_CLOSED.C2": [
+      {
+        "path": "rust/policy-predicates/src/claims_tf.rs",
+        "assertion_ids": ["predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C2"]
+      },
+      {
+        "path": "skills/adversarial-benchmark/rust/src/campaign_write.rs",
+        "assertion_ids": ["grounding_reasons", "latest_grounding"]
+      },
+      {
+        "path": "skills/upstream-version-watch/scripts/single_serve_up.sh",
+        "assertion_ids": ["_CI"]
+      },
+      {
+        "path": "skills/vllm-recipe-explorer/rust/runtime/src/run_trial_cli.rs",
+        "assertion_ids": ["run_trial_main"]
+      }
+    ],
+    "LIBRARY_GROUNDING_FAIL_CLOSED.C3": [
+      {
+        "path": "rust/policy-predicates/src/claims_tf.rs",
+        "assertion_ids": ["predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C3"]
+      },
+      {
+        "path": "skills/adversarial-benchmark/rust/src/campaign_write.rs",
+        "assertion_ids": ["op_cell_set"]
+      }
+    ],
+    "LIBRARY_GROUNDING_FAIL_CLOSED.C4": [
+      {
+        "path": "rust/policy-predicates/src/claims_tf.rs",
+        "assertion_ids": ["predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C4"]
+      },
+      {
+        "path": "skills/adversarial-benchmark/rust/src/campaign_write.rs",
+        "assertion_ids": ["warm_start_library"]
+      },
+      {
+        "path": "rust/policy-publisher/src/publisher.rs",
+        "assertion_ids": ["cmd_finalize"]
+      },
+      {
+        "path": "skills/wiki-desk/rust/src/cli.rs",
+        "assertion_ids": ["run"]
+      }
+    ],
+    "LIBRARY_GROUNDING_FAIL_CLOSED.C5": [
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C5"]
+      },
+      {
+        "path": "skills/wiki-desk/rust/src/accessor.rs",
+        "assertion_ids": ["resolve"]
+      },
+      {
+        "path": "skills/wiki-desk/rust/src/gateway.rs",
+        "assertion_ids": ["vet", "wiki_args"]
+      },
+      {
+        "path": "skills/terraforming_node/rust-main/src/library_access.rs",
+        "assertion_ids": ["gateway_line", "run"]
+      }
+    ],
+    "LIBRARY_GROUNDING_FAIL_CLOSED.C6": [
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C6"]
+      },
+      {
+        "path": "skills/wiki-desk/rust/src/shelf.rs",
+        "assertion_ids": ["lock"]
+      },
+      {
+        "path": "skills/wiki-desk/rust/src/shelf/sources.rs",
+        "assertion_ids": ["owner_of"]
+      },
+      {
+        "path": "skills/wiki-desk/rust/src/shelf/requests.rs",
+        "assertion_ids": ["replay"]
+      },
+      {
+        "path": "skills/wiki-desk/rust/src/shelf/transaction.rs",
+        "assertion_ids": ["recover"]
+      }
+    ],
+    "BRANCH_CONSTITUTION_LAYERING.C1": [
+      {
+        "path": "rust/policy-predicates/src/claims_lib.rs",
+        "assertion_ids": ["predicate_BRANCH_CONSTITUTION_LAYERING_C1"]
+      },
+      {
+        "path": "rust/role-contract/src/topology.rs",
+        "assertion_ids": ["LAYER_PATHSPEC", "layer_files"]
+      },
+      {
+        "path": "rust/policy-selftest/src/tripwires.rs",
+        "assertion_ids": ["LAYER_EXCLUDE_PATHSPEC"]
+      },
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_branches.sh",
+        "assertion_ids": ["PATHS"]
+      }
+    ],
+    "BRANCH_CONSTITUTION_LAYERING.C2": [
+      {
+        "path": "rust/policy-predicates/src/claims_lib.rs",
+        "assertion_ids": ["predicate_BRANCH_CONSTITUTION_LAYERING_C2"]
+      },
+      {
+        "path": "rust/role-contract/src/topology.rs",
+        "assertion_ids": ["declared_topology", "HEADER_WINDOW", "read_layer_header"]
+      }
+    ],
+    "BRANCH_CONSTITUTION_LAYERING.C3": [
+      {
+        "path": "rust/policy-predicates/src/claims_text.rs",
+        "assertion_ids": ["predicate_BRANCH_CONSTITUTION_LAYERING_C3"]
+      },
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_branches.sh",
+        "assertion_ids": ["ALLOWLIST", "MIRROR_DIRS", "REPORT_ADD", "REPORT_CONFLICT"]
+      }
+    ],
+    "BRANCH_CONSTITUTION_LAYERING.C4": [
+      {
+        "path": "rust/policy-predicates/src/claims_selftest.rs",
+        "assertion_ids": ["predicate_BRANCH_CONSTITUTION_LAYERING_C4"]
+      },
+      {
+        "path": "rust/policy-selftest/src/tripwires.rs",
+        "assertion_ids": [
+          "TOPOLOGY_ONLY_VOCABULARY",
+          "TOPOLOGY_VOCABULARY_EXEMPTIONS",
+          "vocabulary_offenders",
+          "common_layer_prose"
+        ]
+      }
+    ],
+    "BRANCH_CONSTITUTION_LAYERING.C5": [
+      {
+        "path": "rust/policy-predicates/src/claims_selftest.rs",
+        "assertion_ids": ["predicate_BRANCH_CONSTITUTION_LAYERING_C5"]
+      },
+      {
+        "path": "rust/role-contract/src/topology.rs",
+        "assertion_ids": ["evaluate", "TOPOLOGIES"]
+      },
+      {
+        "path": "rust/policy-selftest/src/tripwires.rs",
+        "assertion_ids": ["topology_layer_parity"]
+      },
+      {
+        "path": "rust/policy-selftest/src/suite.rs",
+        "assertion_ids": ["topology_layer_parity_predicate"]
+      }
+    ],
+    "ENV_SECRET_KEY_LEDGER.C1": [
+      {
+        "path": "rust/role-contract/src/env_file_mode.rs",
+        "assertion_ids": ["observe", "narrow", "NARROWEST_ALLOWED_MODE", "ENV_FILE_REL"]
+      },
+      {
+        "path": "rust/role-contract/src/lib.rs",
+        "assertion_ids": ["sub_workspace_shared", "SUB_WORKSPACE_SHARED"]
+      },
+      {
+        "path": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
+        "assertion_ids": ["observe_sub_env_mode", "ENV_MODE_PROBE"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_hint.rs",
+        "assertion_ids": ["predicate_ENV_SECRET_KEY_LEDGER_C1"]
+      }
+    ],
+    "ENV_SECRET_KEY_LEDGER.C2": [
+      {
+        "path": "rust/role-contract/src/env_secret.rs",
+        "assertion_ids": ["HF_TOKEN_KEY", "hf_token_present"]
+      },
+      {
+        "path": "skills/hint-publisher/rust/src/tag.rs",
+        "assertion_ids": ["TOKEN_KEY", "TOKEN_ENV_FILE_REL", "read_push_token"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_tf.rs",
+        "assertion_ids": ["predicate_ENV_SECRET_KEY_LEDGER_C2"]
+      }
+    ],
+    "ENV_SECRET_KEY_LEDGER.C3": [
+      {
+        "path": "skills/hint-publisher/rust/src/branch.rs",
+        "assertion_ids": ["BRANCH_PUSH_TRANSPORTS", "_require_branch_push_ssh", "_require_branch_push_main", "branch_transition"]
+      },
+      {
+        "path": "skills/hint-publisher/rust/src/tag.rs",
+        "assertion_ids": ["read_push_token", "_remote_env"]
+      },
+      {
+        "path": "rust/policy-predicates/src/claims_hint.rs",
+        "assertion_ids": ["predicate_ENV_SECRET_KEY_LEDGER_C3"]
+      }
+    ]
+  }
+}

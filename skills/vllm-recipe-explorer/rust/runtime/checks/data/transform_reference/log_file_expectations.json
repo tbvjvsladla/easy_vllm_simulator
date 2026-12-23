@@ -1,0 +1,214 @@
+{
+  "cli-037": {
+    "original": {
+      "id": "cli-037",
+      "owner": "parse_vllm_log",
+      "kind": "exit",
+      "type": "SystemExit",
+      "message": "0",
+      "exception_chain": [
+        {
+          "type": "SystemExit",
+          "module": "builtins",
+          "message": "0",
+          "suppress_context": false,
+          "relation": null,
+          "code": 0
+        }
+      ],
+      "status": 0,
+      "trace": [
+        {
+          "event": "file_open",
+          "path": "@CASE@/vllm.log",
+          "args": [
+            "r"
+          ],
+          "kwargs": {
+            "encoding": "utf-8"
+          }
+        },
+        {
+          "event": "file_read",
+          "args": [],
+          "kwargs": {},
+          "path": "@CASE@/vllm.log"
+        },
+        {
+          "event": "file_read_return",
+          "text": "Model weights take 51.70GiB; non_torch_memory takes 0.34GiB; PyTorch activation peak memory takes 1.46GiB; the rest of the memory reserved for KV Cache is 28.00GiB.\r\ntotal_gpu_memory (95.00GiB) x gpu_memory_utilization (0.90) = 85.50GiB\r\nGPU KV cache size: 425,984 tokens\r\nMaximum concurrency for 32,768 tokens per request: 13.00x\r\nUsing FlashInfer backend\r\nThe current --gpu-memory-utilization=0.9200 is equivalent\r\nCUDA graph pool memory: 0.18 GiB (actual)\r\n"
+        }
+      ],
+      "globals_before": {
+        "_NUM": "([\\d,]+(?:\\.\\d+)?)",
+        "_GIB": "\\s*Gi?B"
+      },
+      "globals_after": {
+        "_NUM": "([\\d,]+(?:\\.\\d+)?)",
+        "_GIB": "\\s*Gi?B"
+      }
+    },
+    "exit_code": 0,
+    "stdout_hex": "7b0a202022776569676874735f676962223a2035312e372c0a2020226b765f63616368655f676962223a2032382e302c0a2020226b765f63616368655f746f6b656e73223a203432353938342c0a2020226d61785f636f6e63757272656e6379223a2031332e302c0a2020226e6f6e5f746f7263685f676962223a20302e33342c0a202022746f7263685f61637469766174696f6e5f7065616b5f676962223a20312e34362c0a202022746f74616c5f706f6f6c5f676962223a2038352e352c0a2020226e6f6e5f6b765f6f766572686561645f676962223a20352e3739393939393939393939393939372c0a202022676d755f747269616c223a20302e392c0a202022637564615f67726170685f676962223a20302e31382c0a202022617474656e74696f6e5f6261636b656e645f75736564223a2022466c617368496e666572222c0a2020227261775f6d617463686564223a207b0a2020202022776569676874735f676962223a2035312e372c0a20202020226e6f6e5f746f7263685f676962223a20302e33342c0a2020202022746f7263685f61637469766174696f6e5f7065616b5f676962223a20312e34362c0a20202020226b765f63616368655f676962223a2032382e302c0a2020202022746f74616c5f706f6f6c5f676962223a2038352e352c0a20202020226b765f63616368655f746f6b656e73223a203432353938342c0a20202020226d61785f636f6e63757272656e6379223a2031332e302c0a2020202022617474656e74696f6e5f6261636b656e645f75736564223a2022466c617368496e666572222c0a2020202022676d755f747269616c223a20302e392c0a2020202022637564615f67726170685f676962223a20302e31380a20207d0a7d0a",
+    "stderr_hex": ""
+  },
+  "cli-041": {
+    "original": {
+      "id": "cli-041",
+      "owner": "parse_vllm_log",
+      "kind": "exit",
+      "type": "SystemExit",
+      "message": "0",
+      "exception_chain": [
+        {
+          "type": "SystemExit",
+          "module": "builtins",
+          "message": "0",
+          "suppress_context": false,
+          "relation": null,
+          "code": 0
+        }
+      ],
+      "status": 0,
+      "trace": [
+        {
+          "event": "file_open",
+          "path": "@CASE@/vllm.log",
+          "args": [
+            "r"
+          ],
+          "kwargs": {
+            "encoding": "utf-8"
+          }
+        },
+        {
+          "event": "file_read",
+          "args": [],
+          "kwargs": {},
+          "path": "@CASE@/vllm.log"
+        },
+        {
+          "event": "file_read_return",
+          "text": "\udcff"
+        }
+      ],
+      "globals_before": {
+        "_NUM": "([\\d,]+(?:\\.\\d+)?)",
+        "_GIB": "\\s*Gi?B"
+      },
+      "globals_after": {
+        "_NUM": "([\\d,]+(?:\\.\\d+)?)",
+        "_GIB": "\\s*Gi?B"
+      }
+    },
+    "exit_code": 0,
+    "stdout_hex": "7b0a202022776569676874735f676962223a206e756c6c2c0a2020226b765f63616368655f676962223a206e756c6c2c0a2020226b765f63616368655f746f6b656e73223a206e756c6c2c0a2020226d61785f636f6e63757272656e6379223a206e756c6c2c0a2020226e6f6e5f746f7263685f676962223a206e756c6c2c0a202022746f7263685f61637469766174696f6e5f7065616b5f676962223a206e756c6c2c0a202022746f74616c5f706f6f6c5f676962223a206e756c6c2c0a2020226e6f6e5f6b765f6f766572686561645f676962223a206e756c6c2c0a202022676d755f747269616c223a206e756c6c2c0a202022637564615f67726170685f676962223a206e756c6c2c0a202022617474656e74696f6e5f6261636b656e645f75736564223a206e756c6c2c0a2020227261775f6d617463686564223a207b7d0a7d0a",
+    "stderr_hex": ""
+  },
+  "cli-046": {
+    "original": {
+      "id": "cli-046",
+      "owner": "parse_vllm_log",
+      "kind": "exit",
+      "type": "SystemExit",
+      "message": "0",
+      "exception_chain": [
+        {
+          "type": "SystemExit",
+          "module": "builtins",
+          "message": "0",
+          "suppress_context": false,
+          "relation": null,
+          "code": 0
+        }
+      ],
+      "status": 0,
+      "trace": [
+        {
+          "event": "file_open",
+          "path": "@CASE@/vllm.log",
+          "args": [
+            "r"
+          ],
+          "kwargs": {
+            "encoding": "utf-8"
+          }
+        },
+        {
+          "event": "file_read",
+          "args": [],
+          "kwargs": {},
+          "path": "@CASE@/vllm.log"
+        },
+        {
+          "event": "file_read_return",
+          "text": "Using \udcff backend\n"
+        }
+      ],
+      "globals_before": {
+        "_NUM": "([\\d,]+(?:\\.\\d+)?)",
+        "_GIB": "\\s*Gi?B"
+      },
+      "globals_after": {
+        "_NUM": "([\\d,]+(?:\\.\\d+)?)",
+        "_GIB": "\\s*Gi?B"
+      }
+    },
+    "exit_code": 0,
+    "stdout_hex": "7b0a202022776569676874735f676962223a206e756c6c2c0a2020226b765f63616368655f676962223a206e756c6c2c0a2020226b765f63616368655f746f6b656e73223a206e756c6c2c0a2020226d61785f636f6e63757272656e6379223a206e756c6c2c0a2020226e6f6e5f746f7263685f676962223a206e756c6c2c0a202022746f7263685f61637469766174696f6e5f7065616b5f676962223a206e756c6c2c0a202022746f74616c5f706f6f6c5f676962223a206e756c6c2c0a2020226e6f6e5f6b765f6f766572686561645f676962223a206e756c6c2c0a202022676d755f747269616c223a206e756c6c2c0a202022637564615f67726170685f676962223a206e756c6c2c0a202022617474656e74696f6e5f6261636b656e645f75736564223a2022ff222c0a2020227261775f6d617463686564223a207b0a2020202022617474656e74696f6e5f6261636b656e645f75736564223a2022ff220a20207d0a7d0a",
+    "stderr_hex": ""
+  },
+  "cli-049": {
+    "original": {
+      "id": "cli-049",
+      "owner": "parse_vllm_log",
+      "kind": "exit",
+      "type": "SystemExit",
+      "message": "0",
+      "exception_chain": [
+        {
+          "type": "SystemExit",
+          "module": "builtins",
+          "message": "0",
+          "suppress_context": false,
+          "relation": null,
+          "code": 0
+        }
+      ],
+      "status": 0,
+      "trace": [
+        {
+          "event": "file_open",
+          "path": "@CASE@/vllm.log",
+          "args": [
+            "r"
+          ],
+          "kwargs": {
+            "encoding": "utf-8"
+          }
+        },
+        {
+          "event": "file_read",
+          "args": [],
+          "kwargs": {},
+          "path": "@CASE@/vllm.log"
+        },
+        {
+          "event": "file_read_return",
+          "text": "Using A\rB backend\r\n"
+        }
+      ],
+      "globals_before": {
+        "_NUM": "([\\d,]+(?:\\.\\d+)?)",
+        "_GIB": "\\s*Gi?B"
+      },
+      "globals_after": {
+        "_NUM": "([\\d,]+(?:\\.\\d+)?)",
+        "_GIB": "\\s*Gi?B"
+      }
+    },
+    "exit_code": 0,
+    "stdout_hex": "7b0a202022776569676874735f676962223a206e756c6c2c0a2020226b765f63616368655f676962223a206e756c6c2c0a2020226b765f63616368655f746f6b656e73223a206e756c6c2c0a2020226d61785f636f6e63757272656e6379223a206e756c6c2c0a2020226e6f6e5f746f7263685f676962223a206e756c6c2c0a202022746f7263685f61637469766174696f6e5f7065616b5f676962223a206e756c6c2c0a202022746f74616c5f706f6f6c5f676962223a206e756c6c2c0a2020226e6f6e5f6b765f6f766572686561645f676962223a206e756c6c2c0a202022676d755f747269616c223a206e756c6c2c0a202022637564615f67726170685f676962223a206e756c6c2c0a202022617474656e74696f6e5f6261636b656e645f75736564223a2022415c7242222c0a2020227261775f6d617463686564223a207b0a2020202022617474656e74696f6e5f6261636b656e645f75736564223a2022415c7242220a20207d0a7d0a",
+    "stderr_hex": ""
+  }
+}

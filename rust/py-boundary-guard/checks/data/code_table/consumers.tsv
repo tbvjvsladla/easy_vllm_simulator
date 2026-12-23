@@ -1,0 +1,4 @@
+bin	consumer	reads
+fx_bin	fx/scripts/tool.sh	exit:0/4|nonzero,stdout-json:status
+fx_bin	fx/scripts/tool.sh	exit:EXIT_FOUR named constant
+tool.sh	fx/web/cli.ts	exit:0/3/5/other

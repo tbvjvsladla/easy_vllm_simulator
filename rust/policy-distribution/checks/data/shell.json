@@ -1,0 +1,96 @@
+{
+  "orders": [
+    {
+      "text": "S a b c E a",
+      "marker": "S",
+      "end": "E",
+      "tokens": [
+        "a",
+        "b"
+      ],
+      "value": {
+        "ok": true,
+        "reason": null
+      }
+    },
+    {
+      "text": "S a b c E a",
+      "marker": "S",
+      "end": "E",
+      "tokens": [
+        "b",
+        "a"
+      ],
+      "value": {
+        "ok": false,
+        "reason": "token_out_of_order",
+        "missing": "a"
+      }
+    },
+    {
+      "text": "S a b c E a",
+      "marker": "S",
+      "end": "E",
+      "tokens": [
+        "z"
+      ],
+      "value": {
+        "ok": false,
+        "reason": "token_absent",
+        "missing": "z"
+      }
+    },
+    {
+      "text": "S a b c E a",
+      "marker": "Q",
+      "end": "E",
+      "tokens": [
+        "a"
+      ],
+      "value": {
+        "ok": false,
+        "reason": "start_anchor_missing",
+        "missing": "Q"
+      }
+    },
+    {
+      "text": "S a b c E a",
+      "marker": "S",
+      "end": "Q",
+      "tokens": [
+        "a"
+      ],
+      "value": {
+        "ok": false,
+        "reason": "end_anchor_missing",
+        "missing": "Q"
+      }
+    },
+    {
+      "text": "S a b c E a",
+      "marker": "S",
+      "end": "E",
+      "tokens": [
+        "S",
+        "a"
+      ],
+      "value": {
+        "ok": true,
+        "reason": null
+      }
+    },
+    {
+      "text": "S a b c E a",
+      "marker": "a",
+      "end": "E",
+      "tokens": [
+        "b",
+        "c"
+      ],
+      "value": {
+        "ok": true,
+        "reason": null
+      }
+    }
+  ]
+}

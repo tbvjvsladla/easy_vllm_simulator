@@ -1,7 +1,7 @@
 # testlog/ — 검증 로그 (검증 **결과·증거**)
 
 > 이 `example.md`는 **추적되는 스켈레톤**이다(폴더 구조 + 작성 규칙 배포용). 실제 검증 로그는
-> 이 폴더에 추가하되 **git 추적 대상이 아니다**(gitignore — 브랜치 간 persist·통합). 작성 규칙 정본: `.claude/rules/docs.md`.
+> 이 폴더에 추가하되 **git 추적 대상이 아니다**(gitignore — 브랜치 간 persist·통합). 작성 규칙 정본: `rules/docs.md`.
 
 ## 역할
 - 빌드/스모크/실험의 **증거와 판정**("동작을 확인했나").
@@ -27,4 +27,4 @@ docs/testlog/testlog_<YYMMDDHH>[_<MM>_<SS>]_<주제>.md
 - `_MM_SS`: 같은 `YYMMDDHH`(같은 type)에 충돌 시에만 분·초 접미(구 `_seq_` 표기는 폐지됨).
 - `주제`: 한국어, 밑줄(`_`) 구분, 버전·대상 포함 권장.
 - 예: `testlog_26060814_멀티노드_소스빌드_vLLM0.22.1_검증.md`
-- 명명 SSOT(결정론 헬퍼): `.claude/skills/wiki-desk/rust/src/doc_naming.rs`(Rust 런처 `.claude/policies/runtime/doc_naming.sh`)(`dated_doc_basename` — 헌법 runtime의 `evidence_publisher.sh`가 소비).
+- 명명 SSOT(결정론 헬퍼): `skills/wiki-desk/rust/src/doc_naming.rs`(Rust 런처 `policies/runtime/doc_naming.sh`)(`dated_doc_basename` — 헌법 runtime의 `evidence_publisher.sh`가 소비).

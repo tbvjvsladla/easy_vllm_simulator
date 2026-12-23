@@ -1,0 +1,2 @@
+family	example_codes	count	emitted_as	status	conflict
+FX_*	FX_ONE;FX_TWO	2	stderr	deny	-
