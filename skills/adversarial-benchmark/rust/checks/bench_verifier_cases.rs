@@ -27,7 +27,7 @@ const SWEEP_META: &str = env!("CARGO_BIN_EXE_selftest_sweep_meta");
 
 const SCRIPTS: &str = "skills/adversarial-benchmark/scripts";
 const RELEASE: &str = "skills/adversarial-benchmark/rust/target/release";
-const READER: &str = hintlib::core::REL_RENDER_BENCH_SECTION;
+const READER: &str = "skills/adversarial-benchmark/scripts/render_bench_section.sh";
 
 /// The deployed tree the files are read from (the same default as the other checks).
 fn canonical_root() -> PathBuf {
@@ -158,7 +158,6 @@ fn private_tree(scratch: &Scratch) -> PathBuf {
     for relative in [
         "policies",
         "schemas",
-        "skills/hint-publisher",
         "skills/terraforming_node",
         "skills/wiki-desk",
         "skills/adversarial-benchmark/scripts",

@@ -10,7 +10,7 @@
 //!
 //! Real owners the checks reach: the deployed shell scripts and Rust programs inside the sandbox (judge, repeat axis,
 //! parse, classify, report, publish, preset, broad search, campaign writer); the actual conformance program of the
-//! installed tree (case G); and the hint reader (case N4), the hint-publisher Rust library `hintlib::render_bench_section`
+//! installed tree (case G); and the hint reader (case N4), the Rust module `render_bench_section`
 //! (see [`crate::owner_bridge`]); an `Exception` of its parse is a failed check whose detail is the exception text, as in
 //! the original. No Python is started.
 //!
@@ -572,7 +572,7 @@ impl Program<'_, '_> {
     /// The late import and parse of the hint reader: `(ok, str(parsed or exception))`. An `Exception` of the reader is
     /// the check's failure; what is not an `Exception` (`SystemExit`, the transport itself) ends the program.
     fn hint_reader_view(&mut self, markdown: &str) -> Result<(bool, String), Raised> {
-        // The reader is the hint-publisher Rust library (`hintlib::render_bench_section`); no interpreter is started.
+        // The reader is `render_bench_section` of this crate; no interpreter is started.
         let mut owners = OwnerBridge::start();
         let outcome = owners.parse_sweep_report(self.checks.console(), markdown);
         // A value that cannot be carried over is fatal; only an exception the reader raised reaches the match below.

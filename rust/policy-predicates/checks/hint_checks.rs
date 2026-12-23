@@ -1,16 +1,12 @@
 //! Scenario checks of the hint-publisher clauses (HINT_TAG_ACTIVATION_GATE.C1-C6, LAST_GOOD_ROLLBACK_ANCHOR.C3) and of the two
 //! ENV_SECRET_KEY_LEDGER clauses this module's predicates own (C1, C3). Nothing here runs Python.
 //!   * the real tree: every one of the nine clauses passes;
-//!   * the Rust source lexer reads literals/calls/functions the way the source checks need (comments never count);
-//!   * the O6 call-graph judge is green on a guarded source and RED on the three regressions the original guards
-//!     against (approval moved below the side effect, approval deleted, entry point without approval);
 //!   * negative controls: each mutation below, applied to a copy of the tracked tree, fails the targeted clause with
 //!     exactly the expected failure (every occurrence of the anchor replaced; an exact message, or a stated prefix where the message lists findings).
 //!
 //! One sequential test: the predicates read the repository root from `POLICY_PREDICATES_REPO` and the hint sandbox
 //! scopes the process environment.
 use policy_predicates::claims::{self, Impl};
-use policy_predicates::claims_hint as h;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -93,47 +89,27 @@ fn scratch(tag: &str) -> PathBuf {
     }
 }
 
-/// (id, file, old, new, clause, expected failure, exact?)
+/// (id, file, old, new, clause, expected failure prefix)
 const MUTATIONS: &[(&str, &str, &str, &str, &str, &str, bool)] = &[
-    ("H01-drafts-not-ignored", ".gitignore", "hints/.drafts/", "hints/.drafts-moved/", "HINT_TAG_ACTIVATION_GATE.C1",
-     "PredicateFailure: the scaffold staging dir must be gitignored (never at HEAD)", true),
-    ("H02-tag-cleanup-strip", "skills/hint-publisher/rust/src/tag.rs", "\"tag\", \"-a\", \"--no-sign\", \"--cleanup=verbatim\",",
-     "\"tag\", \"-a\", \"--no-sign\",", "HINT_TAG_ACTIVATION_GATE.C1",
-     "PredicateFailure: the tag message must be kept verbatim (2026-08-20 `## ` loss)", true),
-    ("H03-tag-second-call-site", "skills/hint-publisher/rust/src/tag.rs", "pub fn _rollback_created_tag(",
-     "pub fn _second_tag(repo: &Path) -> HR<()> { core::git(repo, &[\"tag\", \"-a\", \"x\"]).map(|_| ()) }\npub fn _rollback_created_tag(",
-     "HINT_TAG_ACTIVATION_GATE.C1", "PredicateFailure: exactly one production `git tag -a` call site must create hint tags:", false),
-    ("H04-banner-removed", "skills/hint-publisher/templates/00-hint.prompt.md", "이 자료는 **지도이지 정답이 아니다.**",
-     "이 자료는 지도다.", "HINT_TAG_ACTIVATION_GATE.C3",
-     "PredicateFailure: 00-hint template must carry the banner outside every PROMPT block/comment: '이 자료는 **지도이지 정답이 아니다.**'", true),
-    ("H05-sync-carries-catalog", "skills/upstream-version-watch/scripts/sync_to_sub.sh", "sub_dirty() {",
-     "# carries HINTS.md\nsub_dirty() {", "HINT_TAG_ACTIVATION_GATE.C4",
+    ("H01-tag-cleanup-strip", "skills/hint-publisher/rust/src/tag.rs", "\"--cleanup=verbatim\",", "", "HINT_TAG_ACTIVATION_GATE.C1",
+     "PredicateFailure: a hint tag must be annotated and keep its message verbatim", true),
+    ("H02-blocked-draft-published", "skills/hint-publisher/rust/src/tag.rs", "!report.blocked.is_empty()", "false", "HINT_TAG_ACTIVATION_GATE.C2",
+     "PredicateFailure: a blocked draft must stop before the tag is created", true),
+    ("H03-guidance-removed", "skills/hint-publisher/rust/src/payload.rs", "정답이 아니므로", "그대로 실행하고", "HINT_TAG_ACTIVATION_GATE.C3",
+     "PredicateFailure: every payload README must say it is not the answer", false),
+    ("H04-sync-carries-catalog", SYNC, "sub_dirty() {", "# carries HINTS.md\nsub_dirty() {", "HINT_TAG_ACTIVATION_GATE.C4",
      "PredicateFailure: sync_to_sub.sh must never carry the catalog or a role marker of its own -- delivery is the render staging", true),
-    ("H06-engine-names-relay", "skills/hint-publisher/rust/src/tag.rs", "pub fn _rollback_created_tag(",
-     "pub const _RELAY: &str = \"relay.py\";\npub fn _rollback_created_tag(", "HINT_TAG_ACTIVATION_GATE.C4",
-     "PredicateFailure: skills/hint-publisher/rust/src/tag.rs must never reference sub delivery/A2A tooling ('relay.py')", true),
-    ("H07-engine-ssh-argv", "skills/hint-publisher/rust/src/tag.rs", "pub fn _rollback_created_tag(",
-     "pub fn _ssh_argv() -> [&'static str; 2] { [\"ssh\", \"host\"] }\npub fn _rollback_created_tag(", "HINT_TAG_ACTIVATION_GATE.C4",
-     "PredicateFailure: skills/hint-publisher/rust/src/tag.rs must never build a remote-shell argv ('ssh') -- publication is local", true),
-    ("H08-verify-scans-last-good", "skills/hint-publisher/rust/src/tag.rs",
-     "pub fn verify_local(repo: &Path, tag: &str, lint_fn: Option<LintFn<'_>>, infos: Option<&mut Vec<J>>, source_repo: Option<&Path>) -> HR<Vec<String>> {",
-     "pub fn verify_local(repo: &Path, tag: &str, lint_fn: Option<LintFn<'_>>, infos: Option<&mut Vec<J>>, source_repo: Option<&Path>) -> HR<Vec<String>> {\n    // origin last-good scan",
-     "HINT_TAG_ACTIVATION_GATE.C5", "PredicateFailure: verify must not re-introduce an origin-side last-good-* scan (F-6c)", true),
-    ("H09-push-widening", "skills/hint-publisher/rust/src/tag.rs", "    let mut args: Vec<&str> = vec![\"push\"];",
-     "    let mut args: Vec<&str> = vec![\"push\", \"--follow-tags\"];", "HINT_TAG_ACTIVATION_GATE.C5",
-     "PredicateFailure: git_push_authenticated must never carry the widening argument '--follow-tags'", true),
-    ("H10-approval-deleted", "skills/hint-publisher/rust/src/cli/ops.rs",
-     "let ap = evidence::approval_for(repo, &sel[\"campaign\"], &sel[\"cell\"], &sel[\"node\"])?;",
-     "let ap = evidence::approval_lookup(repo, &sel[\"campaign\"], &sel[\"cell\"], &sel[\"node\"])?;", "HINT_TAG_ACTIVATION_GATE.C6",
-     "PredicateFailure: hint.sh must consult the recorded Y/N (evidence.approval_for) before any branch/tag/push side effect:", false),
-    ("H11-skill-rule-dropped", "skills/hint-publisher/SKILL.md", "무인 자동 태깅 ✗", "무인 자동 태깅 가능", "HINT_TAG_ACTIVATION_GATE.C6",
-     "PredicateFailure: skills/hint-publisher/SKILL.md must state the activation rule: '무인 자동 태깅 ✗'", true),
-    ("H12-remote-defaulted", "skills/hint-publisher/rust/src/tag.rs", "pub fn remote_tag_object(repo: &Path, remote: &str, tag: &str)",
-     "pub fn remote_tag_object(repo: &Path, remote: Option<&str>, tag: &str)", "LAST_GOOD_ROLLBACK_ANCHOR.C3",
-     "PredicateFailure: hintlib.tag.remote_tag_object must not default the remote -- the operator names it", true),
-    ("H13-catalog-hardcodes-url", "skills/hint-publisher/rust/src/catalog.rs", "pub fn ", "// see https://github.com/x/y\npub fn ",
+    ("H05-engine-names-relay", "skills/hint-publisher/rust/src/tag.rs", "fn create_tag(",
+     "pub const _RELAY: &str = \"relay.py\";\nfn create_tag(", "HINT_TAG_ACTIVATION_GATE.C4",
+     "PredicateFailure: skills/hint-publisher/rust/src/tag.rs must never run a remote shell or call sub delivery tooling (relay.py)", true),
+    ("H06-push-widening", "skills/hint-publisher/rust/src/tag.rs", "\"--no-follow-tags\",", "\"--no-follow-tags\", \"--follow-tags\",",
+     "HINT_TAG_ACTIVATION_GATE.C5", "PredicateFailure: skills/hint-publisher/rust/src/tag.rs must never widen or force a push", false),
+    ("H07-empty-approval", "skills/hint-publisher/rust/src/tag.rs", "Approval::Said(words) if words.trim().is_empty()",
+     "Approval::Said(words) if words.is_empty()", "HINT_TAG_ACTIVATION_GATE.C6",
+     "PredicateFailure: the approval (the user's words or a campaign list) must be judged before a tag is created", true),
+    ("H08-engine-hardcodes-url", "skills/hint-publisher/rust/src/catalog.rs", "pub fn derive(", "// see https://github.com/x/y\npub fn derive(",
      "LAST_GOOD_ROLLBACK_ANCHOR.C3", "PredicateFailure: skills/hint-publisher/rust/src/catalog.rs must not hardcode a project remote URL", true),
-    ("H14-origin-url-filled", "manifest.template.yaml", "origin_url: \"\"", "origin_url: \"git@example.invalid:x/y.git\"",
+    ("H09-origin-url-filled", "manifest.template.yaml", "origin_url: \"\"", "origin_url: \"git@example.invalid:x/y.git\"",
      "LAST_GOOD_ROLLBACK_ANCHOR.C3", "PredicateFailure: origin_url must default empty (user-supplied)", true),
     // plan_26112012 M1-② (h90-h92): judged after the delivery, strictly, never on a ray-worker, exit only after the close.
     ("H15-push-transport-exit-in-transaction", SYNC, "        PUSH_TRANSPORT_BLOCKED+=(\"$t\")\n",
@@ -150,7 +126,7 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str, bool)] = &[
      "HINT_TAG_ACTIVATION_GATE.C4",
      "PredicateFailure: the M1-② block must end the sync only after finalize_remote_transactions, so the delivered content stays", true),
     // plan_26112012 #4 (K1): envs/.env is never delivered, its correction never opens the file, the main sync only observes; the PAT
-    // is read for an https transport only, the hint branch code never names it, and the branch-transition judges before it acts.
+    // is read for an https transport only.
     ("K01-sync-corrects-sub-env", SYNC, "    echo \"[sync] env-mode($t): $v\"\n}",
      "    echo \"[sync] env-mode($t): $v\"\n    sub_run \"chmod 600 envs/.env\" </dev/null\n}", "ENV_SECRET_KEY_LEDGER.C1",
      "PredicateFailure: the main sync must only observe and record the sub's envs/.env mode (no chmod, never blocking)", true),
@@ -159,67 +135,14 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str, bool)] = &[
     ("K03-correction-reads-env", "rust/role-contract/src/env_file_mode.rs", "pub fn observe(workspace: &Path) -> EnvFileState {\n",
      "pub fn observe(workspace: &Path) -> EnvFileState {\n    let _ = std::fs::read(workspace.join(ENV_FILE_REL));\n", "ENV_SECRET_KEY_LEDGER.C1",
      "PredicateFailure: the envs/.env correction must never open, write or print the file (fs::read)", true),
-    ("K04-transition-judges-late", "skills/hint-publisher/rust/src/branch.rs", "    _require_branch_push_ssh(repo, remote)?;\n", "",
-     "ENV_SECRET_KEY_LEDGER.C3", "PredicateFailure: the branch-transition must judge ssh-only and main-only before any remote query or push", true),
-    ("K05-token-for-every-transport", "skills/hint-publisher/rust/src/tag.rs",
-     "let token = if ts.iter().any(|t| t == \"https\") { read_push_token(repo, &J::Null)? } else { None };",
-     "let token = read_push_token(repo, &J::Null)?;", "ENV_SECRET_KEY_LEDGER.C3",
-     "PredicateFailure: the PAT (GITHUB_TOKEN) must be read only for an https transport (tag::_remote_env)", true),
-    ("K06-branch-names-token", "skills/hint-publisher/rust/src/branch.rs", "pub fn _require_branch_push_main(repo: &Path) -> HR<()> {\n",
-     "pub fn _require_branch_push_main(repo: &Path) -> HR<()> {\n    let _ = crate::tag::read_push_token(repo, &J::Null);\n",
-     "ENV_SECRET_KEY_LEDGER.C3", "PredicateFailure: the hint branch code must never name the PAT path (read_push_token)", true),
+    ("K04-token-for-every-transport", "skills/hint-publisher/rust/src/git.rs", "if https {", "if true {", "ENV_SECRET_KEY_LEDGER.C3",
+     "PredicateFailure: the PAT (GITHUB_TOKEN) must be read only for an https transport (git.rs)", true),
 ];
 
 const SYNC: &str = "skills/upstream-version-watch/scripts/sync_to_sub.sh";
 
-fn lexer_checks() {
-    let src = "/// doc \"relay.py\"\nfn a() { let x = [\"ssh\", r#\"raw\"#]; b(1); m!(c(2)); /* \"hidden\" */ 'x'; }\nfn d<'a>(remote: &'a str, n: Option<&str>) {}\n";
-    let toks = h::lex(src);
-    let strs: Vec<String> = toks
-        .iter()
-        .filter(|t| t.k == h::Tk::Str)
-        .map(|t| t.s.clone())
-        .collect();
-    assert_eq!(
-        strs,
-        vec!["ssh".to_string(), "raw".to_string()],
-        "comments never count; raw strings decode"
-    );
-    let fns = h::functions(&toks);
-    assert_eq!(
-        fns.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
-        vec!["a", "d"]
-    );
-}
-
-fn order_checks() {
-    let guarded = "fn cmd_continue() { _approval();\n    finish();\n    }\nfn _approval() { evidence::approval_for();\n    }\nfn finish() { branch::commit_payload();\n    tag::seal();\n    }\nfn main() { cmd_continue();\n    }\n";
-    assert!(
-        h::approval_order_problems(&[guarded.to_string()]).is_empty(),
-        "a guarded CLI is green"
-    );
-    let moved = "fn cmd_continue() { finish();\n    _approval();\n    }\nfn _approval() { evidence::approval_for();\n    }\nfn finish() { branch::commit_payload();\n    tag::seal();\n    }\nfn main() { cmd_continue();\n    }\n";
-    assert!(
-        !h::approval_order_problems(&[moved.to_string()]).is_empty(),
-        "approval below the side effect is RED"
-    );
-    let deleted = "fn cmd_continue() { finish();\n    }\nfn finish() { branch::commit_payload();\n    tag::seal();\n    }\nfn main() { cmd_continue();\n    }\n";
-    assert!(
-        !h::approval_order_problems(&[deleted.to_string()]).is_empty(),
-        "approval deleted is RED"
-    );
-    let entry = "fn cmd_continue() { _approval();\n    finish();\n    }\nfn _approval() { evidence::approval_for();\n    }\nfn finish() { branch::commit_payload();\n    tag::seal();\n    }\nfn cmd_other() { tag::seal();\n    }\nfn main() { cmd_continue();\n    }\n";
-    let p = h::approval_order_problems(&[entry.to_string()]);
-    assert!(
-        p.iter().any(|x| x.starts_with("cmd_other: an entry point")),
-        "an ungated entry point is RED: {p:?}"
-    );
-}
-
 #[test]
 fn hint_clauses() {
-    lexer_checks();
-    order_checks();
     std::env::set_var("POLICY_PREDICATES_REPO", repo());
     for c in CLAUSES {
         assert_eq!(run_clause(c), None, "{c} passes on the real tree");

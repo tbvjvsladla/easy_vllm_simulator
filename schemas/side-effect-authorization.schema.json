@@ -60,40 +60,7 @@
       "enum": ["experimental", "promotion", null]
     },
     "action": {
-      "description": "Echo of --action. null only when a CLI usage error occurred before --action could even be parsed. hint_* values gate the hint-publisher single CLI's (skills/hint-publisher/scripts/hint.py, HINT_ACTION_FOR_CMD) side-effecting or evidence-validating commands: continue (hint-branch payload commit + tag seal) = hint_finalize, verify (this one tag, before push) = hint_verify, push (exact refspec of this one tag) = hint_push. publish/lint/excerpt/name/catalog and the read-only match are not actions of their own (publish only asks the hint_finalize answer in advance, before any scaffold); the read-only match stays ungated and gitless. hint_create/hint_reindex/hint_reverify were removed on 2026-09-22 (plan_26092119 X4) with the retired hint_tag.py subcommands.",
-      "type": ["string", "null"],
-      "enum": [
-        "sync_to_sub", "sync_branches",
-        "hint_finalize", "hint_verify", "hint_push",
-        null
-      ]
-    },
-    "task_class": {
-      "description": "Echo of the input manifest's task_class, when it could be determined (absent/malformed manifests may leave this null).",
-      "type": ["string", "null"]
-    },
-    "authorization_state": {
-      "type": ["string", "null"],
-      "enum": ["execution-approved", "promotion-ready", null]
-    },
-    "allowed": { "type": "boolean" },
-    "reason_codes": {
-      "description": "Deterministic, sorted (lexicographic) list of stable machine-readable codes. Never contains prose.",
-      "type": "array",
-      "items": { "type": "string" }
-    },
-    "messages": {
-      "description": "Human-readable prose, one entry per reason_code, keyed by code.",
-      "type": "object",
-      "additionalProperties": { "type": "string" }
-    },
-    "propagation_scope": {
-      "description": "Validated scope from the exact work-manifest bytes read by a successful sync_to_sub authorization; null for all other outcomes.",
-      "type": ["object", "null"]
-    },
-    "identity": {
-      "type": ["object", "null"],
-      "description": "Echo of the input manifest's identity block (experimental mode) or the underlying verify evaluation's identity echo (promotion mode)."
+      "description": "Echo of --action. null only when a CLI usage error occurred before --action could even be parsed. hint_* values are kept for recorded authorizations; the current hint publisher does not call the completion gate."
     },
     "exit_code": {
       "description": "Mirrors the process exit code actually used (0=allowed, 1=policy-block/valid-but-not-approved, 2=invalid-input).",

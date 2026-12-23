@@ -173,16 +173,15 @@ campaigns writer(`--phase-set`·`--cell-set`·`--evidence-add`)는 **no-op** 이
   (`self_role=sub`)에는 적지 않는다 — 승인을 적는 자리는 메인 선언 하나다. single 서브 셀이면 메인에서 `--node <그 서브>`
   로 적고, 파생 선언(`--emit-slice <그 서브>`)이 그 노드 몫 항목만 승인째 운반한다(메인·다른 노드 몫은 잘린다 ·
   멀티 Ray 워커 서브는 운반 ✗ · 판정 = `node_role_contract.sub_self_publishes` · 2026-10-11 plan_26101104).
-- **판정**: 검증 `hint_target_reasons` 는 `skills/adversarial-benchmark/rust/src/campaign_validator.rs`(검증기 `campaign_template_validator.sh`)이고,
-  읽기는 hint 발행기 `skills/hint-publisher/rust/src/evidence/e4.rs` 의 `approval_for` 가 같은 판정의 사본(`v_hint_target_reasons`·옛 `hint_approval_for` 의
-  사본 `v_hint_approval_for` — 같은 이름의 함수는 검증기 crate 에 없다)으로 한다. 셀은 배정의 부분집합(배정의 노드가 승인의 노드) · 세 승인 필드 모두 비-빈 · `<<FILL>>` 금지 · 시각은
-  주입 모양. writer 는 쓰기 전에 같은 판정을 부르므로 검증기가 거부할 선언을 만들지 않는다.
-- **읽는 눈**: hint 발행기 `continue` 가 봉인·push **전에** 이 셀의 승인을 찾는다. 없으면 멈추고(사람 Y/N 을 받아
-  전사하라), 있으면 그 전사를 봉인 페이로드에 복사한다. 결함이 하나라도 있으면 어떤 승인도 읽지 않는다(fail-closed).
+- **판정**: 검증 `hint_target_reasons` 는 `skills/adversarial-benchmark/rust/src/campaign_validator.rs`(검증기 `campaign_template_validator.sh`)가 한다.
+  셀은 배정의 부분집합(배정의 노드가 승인의 노드) · 세 승인 필드 모두 비-빈 · `<<FILL>>` 금지 · 시각은 주입 모양. writer 는 쓰기 전에
+  같은 판정을 부르므로 검증기가 거부할 선언을 만들지 않는다.
+- **읽는 눈**: `hint.sh push <초안> --campaign <id> --cell <셀>` 이 태그를 만들기 **전에** 이 셀의 승인을 찾는다
+  (`skills/hint-publisher/rust/src/tag.rs` 의 `check_campaign`). 없으면 멈춘다(사용자에게 묻는다).
 - **폐기한 것**: `arch` 키(D8 — 태그 이름은 발행 도구가 전량 파생하므로 손으로 적은 arch 는 파생 가능한 값의 손사본이다.
   그 검사 때문에 검증기가 발행기 모듈을 적재하던 결합도 함께 걷었다) · `cells: []` = "그 노드의 전 셀" 해석(사전승인에서
   빈 목록은 백지 승인이 된다 — 이제 1개 이상 명시 열거).
-- `approved_by` 는 봉인 시 발행 페이로드로 복사된다 — 사람 이름·연락처 대신 역할로 적는다(예: `사용자(발화 전사) — "…"`).
+- `approved_by` 는 사람 이름·연락처 대신 역할로 적는다(예: `사용자(발화 전사) — "…"`).
 
 ## 구조
 

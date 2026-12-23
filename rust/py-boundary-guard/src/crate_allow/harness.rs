@@ -69,7 +69,7 @@ pub const HARNESS_CRATES: [(&str, &str, &str); 15] = [
     (
         "skills/hint-publisher/rust/Cargo.toml",
         "hint-publisher",
-        "0.1.0",
+        "0.2.0",
     ),
     (
         "skills/terraforming_node/rust/Cargo.toml",

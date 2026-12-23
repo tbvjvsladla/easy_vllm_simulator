@@ -47,7 +47,11 @@ fn spans(idx: usize, text: &[char]) -> R<Vec<(usize, usize)>> {
         return serve(format!("PII 패턴 {name} 이 정본에 없다"));
     };
     let s: String = text.iter().collect();
-    let bytes = re.try_find_spans(&s).map_err(|e| Err::Serve(format!("PII 스캔 불가: {e}")))?;
+    let bytes = re
+        .find_iter(&s)
+        .map(|found| found.map(|m| (m.start(), m.end())))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Err::Serve(format!("PII 스캔 불가: {e}")))?;
     // byte offset -> code point index (the offsets fall on char boundaries)
     let mut at = Vec::with_capacity(text.len() + 1);
     for (b, _) in s.char_indices() {
@@ -85,10 +89,10 @@ pub fn load_pii_terms(repo: &Path) -> R<Option<Vec<String>>> {
         return Ok(None);
     }
     if !p.is_file() {
-        return serve(format!("HINT_PII_TERMS_UNREADABLE: {REL_PII_TERMS} 가 파일이 아니다"));
+        return serve(format!("PII_LITERALS_UNREADABLE: {REL_PII_TERMS} 가 파일이 아니다"));
     }
-    let raw = std::fs::read(&p).map_err(|e| Err::Serve(format!("HINT_PII_TERMS_UNREADABLE: {REL_PII_TERMS} 를 읽을 수 없다: {e}")))?;
-    let raw = String::from_utf8(raw).map_err(|_| Err::Serve(format!("HINT_PII_TERMS_UNREADABLE: {REL_PII_TERMS} 를 읽을 수 없다: UnicodeDecodeError")))?;
+    let raw = std::fs::read(&p).map_err(|e| Err::Serve(format!("PII_LITERALS_UNREADABLE: {REL_PII_TERMS} 를 읽을 수 없다: {e}")))?;
+    let raw = String::from_utf8(raw).map_err(|_| Err::Serve(format!("PII_LITERALS_UNREADABLE: {REL_PII_TERMS} 를 읽을 수 없다: UnicodeDecodeError")))?;
     let mut terms = Vec::new();
     for line in py_splitlines(&raw) {
         let s = line.trim();
@@ -170,14 +174,22 @@ fn is_ipv4(v: &str) -> bool {
     p.len() == 4 && p.iter().all(|o| (1..=3).contains(&o.len()) && o.bytes().all(|b| b.is_ascii_digit()) && o.parse::<u32>().is_ok_and(|n| n <= 255))
 }
 
-/// `GENERIC_PII["private-ipv4"].fullmatch(v)` for a string that is already a dotted quad (the canonical pattern, not a hand copy).
-fn is_private_ipv4(v: &str) -> bool {
-    generic_pii("private-ipv4").is_some_and(|re| re.is_full(v))
+/// Whether the whole of `v` is one match of the canonical pattern `name`.
+fn generic_full_match(name: &str, v: &str) -> bool {
+    generic_pii(name).is_some_and(|re| {
+        fancy_regex::Regex::new(&format!(r"\A(?:{})\z", re.as_str()))
+            .is_ok_and(|whole| whole.is_match(v).unwrap_or(false))
+    })
 }
 
-/// `GENERIC_PII["spark-host"].fullmatch(v)` (the canonical pattern).
+/// `GENERIC_PII["private-ipv4"].fullmatch(v)` for a string that is already a dotted quad.
+fn is_private_ipv4(v: &str) -> bool {
+    generic_full_match("private-ipv4", v)
+}
+
+/// `GENERIC_PII["spark-host"].fullmatch(v)`.
 fn is_spark_host(v: &str) -> bool {
-    generic_pii("spark-host").is_some_and(|re| re.is_full(v))
+    generic_full_match("spark-host", v)
 }
 
 fn is_host_key(key: &str) -> bool {

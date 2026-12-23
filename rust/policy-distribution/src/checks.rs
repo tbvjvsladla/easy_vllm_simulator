@@ -62,7 +62,7 @@ pub const LOCAL_REPLACEMENTS: [&str; 17] = [
     "skills/upstream-version-watch/scripts/smoke_clone.sh",
     "skills/upstream-version-watch/scripts/sync_branches.sh",
     "skills/terraforming_node/scripts/host_safety/systemd/easy-vllm-memwatch.service",
-    "skills/hint-publisher/templates/00-hint.prompt.md",
+    "skills/hint-publisher/templates/hint-branch-README.md",
 ];
 pub const SUB_TOMBSTONES: [&str; 9] = [
     "rules/references.md",
@@ -103,7 +103,6 @@ pub const ANTIPATTERN_SCAN_LAUNCHER: &str = "policies/runtime/antipattern_scan.s
 pub const CONSTITUTION_LINT_LAUNCHER: &str = "policies/runtime/constitution_lint.sh";
 pub const DOC_NAMING_LAUNCHER: &str = "policies/runtime/doc_naming.sh";
 pub const CLAIM_PREDICATES_LAUNCHER: &str = "claim_predicates.sh";
-pub const HINT_LAUNCHER: &str = "skills/hint-publisher/scripts/hint.sh";
 
 fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|s| s.to_string()).collect()
@@ -747,11 +746,7 @@ fn gitless_hint_match_checks(repo: &Path) -> Vec<Value> {
         field(probe, "arch").unwrap(),
         field(probe, "tag").unwrap(),
     );
-    let skill_dir = root.join(skill).to_string_lossy().into_owned();
-    let gitless = [
-        ("PATH", "/nonexistent"),
-        ("HINT_SKILL_DIR", skill_dir.as_str()),
-    ];
+    let gitless = [("PATH", "/nonexistent")];
     let cli = vec![
         root.join(format!("{skill}/rust/target/release/hint"))
             .to_string_lossy()
@@ -1265,7 +1260,7 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
     ]));
 
     let node_identity_keys = ["MASTER_HOST_IP", "SLAVE_HOST_IP", "SSH_USER"];
-    let pii = hintlib::pii::GENERIC_PII();
+    let pii = &*hintlib::pii::GENERIC_PII;
     let mut content_defects: Vec<String> = Vec::new();
     let content = (|| -> Result<(), PyError> {
         let mut envs = glob(&build_asset_root.join("model_inputs/envs"), ".env.*");
@@ -1289,8 +1284,12 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
             let rp = rel(&p, repo);
             let text = read_text_replace(&p)?;
             for (i, line) in splitlines(&text).into_iter().enumerate() {
-                for (name, pat) in &pii {
-                    match pat.try_find_spans(line) {
+                for (name, pat) in pii {
+                    match pat
+                        .find_iter(line)
+                        .map(|found| found.map(|m| (m.start(), m.end())))
+                        .collect::<Result<Vec<_>, _>>()
+                    {
                         Ok(spans) => {
                             if let Some(&(s, e)) = spans.first() {
                                 content_defects.push(format!(
@@ -1438,11 +1437,6 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
     let tn = "skills/terraforming_node/scripts";
     checks.push(rr(
         "hint_selftest",
-        &["bash", HINT_LAUNCHER, "--self-test"],
-        &[0],
-    ));
-    checks.push(rr(
-        "hint_image_git_release_selftest",
         &[
             "bash",
             "skills/terraforming_node/scripts/rust_bootstrap.sh",
@@ -1457,17 +1451,14 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
             "skills/hint-publisher/rust/Cargo.toml",
             "--target-dir",
             "skills/hint-publisher/rust/target",
-            "--test",
-            "artifacts_cases",
-            "image_git_release",
         ],
         &[0],
     ));
     checks.push(rr(
-        "hint_bench_section_selftest",
+        "bench_section_selftest",
         &[
             "bash",
-            "skills/hint-publisher/scripts/render_bench_section.sh",
+            "skills/adversarial-benchmark/scripts/render_bench_section.sh",
             "--selftest",
         ],
         &[0],

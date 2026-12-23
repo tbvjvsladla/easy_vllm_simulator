@@ -21,7 +21,7 @@
    "old": "custom_model_paths: {}", "new": "custom_model_paths: {}\nhf_token_env_file: \"/home/x/.hf\"", "unit": "companion_predicate",
    "test": "test_manifest_template_carries_no_hf_token_pointer"},
   {"id": "M11-push-tags", "file": "skills/hint-publisher/rust/src/tag.rs",
-   "old": "    args.push(refspec);", "new": "    args.push(\"--tags\");\n    args.push(refspec);", "unit": "companion_predicate",
+   "old": "\"--no-follow-tags\",", "new": "\"--tags\",\n        \"--no-follow-tags\",", "unit": "companion_predicate",
    "test": "test_hint_push_sends_exactly_one_tag_refspec"},
   {"id": "M12-sync-branches-tag-companion", "file": "skills/upstream-version-watch/scripts/sync_branches.sh",
    "old": "CUR_BRANCH=\"$(git rev-parse --abbrev-ref HEAD)\"", "new": "CUR_BRANCH=\"$(git rev-parse --abbrev-ref HEAD)\"\ngit tag sync-anchor", "unit": "companion_predicate",

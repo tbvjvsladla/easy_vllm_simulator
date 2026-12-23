@@ -65,6 +65,11 @@ path = "src/bin/campaign_template_validator.rs"
 name = "manifest_contract"
 path = "src/bin/manifest_contract.rs"
 
+# Bench report reader and section renderer (launcher: scripts/render_bench_section.sh).
+[[bin]]
+name = "render_bench_section"
+path = "src/bin/render_bench_section.rs"
+
 [[bin]]
 name = "repeat_axis"
 path = "src/bin/repeat_axis.rs"
@@ -368,9 +373,8 @@ policy-gate = { path = "../../../rust/policy-gate" }
 # The evidence publisher library (Rust port of evidence_publisher.py): the lite-report selftest asks it the bench-report
 # name pattern, report_measurement_config and LITE_BENCH_MODE directly.
 policy-publisher = { path = "../../../rust/policy-publisher" }
-# The hint reader library (Rust port of render_bench_section.py, crate `hintlib`): the lite-report and sweep-repeats
-# selftests ask its parse_report / parse_measurement_config / render_lite and contract constants directly (no Python).
-hint-publisher = { path = "../../hint-publisher/rust" }
+# Patterns of the bench report reader (`render_bench_section`).
+fancy-regex = { version = "=0.19.2", default-features = false, features = ["std", "unicode", "perf"] }
 # The model-config owner (vllm-recipe-explorer): the roofline reads the nested text config through its one resolver
 # `model_config::text_config_of` (vLLM llm_config remap + transformers get_text_config names) — plan_26111708 B L9.
 recipe-runtime = { path = "../../vllm-recipe-explorer/rust/runtime" }
@@ -402,6 +406,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 
 [build-dependencies]
 serde_json = "1"
+
+[[test]]
+name = "render_bench_section_cases"
+path = "checks/render_bench_section_cases.rs"
 
 [[test]]
 name = "reporting_api_cases"

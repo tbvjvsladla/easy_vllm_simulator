@@ -103,6 +103,7 @@ pub mod owner_bridge;
 pub mod parse_bench;
 pub mod publish_record;
 pub mod pyfs;
+pub mod render_bench_section;
 pub mod render_max_report;
 pub mod render_report;
 pub mod render_sweep_map;

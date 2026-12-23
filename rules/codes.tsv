@@ -185,8 +185,8 @@ exec	exit	recipe	4	Flag 미발행	fixed	-	rust/runtime-support/contract/consumer
 predicate	exit	escalation_predicate	0	참 — predicate_1 성립(E4: 판정값을 종료 코드로 내는 술어 행)	fixed	-	rust/runtime-support/contract/consumers.tsv:176	evs-rust-261122:h32
 predicate	exit	escalation_predicate	1	거짓 — predicate_1 불성립. 그 밖의 비0 은 거절(E4)	fixed	-	rust/runtime-support/contract/consumers.tsv:176	evs-rust-261122:h32
 # ── hint-publisher · wiki-desk
-exec	exit	hint	2	completion_gate 실행 불가·출력 판독 불가의 옛 코드 — 1(K20)	retired	c5-hint-wiki	skills/hint-publisher/rust/src/evidence/e1.rs;skills/hint-publisher/rust/src/cli/ops.rs	evs-rust-261122:h30
-exec	exit	hint	4	로컬 태그 오브젝트 부재(EXIT_LOCAL_TAG_OBJECT_MISSING)	fixed	-	skills/hint-publisher/rust/src/catalog.rs:19	-
+exec	exit	hint	1	check 가 막은 항목이 있음	fixed	-	skills/hint-publisher/rust/src/cli.rs:161	-
+exec	exit	hint	2	쓸 수 없는 입력·실패한 명령	fixed	-	skills/hint-publisher/rust/src/cli.rs:292	-
 exec	exit	cli.ts	4	서고 미도달로 입고 미뤄짐(not-yet-ingested)	fixed	-	skills/wiki-desk/src/remote.ts:23;rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서고 접근자	-
 exec	exit	cli.ts	75	공유 잠금 중 남은 저널 — 배타 잠금으로 한 번 재시도(EX_TEMPFAIL, K25)	fixed	c5-hint-wiki	skills/wiki-desk/src/concurrency.ts;skills/wiki-desk/src/commands.ts	evs-rust-261122:h30
 exec	exit	wiki-desk	4	서고 미도달(입고 요청은 not-yet-ingested)	fixed	c20-code-table	skills/wiki-desk/rust/src/remote.rs:22,199-210;skills/wiki-desk/rust/src/cli.rs:355-357	evs-rust-261122:h69
@@ -262,44 +262,10 @@ adversarial-benchmark	status	sweep_status	incomplete	sweep map 미완(숨기지 
 hint-publisher	verdict	verdict	PASS	측정·카탈로그 판정 통과(hint 페이로드 measurement.verdict 포함)	fixed	-	skills/hint-publisher/rust/src/catalog.rs:1185;rust/runtime-support/contract/consumers.md「A2A 와이어 형식」턴제 릴레이	-
 hint-publisher	verdict	verdict	REFUTE	루브릭 미달 반증(표시만)	fixed	-	skills/hint-publisher/rust/src/catalog.rs:1184	-
 hint-publisher	verdict	verdict	OBSERVATION-ONLY	관측만(판정 보류 NEEDS_RUBRIC 이 바뀐 이름)	fixed	-	skills/hint-publisher/rust/src/catalog.rs:1186	-
-hint-publisher	verdict	verdict	agree	빌드 드라이버 비교: 선언과 관측이 같음	fixed	-	skills/hint-publisher/rust/src/template/selftest.rs:1833	-
-hint-publisher	verdict	verdict	equal	메인·서브 비교: 같음	fixed	-	skills/hint-publisher/rust/src/artifacts/selftest.rs:3698	-
-hint-publisher	verdict	verdict	unpaired	짝이 없음(한쪽만 있음)	fixed	-	skills/hint-publisher/rust/src/template/selftest.rs:1892	-
-hint-publisher	verdict	result	applied	패치 적용됨	fixed	-	skills/hint-publisher/rust/src/artifacts/a2.rs:1009	-
-hint-publisher	verdict	result	skipped	패치 건너뜀	fixed	-	skills/hint-publisher/rust/src/artifacts/a2.rs:961	-
-hint-publisher	verdict	result	unobserved	관측하지 않음	fixed	-	skills/hint-publisher/rust/src/artifacts/a2.rs:1097	-
-hint-publisher	verdict	result	observed	관측됨(observed(<got>) 꼴은 format! 이라 보지 않음)	fixed	-	skills/hint-publisher/rust/src/artifacts/a1.rs:2412	-
-hint-publisher	verdict	result	absent	없음	fixed	-	skills/hint-publisher/rust/src/template/selftest.rs:1229	-
-hint-publisher	verdict	result	no-ledger	원장이 없음	fixed	-	skills/hint-publisher/rust/src/template/selftest.rs:1275	-
-hint-publisher	status	benchmark_mode	lite	인증서 등급: lite	fixed	-	skills/hint-publisher/rust/checks/template_cases.rs:22	-
 hint-publisher	status	benchmark_mode	full	인증서 등급: full	fixed	-	schemas/work-manifest.schema.json	-
-hint-publisher	status	cell_grade	full	셀 등급: full 벤치	fixed	-	skills/hint-publisher/rust/src/template/selftest.rs:678	-
-hint-publisher	status	cell_grade	lite	셀 등급: lite 만	fixed	-	skills/hint-publisher/rust/checks/template_cases.rs:21	-
-hint-publisher	status	rubric_authority	weak	루브릭 권한: 약한 권한	fixed	-	skills/hint-publisher/rust/src/evidence/selftest.rs:2465	-
-hint-publisher	status	status	PASS	증거 검사 통과	fixed	-	skills/hint-publisher/rust/checks/contract_checks.rs:1282	-
-hint-publisher	status	status	FAIL	증거 검사 실패	fixed	-	skills/hint-publisher/rust/src/evidence/selftest.rs:878	-
-hint-publisher	status	status	ok	연산 정상 종료	fixed	-	skills/hint-publisher/rust/src/template/selftest.rs:549	-
-hint-publisher	status	status	open	사실확인 단계·항목: 열림	fixed	-	skills/hint-publisher/rust/src/cli/ops.rs:732	-
-hint-publisher	status	status	passed	사실확인 단계: 사람 확인을 마침(검증 통과 PASS 와 뜻이 다르다 · h32 W1 제외)	fixed	-	skills/hint-publisher/rust/src/cli/ops.rs:747	evs-rust-261122:h32
-hint-publisher	status	status	waived	사실확인 단계: 면제	fixed	-	skills/hint-publisher/rust/src/cli/ops.rs:762	-
-hint-publisher	status	status	fixed	사실확인 항목: 고침	fixed	-	skills/hint-publisher/rust/src/cli/mod.rs:74	-
-hint-publisher	status	status	disputed	사실확인 항목: 이의 있음	fixed	-	skills/hint-publisher/rust/src/cli/mod.rs:74	-
-hint-publisher	verdict	verdict	wrong	사실확인 항목 판정: 틀림	fixed	-	skills/hint-publisher/rust/src/cli/mod.rs:73	-
-hint-publisher	verdict	verdict	misleading	사실확인 항목 판정: 오해를 부름	fixed	-	skills/hint-publisher/rust/src/cli/mod.rs:73	-
-hint-publisher	verdict	verdict	unsupported	사실확인 항목 판정: 근거 없음	fixed	-	skills/hint-publisher/rust/src/cli/mod.rs:73	-
-hint-publisher	status	status	observed	패치 관측됨	fixed	-	skills/hint-publisher/rust/src/artifacts/a2.rs:2134	-
-hint-publisher	status	status	unobservable	관측할 수 없음	fixed	-	skills/hint-publisher/rust/src/artifacts/a2.rs:2220	-
-hint-publisher	status	status	recorded	데이터셋이 기록됨	fixed	-	skills/hint-publisher/rust/src/template/selftest.rs:668	-
-hint-publisher	status	status	inferred-synthetic	데이터셋을 합성으로 추론함	fixed	-	skills/hint-publisher/rust/src/evidence/e1.rs:29	-
-hint-publisher	status	status	outside	범위 밖	fixed	-	skills/hint-publisher/rust/src/template/selftest.rs:1942	-
-hint-publisher	status	status	all-found	표식을 모두 찾음	fixed	-	skills/hint-publisher/rust/src/template/selftest.rs:1280	-
 hint-publisher	status	status	pushed	태그 push 함	fixed	-	skills/hint-publisher/rust/src/tag.rs:1619	-
 hint-publisher	status	status	dry-run	태그 push 시험 실행	fixed	-	skills/hint-publisher/rust/src/tag.rs:1607	-
 hint-publisher	status	status	already-on-remote	태그가 이미 원격에 있음	fixed	-	skills/hint-publisher/rust/src/tag.rs:1590	-
-hint-publisher	status	status	transitioned	hint 브랜치 전환함	fixed	-	skills/hint-publisher/rust/src/branch.rs:1329	-
-hint-publisher	status	status	already-transitioned	이미 전환됨	fixed	-	skills/hint-publisher/rust/src/branch.rs:1278	-
-hint-publisher	status	status	local-synced	로컬만 맞춤	fixed	-	skills/hint-publisher/rust/src/branch.rs:1291	-
-hint-publisher	status	status	push-resumed	push 재개	fixed	-	skills/hint-publisher/rust/src/branch.rs:1307	-
 hints	verdict	verdict	PASS	카탈로그 셀 판정 통과	fixed	-	hints/index.json:1254	-
 hints	verdict	verdict	REFUTE	카탈로그 셀 판정 반증	fixed	-	hints/index.json:1363	-
 hints	verdict	verdict	—	카탈로그 셀 판정 없음(측정 판정이 없는 셀)	fixed	-	hints/index.json:23	-

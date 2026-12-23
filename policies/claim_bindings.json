@@ -126,11 +126,7 @@
     "HINT_TAG_ACTIVATION_GATE.C1": [
       {
         "path": "skills/hint-publisher/rust/src/tag.rs",
-        "assertion_ids": ["annotation", "seal", "verify_local"]
-      },
-      {
-        "path": "skills/hint-publisher/rust/src/branch.rs",
-        "assertion_ids": ["PAYLOAD_ALLOWLIST_TOP", "commit_payload", "require_payload_anchor"]
+        "assertion_ids": ["create_tag"]
       },
       {
         "path": "rust/policy-predicates/src/claims_hint.rs",
@@ -140,11 +136,15 @@
     "HINT_TAG_ACTIVATION_GATE.C2": [
       {
         "path": "skills/hint-publisher/rust/src/pii.rs",
-        "assertion_ids": ["GENERIC_PII", "scan_text"]
+        "assertion_ids": ["GENERIC_PII", "SECRETS"]
       },
       {
-        "path": "skills/hint-publisher/rust/src/branch.rs",
-        "assertion_ids": ["commit_violations", "synthetic_identity"]
+        "path": "skills/hint-publisher/rust/src/check.rs",
+        "assertion_ids": ["leaks"]
+      },
+      {
+        "path": "skills/hint-publisher/rust/src/tag.rs",
+        "assertion_ids": ["SYNTHETIC_NAME"]
       },
       {
         "path": "rust/policy-predicates/src/claims_hint.rs",
@@ -153,12 +153,8 @@
     ],
     "HINT_TAG_ACTIVATION_GATE.C3": [
       {
-        "path": "skills/hint-publisher/rust/src/template/t1.rs",
-        "assertion_ids": ["REVALIDATION_BANNERS"]
-      },
-      {
-        "path": "skills/hint-publisher/rust/src/template/t2.rs",
-        "assertion_ids": ["lint"]
+        "path": "skills/hint-publisher/rust/src/payload.rs",
+        "assertion_ids": ["readme"]
       },
       {
         "path": "rust/policy-predicates/src/claims_hint.rs",
@@ -190,7 +186,7 @@
     "HINT_TAG_ACTIVATION_GATE.C5": [
       {
         "path": "skills/hint-publisher/rust/src/tag.rs",
-        "assertion_ids": ["PUSH_SCOPE_ARGS", "git_push_authenticated", "push_tag"]
+        "assertion_ids": ["push"]
       },
       {
         "path": "rust/policy-predicates/src/claims_hint.rs",
@@ -199,20 +195,12 @@
     ],
     "HINT_TAG_ACTIVATION_GATE.C6": [
       {
-        "path": "skills/hint-publisher/rust/src/cli/mod.rs",
-        "assertion_ids": ["HINT_ACTION_FOR_CMD"]
-      },
-      {
-        "path": "skills/hint-publisher/rust/src/evidence/e4.rs",
-        "assertion_ids": ["approval_for"]
+        "path": "skills/hint-publisher/rust/src/tag.rs",
+        "assertion_ids": ["Approval", "check_campaign", "push"]
       },
       {
         "path": "skills/adversarial-benchmark/rust/src/campaign_validator.rs",
         "assertion_ids": ["hint_approval_reason"]
-      },
-      {
-        "path": "skills/hint-publisher/rust/src/tag.rs",
-        "assertion_ids": ["name_collision"]
       },
       {
         "path": "rust/policy-predicates/src/claims_hint.rs",
@@ -437,7 +425,7 @@
     "LAST_GOOD_ROLLBACK_ANCHOR.C1": [
       {
         "path": "skills/hint-publisher/rust/src/tag.rs",
-        "assertion_ids": ["push_tag"]
+        "assertion_ids": ["push"]
       },
       {
         "path": "rust/policy-predicates/src/claims_selftest.rs",
@@ -457,11 +445,11 @@
     "LAST_GOOD_ROLLBACK_ANCHOR.C3": [
       {
         "path": "skills/hint-publisher/rust/src/tag.rs",
-        "assertion_ids": ["push_tag"]
+        "assertion_ids": ["push"]
       },
       {
-        "path": "skills/hint-publisher/rust/src/cli/mod.rs",
-        "assertion_ids": ["build_parser"]
+        "path": "skills/hint-publisher/rust/src/cli.rs",
+        "assertion_ids": ["command"]
       },
       {
         "path": "rust/policy-predicates/src/claims_hint.rs",
@@ -1029,8 +1017,8 @@
         "assertion_ids": ["HF_TOKEN_KEY", "hf_token_present"]
       },
       {
-        "path": "skills/hint-publisher/rust/src/tag.rs",
-        "assertion_ids": ["TOKEN_KEY", "TOKEN_ENV_FILE_REL", "read_push_token"]
+        "path": "skills/hint-publisher/rust/src/git.rs",
+        "assertion_ids": ["TOKEN_KEY", "TOKEN_ENV_FILE_REL", "authenticated"]
       },
       {
         "path": "rust/policy-predicates/src/claims_tf.rs",
@@ -1039,12 +1027,12 @@
     ],
     "ENV_SECRET_KEY_LEDGER.C3": [
       {
-        "path": "skills/hint-publisher/rust/src/branch.rs",
-        "assertion_ids": ["BRANCH_PUSH_TRANSPORTS", "_require_branch_push_ssh", "_require_branch_push_main", "branch_transition"]
+        "path": "skills/hint-publisher/rust/src/git.rs",
+        "assertion_ids": ["authenticated"]
       },
       {
         "path": "skills/hint-publisher/rust/src/tag.rs",
-        "assertion_ids": ["read_push_token", "_remote_env"]
+        "assertion_ids": ["push"]
       },
       {
         "path": "rust/policy-predicates/src/claims_hint.rs",

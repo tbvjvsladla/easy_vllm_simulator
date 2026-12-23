@@ -42,13 +42,14 @@ pub const RUNTIME_BLOCK_NAMES: [&str; 5] = [
     "wiki-desk",
 ];
 
-pub const HINT_NEVER_DELIVER: [&str; 5] = [
+pub const HINT_NEVER_DELIVER: [&str; 4] = [
     "hints/index.json",
     "HINTS.md",
     "hints/.central_authority",
-    "hints/.push_authority",
     "hints/.drafts",
 ];
+/// The hint publisher's rules, delivered to a sub that publishes.
+pub const HINT_CONTRACT_REL: &str = "hints/HINT_ISSUANCE_CONTRACT.md";
 /// The hint-equip judge, delivered as its Rust launcher (was `check_sub_hint_equip.py`).
 pub const SUB_HINT_EQUIP_TOOLS: [&str; 1] = ["check_sub_hint_equip.sh"];
 /// The campaign state writer/validator launchers (Rust `campaign_init` / `campaign_template_validator` of the
@@ -88,9 +89,8 @@ pub const TERRAFORMING_RUST: &str = "skills/terraforming_node/rust";
 /// Policy crates the adversarial-benchmark crate path-depends on.
 pub const POLICY_RUST_LIBRARIES: [&str; 2] =
     ["rust/policy-gate", "rust/policy-publisher"];
-/// The hint-publisher crate (library `hintlib`): the adversarial-benchmark crate path-depends on it for the hint reader its
-/// lite/sweep self-checks ask (plan_26111615 pass 3), so it is delivered with the B crate whether or not the hint-publisher
-/// skill (its scripts and the `hints/` plane) is.
+/// The hint-publisher crate (library `hintlib`): the upstream-version-watch runtime crate path-depends on it for the generic
+/// PII patterns, so it is delivered whether or not the hint-publisher skill (its scripts and the `hints/` plane) is.
 pub const HINT_RUST_LIBRARY: &str = "skills/hint-publisher/rust";
 pub const WIKI_RUST_LIBRARY: &str = "skills/wiki-desk/rust";
 const WIKI_NATIVE_FILES: &[&str] = &[
@@ -152,8 +152,8 @@ pub fn crate_roots(tool_plane: &[String]) -> Vec<String> {
 
 /// The delivered library crates this sub only compiles: a shared library inside a skill tree whose skill is not in the
 /// `tool_plane` (the terraforming support crate excepted — its campaign tools run on every sub). Their runtime inputs are
-/// not delivered ([`closure::repo_input_closure`]); e.g. the hint engine library on a ray-worker, a dependency of the
-/// bench crate there, never reads the hint contract or the bench skill document.
+/// not delivered ([`closure::repo_input_closure`]); e.g. the hint engine library on a ray-worker, only a dependency of
+/// another crate there.
 pub fn compile_only_crates(tool_plane: &[String]) -> Vec<String> {
     shared_rust_libraries()
         .into_iter()
@@ -969,6 +969,8 @@ pub fn support_delivery(ctx: &Ctx, tool_plane: &[String], tracked: Option<&[Stri
     }
     if tool_plane.iter().any(|t| t == "hint-publisher") {
         out.extend(SUB_HINT_EQUIP_TOOLS.iter().map(|t| tn_script(t)));
+        // The contract goes with the publisher; no crate reads it, so the derived closure above does not name it.
+        out.push(HINT_CONTRACT_REL.to_string());
     }
     Ok(out)
 }
@@ -1990,6 +1992,12 @@ pub fn render_tree(
                 copy2(&src, &dst)?;
                 produced.push(tn_script(tool));
             }
+            let src = pj(&ctx.repo, HINT_CONTRACT_REL);
+            tracked_or_die(ctx, HINT_CONTRACT_REL, tracked)?;
+            let dst = pj(out_dir, HINT_CONTRACT_REL);
+            makedirs(&dirname(&dst))?;
+            copy2(&src, &dst)?;
+            produced.push(HINT_CONTRACT_REL.to_string());
         }
         let leaked: Vec<&str> = HINT_NEVER_DELIVER
             .iter()

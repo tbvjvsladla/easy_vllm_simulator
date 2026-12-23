@@ -67,7 +67,7 @@ knob 마다 세 가지가 보인다.
 따로 띄워 `guidellm preprocess dataset` 을 그 모델의 토크나이저로 한 번 돌린다(스윕 폴더에 캐시). 레벨·반복마다 **겹치지 않는
 행**을 잘라 쓴다. 행이 모자라면 멈추지 않고 seed 고정 랜덤 중복 샘플링을 하고, 그 사실을 기록한다.
 
-**기록되는 것**(리포트 측정 구성 표 · 인증서 소프트 지문 · hint `03-benchmark.md`): `dataset_kind` · `dataset_source` ·
+**기록되는 것**(리포트 측정 구성 표 · 인증서 소프트 지문 · 발행 문서의 측정 절): `dataset_kind` · `dataset_source` ·
 `dataset_id` · `dataset_revision` · `source_sha256` · `column_map` · `preprocess_strategy` · `seed` · `duplicate_sampling` ·
 전처리 토크나이저. synthetic 도 `dataset_kind: synthetic` 으로 기록한다. 이 필드가 없는 과거 인증서는 synthetic 으로 읽는다(소급 ✗).
 
