@@ -1,3 +1,0 @@
-usage: constitution_lint.sh [-h] [--repo REPO] [--format {json,text}]
-                            [--self-test]
-constitution_lint.sh: error: argument --format: invalid choice: 'yaml' (choose from 'json', 'text')

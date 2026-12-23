@@ -1,4 +1,0 @@
-# 기간 한정 임시 모드 검사 허용목록 — CLAUDE.md 불변식(h20·h77).
-# 경로	검출 텍스트	개수	분류	사유
-# 키는 저장소 상대 경로와 CLOCK-VIOLATION에 나온 검출 텍스트다.
-# 분류는 runtime-fact, record-only, not-time 중 하나다. 추가는 개정 plan + HITL을 따른다.

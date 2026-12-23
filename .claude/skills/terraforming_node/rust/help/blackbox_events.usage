@@ -1,2 +1,0 @@
-usage: blackbox_events.sh [-h] [--node-dir NODE_DIR] [--no-boot-scan]
-                          [--self-test]

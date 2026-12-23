@@ -1,2 +1,0 @@
-usage: blackbox_session.sh clear-budget [-h] --now NOW
-                                        [--expect-label EXPECT_LABEL]

@@ -1,6 +1,0 @@
-gpu_model: NVIDIA GB10
-gpus_per_node: 2
-topology: multi
-nodes:
-  - role: main
-  - role: sub

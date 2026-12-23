@@ -1,3 +1,0 @@
-usage: agent_control.sh invoke [-h] --request REQUEST
-                               [--result-file RESULT_FILE]
-                               [--dispatch-id DISPATCH_ID]

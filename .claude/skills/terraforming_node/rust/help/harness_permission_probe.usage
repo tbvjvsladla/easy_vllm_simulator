@@ -1,3 +1,0 @@
-usage: harness_permission_probe.sh [-h] --workspace WORKSPACE --topology
-                                   {single,multi} --role {main,sub} --nonce
-                                   NONCE

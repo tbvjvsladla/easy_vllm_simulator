@@ -1,2 +1,0 @@
-triton~=3
-sgl-kernel

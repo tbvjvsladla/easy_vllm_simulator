@@ -1,2 +1,0 @@
-# testlog
-ok

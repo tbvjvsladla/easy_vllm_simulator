@@ -1,1 +1,0 @@
-usage: agent_control.sh runners [-h] [--provider {claude_code,codex_cli,all}]

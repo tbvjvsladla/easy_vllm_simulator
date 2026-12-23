@@ -1,1 +1,0 @@
-generation throughput: 1.2345 tokens/s

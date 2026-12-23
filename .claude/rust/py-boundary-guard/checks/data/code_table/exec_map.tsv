@@ -1,3 +1,0 @@
-# code_table_scan --self-test base exec map.
-path	target	reason
-fx/src/lib.rs	fx_bin	library of the bin fx_bin
