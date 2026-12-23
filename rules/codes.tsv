@@ -304,16 +304,12 @@ policy-publisher	status	benchmark_mode	lite	발행 기록 벤치 등급: lite	fi
 policy-publisher	status	state	unchanged	바인딩 상태: 바뀌지 않음	fixed	-	rust/policy-publisher/src/publisher.rs:1792	-
 policy-publisher	status	status	bound	서사 바인딩됨	fixed	-	rust/policy-publisher/src/publisher.rs:1285	-
 policy-publisher	status	status	authored	서사 저작됨	fixed	-	rust/policy-publisher/src/publisher.rs:1389	-
-policy-selftest	verdict	verdict	PASS	hint 스위트 판정 통과	fixed	-	rust/policy-selftest/src/hint_suite.rs:508	-
-policy-selftest	verdict	verdict	REFUTE	hint 스위트 판정 반증	fixed	-	rust/policy-selftest/src/hint_suite.rs:500	-
-policy-selftest	verdict	verdict	OBSERVATION-ONLY	hint 스위트 관측만	fixed	-	rust/policy-selftest/src/hint_suite.rs:504	-
+policy-selftest	verdict	verdict	PASS	벤치 리포트 작성기 검사에 넣는 판정 통과 값	fixed	-	rust/policy-selftest/src/suite.rs:1136	-
 policy-selftest	verdict	verdict	INFO	constitution_lint 참고 표시(판정 아님)	fixed	-	rust/policy-selftest/src/constitution_lint.rs:254	-
-policy-selftest	verdict	lite_verdict	pass	lite 통과의 옛 철자(h32 W1: PASS 로 바꿨다)	retired	c20-code-table	rust/policy-selftest/src/hint_suite.rs:959	evs-rust-261122:h32
 policy-selftest	verdict	lite_verdict	PASS	lite 통과(h32 W1 정본 철자)	fixed	-	h32 W1	evs-rust-261122:h32
-policy-selftest	verdict	cell_outcome	measured	셀 측정 완료	fixed	-	rust/policy-selftest/src/hint_suite.rs:993	-
-policy-selftest	status	rubric_authority	weak	루브릭 권한: 약한 권한	fixed	-	rust/policy-selftest/src/hint_suite.rs:501	-
-policy-selftest	status	rubric_authority	explicit	루브릭 권한: 명시적 권한	fixed	-	rust/policy-selftest/src/hint_suite.rs:502	-
-policy-selftest	status	rubric_authority	explore	루브릭 권한: 탐색	fixed	-	rust/policy-selftest/src/hint_suite.rs:37	-
+policy-selftest	status	rubric_authority	weak	루브릭 권한: 약한 권한	fixed	-	rust/policy-selftest/src/suite.rs:1015	-
+policy-selftest	status	rubric_authority	explicit	루브릭 권한: 명시적 권한	fixed	-	rust/policy-selftest/src/suite.rs:1175	-
+policy-selftest	status	rubric_authority	explore	루브릭 권한: 탐색	fixed	-	rust/policy-selftest/src/suite.rs:456	-
 policy-selftest	status	status	approved	propagation_scope 승인됨	fixed	-	rust/policy-selftest/src/suite.rs:850	-
 role-contract	verdict	verdict	PASS	topology_parity 4자일치 통과	fixed	-	rust/role-contract/src/topology.rs:1306	-
 role-contract	verdict	verdict	RED	topology_parity 4자일치 불일치의 옛 낱말(h32 W2: FAIL 로 바꿨다 · 사람용 문구 "4자일치 RED" 는 값이 아니다)	retired	c20-code-table	rust/role-contract/src/topology.rs:1306	evs-rust-261122:h32
