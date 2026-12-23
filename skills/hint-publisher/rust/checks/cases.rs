@@ -726,11 +726,18 @@ fn two_node_compose_readme_tells_the_receiver_what_to_prepare() {
     );
     put(
         &site.repo,
-        "output/multi/benchlog/serve_proof_tiny.json",
-        r#"{"ready":true,"inference_verdict":"PASS"}"#,
+        "output/multi/benchlog/serve_fail_tiny/engine_exited_20210101T000000Z.log",
+        "RuntimeError: out of memory\n",
     );
     let readme = || {
-        let output = site.hint(&["make", "--config", "tiny", "--topology", "multi"]);
+        let output = site.hint(&[
+            "make",
+            "--config",
+            "tiny",
+            "--topology",
+            "multi",
+            "--failed",
+        ]);
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         let draft = text.lines().rev().find_map(|l| l.strip_prefix("DRAFT "));
         let draft = PathBuf::from(draft.unwrap_or_else(|| panic!("{output:?}")));
