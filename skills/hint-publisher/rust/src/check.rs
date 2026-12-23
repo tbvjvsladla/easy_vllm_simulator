@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::compose::{self, read_yaml};
-use crate::git::{Git, TOKEN_ENV_FILE_REL};
-use crate::payload::{draft_vars, FAILED};
+use crate::git::{env_entries, Git, TOKEN_ENV_FILE_REL};
+use crate::payload::{draft_vars, venv_scripts, FAILED};
 use crate::pii::{matches, GENERIC_PII, SECRETS};
-use crate::scrub::{files_below, manifest_values, word_hits};
-use crate::{env_file, fail, read_json, serde_json::json, Result, Value};
+use crate::scrub::{files_below, is_shell_default, manifest_values, secret_values, word_hits};
+use crate::snapshot::Snapshot;
+use crate::{fail, read_env, read_json, serde_json::json, Result, Value};
 
 /// Terms the user never wants published, relative to the workspace.
 pub const PII_TERMS_REL: &str = ".claude/pii_terms.txt";
@@ -36,6 +37,9 @@ impl Draft {
         else {
             return fail("draft.json 에 tag, config, topology 가 있어야 합니다.");
         };
+        if crate::name::grammar(&tag) != "v7" {
+            return fail(format!("태그 이름이 문법에 맞지 않습니다: {tag}"));
+        }
         for file in [
             "payload/README.md",
             "payload/JOURNEY.md",
@@ -60,26 +64,8 @@ impl Draft {
         self.dir.join("payload")
     }
 
-    /// The annotated tag message; its first paragraph is the catalog brief.
-    ///
-    /// # Errors
-    /// When `PAYLOAD.json` cannot be read.
-    pub fn message(&self) -> Result<String> {
-        let doc = read_json(&self.payload().join("PAYLOAD.json"))?;
-        Ok(format!(
-            "{}\n",
-            doc["summary"].as_str().unwrap_or(&self.tag)
-        ))
-    }
-
     pub fn commit_message(&self) -> String {
         format!("hint: {}", self.tag)
-    }
-
-    pub fn has_open_slots(&self) -> bool {
-        ["README.md", "JOURNEY.md"].iter().any(|f| {
-            std::fs::read_to_string(self.payload().join(f)).is_ok_and(|t| t.contains("<<작성:"))
-        })
     }
 }
 
@@ -105,6 +91,19 @@ fn finding(kind: &str, location: &str, message: impl Into<String>) -> Value {
     json!({ "kind": kind, "where": location, "message": message.into() })
 }
 
+/// One finding as a line of text.
+pub fn row_text(row: &Value) -> String {
+    let part = |k: &str| row[k].as_str().unwrap_or("");
+    format!("{} {}: {}", part("kind"), part("where"), part("message"))
+}
+
+/// Prints findings under one label.
+pub fn print_rows(label: &str, rows: &[Value]) {
+    for row in rows {
+        println!("  [{label}] {}", row_text(row));
+    }
+}
+
 impl Report {
     pub fn to_json(&self) -> Value {
         let result = if self.blocked.is_empty() {
@@ -125,7 +124,7 @@ struct Terms {
 }
 
 impl Terms {
-    fn collect(workspace: &Path, report: &mut Report) -> Self {
+    fn collect(draft: &Draft, snapshot: &Snapshot, workspace: &Path, report: &mut Report) -> Self {
         let mut words = Vec::new();
         for topology in ["single", "multi"] {
             let relative = format!("output/{topology}/manifest.yaml");
@@ -144,12 +143,36 @@ impl Terms {
             }
         }
         let mut parts = Vec::new();
-        for (key, value) in env_file(&workspace.join(TOKEN_ENV_FILE_REL)) {
-            let secret = ["TOKEN", "KEY", "SECRET", "PASSWORD"]
-                .iter()
-                .any(|w| key.to_uppercase().contains(w));
-            if secret && value.len() >= 6 {
-                parts.push(("envs/.env의 비밀 값", value));
+        match env_entries(workspace) {
+            Ok(pairs) => parts.extend(secret_values(pairs).map(|v| ("envs/.env의 비밀 값", v))),
+            Err(e) => report
+                .blocked
+                .push(finding("leak", TOKEN_ENV_FILE_REL, e.0)),
+        }
+        // The env files the tag carries, as written in the draft and as served from.
+        let serve = snapshot.payload().join("serve");
+        let served = workspace.join("output").join(&draft.topology);
+        for file in files_below(&serve) {
+            let is_env = file
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(".env"));
+            let Ok(relative) = file.strip_prefix(&serve) else {
+                continue;
+            };
+            if !is_env {
+                continue;
+            }
+            for path in [file.clone(), served.join(relative)] {
+                match read_env(&path) {
+                    Ok(pairs) => {
+                        parts.extend(secret_values(pairs).map(|v| ("env 파일의 비밀 값", v)))
+                    }
+                    Err(e) => report.blocked.push(finding(
+                        "leak",
+                        &relative.to_string_lossy(),
+                        format!("env 파일을 읽지 못해 비밀 값을 찾을 수 없습니다: {e}"),
+                    )),
+                }
             }
         }
         let git = Git::new(workspace);
@@ -192,9 +215,7 @@ impl Terms {
         }
         for word in &self.words {
             for at in word_hits(text, word) {
-                if !is_exempt(text, at, "manifest", word) {
-                    hits.push((line_of(at), "manifest의 이름·주소·경로", word.clone()));
-                }
+                hits.push((line_of(at), "manifest의 이름·주소·경로", word.clone()));
             }
         }
         let lower = text.to_lowercase();
@@ -207,38 +228,70 @@ impl Terms {
     }
 }
 
-/// Shell defaults such as `${VAR:-/mnt/models}`, comments repeating them, and section numbers are not personal.
+/// Two cases are not personal: the generic path pattern on a `${VAR:-/path}` default (or a comment repeating it),
+/// and a three-part section number read as a private address.
 fn is_exempt(text: &str, at: usize, kind: &str, found: &str) -> bool {
     let line_start = text[..at].rfind('\n').map_or(0, |n| n + 1);
     let before = &text[line_start..at];
-    if kind == "private-ipv4" {
-        let lead = before.trim_end();
-        return lead.ends_with('§')
-            || (!lead.is_empty() && lead.chars().all(|c| c == '#') && before.ends_with(' '));
+    match kind {
+        "abs-op-path" => {
+            is_shell_default(before)
+                || (before.trim_start().starts_with('#') && text.contains(&format!(":-{found}")))
+        }
+        "private-ipv4" if found.split('.').count() < 4 => {
+            let lead = before.trim_end();
+            lead.ends_with('§')
+                || (!lead.is_empty() && lead.chars().all(|c| c == '#') && before.ends_with(' '))
+        }
+        _ => false,
     }
-    if kind != "abs-op-path" && kind != "manifest" {
-        return false;
-    }
-    let before = before.strip_suffix('/').unwrap_or(before);
-    before.ends_with(":-")
-        || (before.trim_start().starts_with('#') && text.contains(&format!(":-{found}")))
 }
 
 fn masked(text: &str) -> String {
     format!("{}…", text.chars().take(4).collect::<String>())
 }
 
-fn leaks(draft: &Draft, site: &Site, report: &mut Report) -> Result<()> {
-    let terms = Terms::collect(&site.workspace, report);
-    let payload = draft.payload();
+/// The texts to search in one file, and whether they are all of it.
+fn decode(bytes: &[u8]) -> (Vec<String>, bool) {
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units = rest.as_chunks::<2>().0.iter().map(|p| unit(*p));
+        let text: String = char::decode_utf16(units)
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect();
+        (vec![text], true)
+    };
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => return utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => return utf16(rest, u16::from_be_bytes),
+        _ => {}
+    }
+    let mut texts = vec![String::from_utf8_lossy(bytes).into_owned()];
+    let whole = !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok();
+    if bytes.contains(&0) {
+        let packed: Vec<u8> = bytes.iter().copied().filter(|b| *b != 0).collect();
+        texts.push(String::from_utf8_lossy(&packed).into_owned());
+    }
+    (texts, whole)
+}
+
+fn leaks(draft: &Draft, snapshot: &Snapshot, site: &Site, report: &mut Report) -> Result<()> {
+    let terms = Terms::collect(draft, snapshot, &site.workspace, report);
+    for path in &snapshot.irregular {
+        report.blocked.push(finding(
+            "leak",
+            path,
+            "일반 파일이 아닙니다(링크 등). 일반 파일만 담습니다.",
+        ));
+    }
+    let payload = snapshot.payload();
     let mut texts = vec![
         ("태그 이름".to_owned(), draft.tag.clone()),
-        ("태그 본문".to_owned(), draft.message()?),
+        ("태그 본문".to_owned(), snapshot.message.clone()),
         ("커밋 메시지".to_owned(), draft.commit_message()),
     ];
-    for file in files_below(&payload) {
+    for file in files_below(payload) {
         let relative = file
-            .strip_prefix(&payload)
+            .strip_prefix(payload)
             .unwrap_or(&file)
             .to_string_lossy()
             .into_owned();
@@ -253,7 +306,13 @@ fn leaks(draft: &Draft, site: &Site, report: &mut Report) -> Result<()> {
                 format!("파일 이름에 {kind}: {}", masked(&found)),
             ));
         }
-        texts.push((shown, String::from_utf8_lossy(&bytes).into_owned()));
+        let (decoded, whole) = decode(&bytes);
+        if !whole {
+            report
+                .unknown
+                .push(finding("leak", &shown, "글이 아니라 다 보지 못함"));
+        }
+        texts.extend(decoded.into_iter().map(|text| (shown.clone(), text)));
     }
     for (location, text) in texts {
         let mut hits = terms.search(&text);
@@ -270,17 +329,17 @@ fn leaks(draft: &Draft, site: &Site, report: &mut Report) -> Result<()> {
     Ok(())
 }
 
-fn duplicate(draft: &Draft, site: &Site, report: &mut Report) -> Result<()> {
+fn duplicate(draft: &Draft, snapshot: &Snapshot, site: &Site, report: &mut Report) -> Result<()> {
     let git = Git::authenticated(&site.git_dir, &site.workspace, &site.remote);
     let reference = format!("refs/tags/{}", draft.tag);
-    let tree = git.tree_of(&draft.payload())?;
+    let tree = &snapshot.tree;
     let tree_of = |object: &str| git.try_out(&["rev-parse", &format!("{object}^{{tree}}")]);
     if let Some(local) = git.try_out(&["rev-parse", "--verify", "--quiet", &reference]) {
-        if draft.doc["tag_object"] != local.as_str() && tree_of(&local).as_deref() != Some(&tree) {
+        if draft.doc["tag_object"] != local.as_str() {
             report.blocked.push(finding(
                 "duplicate-name",
                 &draft.tag,
-                "로컬에 같은 이름의 다른 태그가 있습니다.",
+                "로컬에 이 초안이 만들지 않은 같은 이름의 태그가 있습니다. make 를 다시 실행하세요.",
             ));
         }
     }
@@ -297,7 +356,7 @@ fn duplicate(draft: &Draft, site: &Site, report: &mut Report) -> Result<()> {
                         &reference,
                     ])?;
                 }
-                if tree_of(object).as_deref() == Some(&tree) {
+                if tree_of(object).as_ref() == Some(tree) {
                     report.published = true;
                 } else {
                     report.blocked.push(finding(
@@ -317,8 +376,16 @@ fn duplicate(draft: &Draft, site: &Site, report: &mut Report) -> Result<()> {
     Ok(())
 }
 
-fn missing_files(draft: &Draft, out: &mut Vec<Value>) {
-    let serve = draft.payload().join("serve");
+/// The Dockerfile a draft carries; a venv draft has no compose file and records the name.
+fn draft_dockerfile(draft: &Draft, compose: &Value, vars: &[(String, String)]) -> String {
+    match draft.doc["dockerfile"].as_str() {
+        Some(recorded) => recorded.to_owned(),
+        None => compose::dockerfile(compose, vars),
+    }
+}
+
+fn missing_files(draft: &Draft, snapshot: &Snapshot, out: &mut Vec<Value>) {
+    let serve = snapshot.payload().join("serve");
     let config = &draft.config;
     let vars = draft_vars(&serve, config);
     let venv = draft.doc["plane"] == "venv";
@@ -328,7 +395,7 @@ fn missing_files(draft: &Draft, out: &mut Vec<Value>) {
         format!("configs/{config}.sh"),
     ];
     if venv {
-        wanted.push("requirements.txt".to_owned());
+        wanted.extend(venv_scripts(config));
     } else {
         wanted.push("docker-compose.yaml".to_owned());
     }
@@ -363,7 +430,10 @@ fn missing_files(draft: &Draft, out: &mut Vec<Value>) {
         for (_, entry) in compose["configs"].as_object().into_iter().flatten() {
             wanted.extend(entry["file"].as_str().map(|p| compose::expand(p, &vars)));
         }
-        let dockerfile = compose::dockerfile(&compose, &vars);
+    }
+    let compose = read_yaml(&serve.join("docker-compose.yaml")).unwrap_or(Value::Null);
+    if venv || !compose.is_null() {
+        let dockerfile = draft_dockerfile(draft, &compose, &vars);
         if let Ok(text) = std::fs::read_to_string(serve.join(&dockerfile)) {
             wanted.extend(
                 compose::copy_sources(&text)
@@ -384,7 +454,10 @@ fn missing_files(draft: &Draft, out: &mut Vec<Value>) {
                 &[("CONFIG_FILE".to_owned(), config.clone())],
             );
             if !path.contains('$') {
-                wanted.push(path.replace("/app/configs/", "configs/"));
+                let carried = Path::new(&path)
+                    .strip_prefix("/app/configs")
+                    .map(|rest| Path::new("configs").join(rest).display().to_string());
+                wanted.push(carried.unwrap_or(path));
             }
         }
     }
@@ -439,15 +512,20 @@ fn compose_args(serve: &Path, config: &str, multi: bool) -> Vec<String> {
     args
 }
 
-fn broken_settings(draft: &Draft, out: &mut Vec<Value>, unknown: &mut Vec<Value>) {
-    let payload = draft.payload();
+fn broken_settings(
+    draft: &Draft,
+    snapshot: &Snapshot,
+    out: &mut Vec<Value>,
+    unknown: &mut Vec<Value>,
+) {
+    let payload = snapshot.payload();
     let serve = payload.join("serve");
     let mut broken = |location: String, message: String| {
         out.push(finding("broken-settings", &location, message))
     };
-    for file in files_below(&payload) {
+    for file in files_below(payload) {
         let shown = file
-            .strip_prefix(&payload)
+            .strip_prefix(payload)
             .unwrap_or(&file)
             .to_string_lossy()
             .into_owned();
@@ -455,9 +533,21 @@ fn broken_settings(draft: &Draft, out: &mut Vec<Value>, unknown: &mut Vec<Value>
         let problem = match extension {
             "yaml" | "yml" => read_yaml(&file).err().map(|e| e.0),
             "json" => read_json(&file).err().map(|e| e.0),
-            "sh" => output("bash", &["-n", &file.to_string_lossy()], &serve)
-                .filter(|o| !o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_owned()),
+            "sh" => match output("bash", &["-n", &file.to_string_lossy()], payload) {
+                Some(o) if o.status.success() => None,
+                // 124 and above come from `timeout`: bash did not judge the file.
+                Some(o) if o.status.code().is_some_and(|c| c < 124) => {
+                    Some(String::from_utf8_lossy(&o.stderr).trim().to_owned())
+                }
+                _ => {
+                    unknown.push(finding(
+                        "broken-settings",
+                        &shown,
+                        "bash -n 을 실행하지 못해 확인하지 못했습니다.",
+                    ));
+                    None
+                }
+            },
             _ => None,
         };
         if let Some(problem) = problem {
@@ -494,13 +584,11 @@ fn broken_settings(draft: &Draft, out: &mut Vec<Value>, unknown: &mut Vec<Value>
     }
 }
 
-fn base_images(draft: &Draft, out: &mut Vec<Value>, unknown: &mut Vec<Value>) {
-    let serve = draft.payload().join("serve");
-    let Ok(compose) = read_yaml(&serve.join("docker-compose.yaml")) else {
-        return;
-    };
+fn base_images(draft: &Draft, snapshot: &Snapshot, out: &mut Vec<Value>, unknown: &mut Vec<Value>) {
+    let serve = snapshot.payload().join("serve");
+    let compose = read_yaml(&serve.join("docker-compose.yaml")).unwrap_or(Value::Null);
     let vars = draft_vars(&serve, &draft.config);
-    let dockerfile = std::fs::read_to_string(serve.join(compose::dockerfile(&compose, &vars)));
+    let dockerfile = std::fs::read_to_string(serve.join(draft_dockerfile(draft, &compose, &vars)));
     let mut images = dockerfile
         .map(|t| compose::base_images(&t))
         .unwrap_or_default();
@@ -511,10 +599,15 @@ fn base_images(draft: &Draft, out: &mut Vec<Value>, unknown: &mut Vec<Value>) {
     }
     images.sort();
     images.dedup();
-    for image in images
-        .into_iter()
-        .filter(|i| !i.is_empty() && !i.contains("__HINT_"))
-    {
+    for image in images.into_iter().filter(|i| !i.is_empty()) {
+        if image.contains("__HINT_") {
+            unknown.push(finding(
+                "base-image",
+                &image,
+                "자리표시가 든 이미지라 확인하지 못했습니다.",
+            ));
+            continue;
+        }
         let inspected = output("docker", &["manifest", "inspect", &image], &serve);
         if inspected.as_ref().is_some_and(|o| o.status.success()) {
             continue;
@@ -546,18 +639,30 @@ fn base_images(draft: &Draft, out: &mut Vec<Value>, unknown: &mut Vec<Value>) {
     }
 }
 
-/// Runs every check. A failed-serving draft only notes the three file checks.
+/// Runs every check on a snapshot. A failed-serving draft only notes the three file checks.
 ///
 /// # Errors
-/// When the draft cannot be read or git cannot build its tree.
-pub fn run(draft: &Draft, site: &Site) -> Result<Report> {
+/// When the snapshot cannot be read or git fails.
+pub fn run(draft: &Draft, snapshot: &Snapshot, site: &Site) -> Result<Report> {
     let mut report = Report::default();
-    leaks(draft, site, &mut report)?;
-    duplicate(draft, site, &mut report)?;
+    leaks(draft, snapshot, site, &mut report)?;
+    duplicate(draft, snapshot, site, &mut report)?;
+    let resolved = site
+        .workspace
+        .join("output")
+        .join(&draft.topology)
+        .join("resolved.json");
+    if resolved.is_file() {
+        if let Err(e) = read_json(&resolved) {
+            report
+                .unknown
+                .push(finding("broken-settings", "resolved.json", e.0));
+        }
+    }
     let mut files = Vec::new();
-    missing_files(draft, &mut files);
-    broken_settings(draft, &mut files, &mut report.unknown);
-    base_images(draft, &mut files, &mut report.unknown);
+    missing_files(draft, snapshot, &mut files);
+    broken_settings(draft, snapshot, &mut files, &mut report.unknown);
+    base_images(draft, snapshot, &mut files, &mut report.unknown);
     if draft.failed {
         report.noted.append(&mut files);
     } else {

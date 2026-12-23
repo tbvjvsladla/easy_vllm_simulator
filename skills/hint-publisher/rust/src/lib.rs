@@ -10,6 +10,7 @@ pub mod payload;
 pub mod pii;
 pub mod record;
 pub mod scrub;
+pub mod snapshot;
 pub mod tag;
 
 use std::path::Path;
@@ -88,12 +89,18 @@ pub fn json_text(value: &Value) -> String {
     agent_runtime_support::json::pretty(&sorted(value)) + "\n"
 }
 
-/// `KEY=value` lines of an env file; a missing file is empty.
-pub fn env_file(path: &Path) -> Vec<(String, String)> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
+/// `KEY=value` lines of an env file. A missing file is empty; bytes that are not UTF-8 are replaced.
+///
+/// # Errors
+/// When an existing file cannot be read.
+pub fn read_env(path: &Path) -> std::io::Result<Vec<(String, String)>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
     };
-    text.lines()
+    let pairs = String::from_utf8_lossy(&bytes)
+        .lines()
         .filter_map(|line| {
             let line = line.trim();
             let (key, value) = line
@@ -107,7 +114,13 @@ pub fn env_file(path: &Path) -> Vec<(String, String)> {
                 )
             })
         })
-        .collect()
+        .collect();
+    Ok(pairs)
+}
+
+/// The variables a serving env file expands to; an unreadable file defines none, as for compose.
+pub fn env_file(path: &Path) -> Vec<(String, String)> {
+    read_env(path).unwrap_or_default()
 }
 
 /// Seconds since the Unix epoch.

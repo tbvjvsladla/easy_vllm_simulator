@@ -23,22 +23,18 @@ impl<'a> Git<'a> {
         Self { dir, token: None }
     }
 
-    /// Uses the token of `workspace` when `remote` is an https URL.
+    /// Uses the token of `workspace` when `remote` is a GitHub https URL; no other host receives it.
     pub fn authenticated(dir: &'a Path, workspace: &Path, remote: &str) -> Self {
         let mut git = Self::new(dir);
-        let https = git
+        let github = git
             .try_out(&["remote", "get-url", "--push", remote])
             .unwrap_or_else(|| remote.to_owned())
-            .starts_with("https://");
-        if https {
+            .starts_with("https://github.com/");
+        if github {
             git.token = std::env::var(TOKEN_KEY)
                 .ok()
                 .filter(|t| !t.is_empty())
-                .or_else(|| {
-                    crate::env_file(&workspace.join(TOKEN_ENV_FILE_REL))
-                        .into_iter()
-                        .find_map(|(k, v)| (k == TOKEN_KEY && !v.is_empty()).then_some(v))
-                });
+                .or_else(|| env_value(workspace, TOKEN_KEY));
         }
         git
     }
@@ -149,4 +145,21 @@ impl<'a> Git<'a> {
         }
         tree
     }
+}
+
+/// Every `KEY=VALUE` line of the workspace token file.
+///
+/// # Errors
+/// When the file exists and cannot be read.
+pub fn env_entries(workspace: &Path) -> Result<Vec<(String, String)>> {
+    crate::read_env(&workspace.join(TOKEN_ENV_FILE_REL))
+        .or_else(|e| fail(format!("{TOKEN_ENV_FILE_REL} 를 읽지 못했습니다: {e}")))
+}
+
+/// One non-empty variable of the token file. An unreadable file gives none here; the leak check blocks it.
+pub fn env_value(workspace: &Path, key: &str) -> Option<String> {
+    let entries = env_entries(workspace).ok()?;
+    entries
+        .into_iter()
+        .find_map(|(k, v)| (k == key && !v.is_empty()).then_some(v))
 }

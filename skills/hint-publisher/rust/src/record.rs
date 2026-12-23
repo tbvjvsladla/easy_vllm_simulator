@@ -123,8 +123,9 @@ impl Cell {
             // A measured log is also kept for successful starts.
             let measured = name.ends_with("_measured.log")
                 && !name.starts_with("slave")
-                && std::fs::read_to_string(&path)
-                    .is_ok_and(|t| !t.contains("Application startup complete"));
+                && !std::fs::read(&path).is_ok_and(|bytes| {
+                    String::from_utf8_lossy(&bytes).contains("Application startup complete")
+                });
             if exited || measured {
                 let time = name
                     .split(['_', '.'])

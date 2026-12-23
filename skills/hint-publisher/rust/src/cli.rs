@@ -7,8 +7,9 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 
 use crate::check::{self, Draft, Site};
 use crate::scrub::files_below;
+use crate::snapshot::Snapshot;
 use crate::tag::{self, Approval};
-use crate::{catalog, env_file, fail, payload, Result, Value};
+use crate::{catalog, fail, payload, Result, Value};
 
 fn command() -> Command {
     let value = |name: &'static str, value_name: &'static str, help: &'static str| {
@@ -104,11 +105,7 @@ fn site(workspace: &Path, args: &ArgMatches, remote: &str) -> Result<(Site, bool
     let configured = text(args, "hint-clone")
         .map(str::to_owned)
         .or_else(|| std::env::var("HINT_CLONE_DIR").ok())
-        .or_else(|| {
-            env_file(&workspace.join(crate::git::TOKEN_ENV_FILE_REL))
-                .into_iter()
-                .find_map(|(k, v)| (k == "HINT_CLONE_DIR").then_some(v))
-        })
+        .or_else(|| crate::git::env_value(workspace, "HINT_CLONE_DIR"))
         .filter(|v| !v.is_empty());
     let git_dir = match &configured {
         Some(clone) => {
@@ -145,20 +142,21 @@ fn print_findings(report: &check::Report) {
         ("적어 둠", &report.noted),
         ("확인 못 함", &report.unknown),
     ] {
-        for row in rows {
-            let part = |k: &str| row[k].as_str().unwrap_or("");
-            println!(
-                "  [{label}] {} {}: {}",
-                part("kind"),
-                part("where"),
-                part("message")
-            );
-        }
+        check::print_rows(label, rows);
     }
 }
 
 fn status(report: &check::Report) -> ExitCode {
-    ExitCode::from(u8::from(!report.blocked.is_empty()))
+    if report.blocked.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn run_check(draft: &Draft, site: &Site) -> Result<check::Report> {
+    let snapshot = Snapshot::take(draft, &site.git_dir)?;
+    check::run(draft, &snapshot, site)
 }
 
 fn make(repo: &Path, args: &ArgMatches) -> Result<ExitCode> {
@@ -174,10 +172,12 @@ fn make(repo: &Path, args: &ArgMatches) -> Result<ExitCode> {
         remote,
     };
     let made = payload::make(&request, &site.git_dir)?;
-    let report = check::run(&Draft::open(&made.dir)?, &site)?;
+    let report = run_check(&Draft::open(&made.dir)?, &site)?;
     println!(
-        "이름: {}\n결과: {}\n원격: {remote}\n파일:",
-        made.tag, made.result
+        "이름: {}\n결과: {}\n근거 기록: {}\n원격: {remote}\n파일:",
+        made.tag,
+        made.result,
+        made.record.display()
     );
     let payload = made.dir.join("payload");
     for file in files_below(&payload) {
@@ -206,7 +206,7 @@ fn make(repo: &Path, args: &ArgMatches) -> Result<ExitCode> {
 fn check_command(repo: &Path, args: &ArgMatches) -> Result<ExitCode> {
     let draft = Draft::open(Path::new(text(args, "draft").unwrap_or_default()))?;
     let (site, _) = site(repo, args, draft.doc["remote"].as_str().unwrap_or("origin"))?;
-    let report = check::run(&draft, &site)?;
+    let report = run_check(&draft, &site)?;
     if args.get_flag("json") {
         print!("{}", crate::json_text(&report.to_json()));
     } else {

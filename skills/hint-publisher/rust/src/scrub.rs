@@ -12,6 +12,8 @@ pub struct Slot {
     pub placeholder: String,
     pub meaning: &'static str,
     pub example: &'static str,
+    /// A path found outside the manifests stays where it is written as a shell default.
+    keeps_default: bool,
 }
 
 /// The values replaced in one draft.
@@ -20,12 +22,12 @@ pub struct Slots(pub Vec<Slot>);
 
 fn describe(kind: &str) -> (&'static str, &'static str) {
     match kind {
-        "NAS_MODEL_DIR" => ("모델 체크포인트를 둔 폴더", "/data/models"),
-        "QUANT_MODEL_DIR" => ("양자화 모델을 둔 폴더", "/data/quant_models"),
-        "TIKTOKEN_DIR" => ("tiktoken 캐시 폴더", "/data/tiktoken_cache"),
-        "PLE_MMAP_DIR" => ("PLE mmap 스테이징 폴더", "/data/ple_mmap"),
-        "WORK_DIR" => ("이 저장소를 둔 폴더", "/data/easy_vllm"),
-        "HOME_DIR" => ("사용자 홈 폴더", "/data/user"),
+        "NAS_MODEL_DIR" => ("모델 체크포인트를 둔 폴더", "data/models"),
+        "QUANT_MODEL_DIR" => ("양자화 모델을 둔 폴더", "data/quant_models"),
+        "TIKTOKEN_DIR" => ("tiktoken 캐시 폴더", "data/tiktoken_cache"),
+        "PLE_MMAP_DIR" => ("PLE mmap 스테이징 폴더", "data/ple_mmap"),
+        "WORK_DIR" => ("이 저장소를 둔 폴더", "data/easy_vllm"),
+        "HOME_DIR" => ("사용자 홈 폴더", "data/user"),
         "NODE_IP" => ("노드 사이 통신에 쓰는 IP", "192.0.2.10"),
         "HOSTNAME" => ("장비 이름", "gpu-node-1"),
         "SSH_USER" => ("SSH 계정", "user"),
@@ -33,7 +35,8 @@ fn describe(kind: &str) -> (&'static str, &'static str) {
             "노드 사이 통신 장치 이름(`ip link`, `ibdev2netdev`)",
             "eth0",
         ),
-        _ => ("개인 경로", "/data/path"),
+        "SECRET" => ("비밀 값(토큰·키·비밀번호)", "자기 값"),
+        _ => ("개인 경로", "data/path"),
     }
 }
 
@@ -98,9 +101,40 @@ fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric()
 }
 
-/// Byte offsets where `value` stands as a whole word.
+/// Values of the env variables whose name says they are a credential.
+pub fn secret_values(pairs: Vec<(String, String)>) -> impl Iterator<Item = String> {
+    pairs.into_iter().filter_map(|(key, value)| {
+        let named = key.to_ascii_uppercase().split('_').any(|part| {
+            // `TIKTOKEN_…` names a tokenizer cache.
+            part != "TIKTOKEN"
+                && ["TOKEN", "KEY", "SECRET", "PASSWORD"]
+                    .iter()
+                    .any(|w| part.ends_with(w))
+        });
+        let placeholder = value.contains("__HINT_") || value.starts_with(['$', '<']);
+        let plain = matches!(value.to_ascii_lowercase().as_str(), "true" | "false")
+            || value.chars().all(|c| c.is_ascii_digit());
+        // Shorter values would be found all over ordinary text.
+        (named && !placeholder && !plain && value.len() >= 4).then_some(value)
+    })
+}
+
+/// Whether `before` ends inside the default of `${NAME:-/…`, up to the path's leading `/`.
+pub fn is_shell_default(before: &str) -> bool {
+    let before = before.strip_suffix('/').unwrap_or(before);
+    before
+        .strip_suffix(":-")
+        .and_then(|head| head.rsplit_once("${"))
+        .is_some_and(|(_, name)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+/// Byte offsets where `value` stands as a whole word, ignoring ASCII case.
 pub fn word_hits(text: &str, value: &str) -> Vec<usize> {
-    text.match_indices(value)
+    // ASCII lowering keeps every byte offset.
+    text.to_ascii_lowercase()
+        .match_indices(&value.to_ascii_lowercase())
         .map(|(at, _)| at)
         .filter(|at| {
             let before = text[..*at].chars().next_back();
@@ -117,8 +151,11 @@ impl Slots {
     /// Collects the values of the manifest, the env files and the texts themselves.
     pub fn collect(manifest: &Value, envs: &[&Path], texts: &[String]) -> Self {
         let mut values = manifest_values(manifest);
+        let manifest_count = values.len();
         for path in envs {
-            for (key, value) in env_file(path) {
+            let pairs = env_file(path);
+            values.extend(secret_values(pairs.clone()).map(|v| ("SECRET", v)));
+            for (key, value) in pairs {
                 let kind = match key.as_str() {
                     "NAS_MODEL_PATH" => "NAS_MODEL_DIR",
                     "QUANT_MODEL_PATH" => "QUANT_MODEL_DIR",
@@ -138,7 +175,7 @@ impl Slots {
                 .into_iter()
                 .flat_map(|p| matches(p, text))
             {
-                if found.starts_with("/home/") && !text[..at].ends_with(":-") {
+                if found.starts_with("/home/") && !is_shell_default(&text[..at]) {
                     let home: Vec<&str> = found.splitn(4, '/').take(3).collect();
                     values.push(("HOME_DIR", home.join("/")));
                 }
@@ -166,11 +203,12 @@ impl Slots {
 
         let mut slots: Vec<Slot> = Vec::new();
         let mut counts: Vec<(&str, usize)> = Vec::new();
-        for (kind, value) in values {
-            let value = value
-                .trim_end_matches('/')
-                .trim_start_matches('/')
-                .to_owned();
+        for (at, (kind, value)) in values.into_iter().enumerate() {
+            let value = match kind {
+                "SECRET" => value,
+                _ => value.trim_matches('/').to_owned(),
+            };
+            let path = kind.ends_with("_DIR") || kind == "PATH";
             if value.is_empty() || slots.iter().any(|s| s.value == value) {
                 continue;
             }
@@ -192,19 +230,19 @@ impl Slots {
                 placeholder: format!("__HINT_{kind}{suffix}__"),
                 meaning,
                 example,
+                keeps_default: path && at >= manifest_count,
             });
         }
         slots.sort_by_key(|s| std::cmp::Reverse(s.value.len()));
         Self(slots)
     }
 
-    /// Replaces every value; `${VAR:-…}` defaults stay.
+    /// Replaces every value. Only paths that no manifest names stay as `${VAR:-…}` defaults.
     pub fn apply(&self, text: &str) -> String {
         let mut text = text.to_owned();
         for slot in &self.0 {
             for at in word_hits(&text, &slot.value).into_iter().rev() {
-                let before = &text[..at];
-                if before.strip_suffix('/').unwrap_or(before).ends_with(":-") {
+                if slot.keeps_default && is_shell_default(&text[..at]) {
                     continue;
                 }
                 text.replace_range(at..at + slot.value.len(), &slot.placeholder);

@@ -2,6 +2,7 @@
 
 use crate::check::{self, Draft, Site};
 use crate::git::Git;
+use crate::snapshot::Snapshot;
 use crate::{fail, read_json, write, Result};
 
 pub use crate::git::{TOKEN_ENV_FILE_REL, TOKEN_KEY};
@@ -54,7 +55,12 @@ fn check_campaign(site: &Site, draft: &Draft, id: &str, cell: &str) -> Result<()
     }
 }
 
-fn create_tag(draft: &mut Draft, git: &Git<'_>, site: &Site) -> Result<String> {
+fn create_tag(
+    draft: &mut Draft,
+    snapshot: &Snapshot,
+    git: &Git<'_>,
+    site: &Site,
+) -> Result<String> {
     let rows = git.ls_remote(&site.remote, HINT_BRANCH)?;
     let Some((guide, _)) = rows.into_iter().find(|(_, r)| r == HINT_BRANCH) else {
         return fail("원격에 hint 브랜치(안내문)가 없습니다. 안내문을 먼저 올려야 합니다.");
@@ -67,7 +73,6 @@ fn create_tag(draft: &mut Draft, git: &Git<'_>, site: &Site) -> Result<String> {
         &site.remote,
         HINT_BRANCH,
     ])?;
-    let tree = git.tree_of(&draft.payload())?;
     let email = ["hints", "easy-vllm.invalid"].join("@");
     let identity = [
         ("GIT_AUTHOR_NAME", SYNTHETIC_NAME),
@@ -78,7 +83,7 @@ fn create_tag(draft: &mut Draft, git: &Git<'_>, site: &Site) -> Result<String> {
     let commit = git.out_with(
         &[
             "commit-tree",
-            &tree,
+            &snapshot.tree,
             "-p",
             &guide,
             "-m",
@@ -91,11 +96,11 @@ fn create_tag(draft: &mut Draft, git: &Git<'_>, site: &Site) -> Result<String> {
         .try_out(&["rev-parse", "--verify", "--quiet", &reference])
         .is_some()
     {
-        // Left over from an interrupted push of this draft; the check refused any other tag of this name.
+        // Left over from an interrupted push of this draft: the check refused a tag that is not `tag_object`.
         git.out(&["tag", "-d", &draft.tag])?;
     }
     let message = draft.dir.join("tag-message.txt");
-    write(&message, draft.message()?)?;
+    write(&message, &snapshot.message)?;
     let file = message.to_string_lossy();
     git.out_with(
         &[
@@ -132,20 +137,18 @@ pub fn push(draft: &mut Draft, site: &Site, approval: &Approval<'_>) -> Result<(
         Approval::Said(_) => {}
         Approval::Campaign { id, cell } => check_campaign(site, draft, id, cell)?,
     }
-    if draft.has_open_slots() {
+    // Everything checked and published below is this one tree, whatever happens to the folder meanwhile.
+    let snapshot = Snapshot::take(draft, &site.git_dir)?;
+    if snapshot.has_open_slots()? {
         return fail("README.md 와 JOURNEY.md 의 `<<작성: …>>` 자리를 모두 채운 뒤 올리세요.");
     }
-    let report = check::run(draft, site)?;
+    if draft.failed && snapshot.failure_reason()?.is_none() {
+        return fail("README.md 첫머리에 `서빙 실패. 이유: …` 줄이 없습니다.");
+    }
+    let report = check::run(draft, &snapshot, site)?;
     let list = |rows: &[crate::Value]| {
         rows.iter()
-            .map(|r| {
-                format!(
-                    "\n  {} {}: {}",
-                    r["kind"].as_str().unwrap_or(""),
-                    r["where"].as_str().unwrap_or(""),
-                    r["message"].as_str().unwrap_or("")
-                )
-            })
+            .map(|r| format!("\n  {}", check::row_text(r)))
             .collect::<String>()
     };
     if !report.blocked.is_empty() {
@@ -163,12 +166,14 @@ pub fn push(draft: &mut Draft, site: &Site, approval: &Approval<'_>) -> Result<(
             list(&report.unknown)
         ));
     }
+    check::print_rows("적어 둠", &report.noted);
+    check::print_rows("확인 못 함", &report.unknown);
     if report.published {
         println!("원격에 같은 내용의 태그가 이미 있습니다: {}", draft.tag);
         return Ok(());
     }
     let git = Git::authenticated(&site.git_dir, &site.workspace, &site.remote);
-    let object = create_tag(draft, &git, site)?;
+    let object = create_tag(draft, &snapshot, &git, site)?;
     let reference = format!("refs/tags/{}", draft.tag);
     let refspec = format!("{reference}:{reference}");
     git.out(&[

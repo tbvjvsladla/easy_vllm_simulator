@@ -37,32 +37,33 @@ pub fn serve_files(cell: &Cell) -> Result<Vec<String>> {
             .map(str::to_owned),
         );
     }
-    if cell.plane == "venv" {
-        wanted.push("requirements.txt".to_owned());
-    } else {
-        let compose = read_yaml(&cell.dir.join("docker-compose.yaml"))?;
-        let dockerfile = compose::dockerfile(&compose, &cell.vars());
-        let sources =
-            std::fs::read_to_string(cell.dir.join(&dockerfile)).map(|t| compose::copy_sources(&t));
-        for source in sources.unwrap_or_default() {
-            let source = source.trim_start_matches("./").trim_end_matches(['/', '*']);
-            let path = cell.dir.join(source);
-            // `COPY .` names the whole folder, which holds records and the manifest; only the listed files are carried.
-            if matches!(source, "" | ".") {
-                continue;
-            }
-            if path.is_dir() {
-                for file in scrub::files_below(&path) {
-                    if let Ok(relative) = file.strip_prefix(&cell.dir) {
-                        wanted.push(relative.to_string_lossy().into_owned());
-                    }
-                }
-            } else {
-                wanted.push(source.to_owned());
-            }
+    let dockerfile = cell_dockerfile(cell)?;
+    let sources =
+        std::fs::read_to_string(cell.dir.join(&dockerfile)).map(|t| compose::copy_sources(&t));
+    for source in sources.unwrap_or_default() {
+        let source = source.trim_start_matches("./").trim_end_matches(['/', '*']);
+        let path = cell.dir.join(source);
+        // `COPY .` names the whole folder, which holds records and the manifest; only the listed files are carried.
+        if matches!(source, "" | ".") {
+            continue;
         }
+        if path.is_dir() {
+            for file in scrub::files_below(&path) {
+                if let Ok(relative) = file.strip_prefix(&cell.dir) {
+                    wanted.push(relative.to_string_lossy().into_owned());
+                }
+            }
+        } else {
+            wanted.push(source.to_owned());
+        }
+    }
+    wanted.push(dockerfile);
+    let venv = cell.plane == "venv";
+    if venv {
+        wanted.push("requirements.txt".to_owned());
+        wanted.extend(venv_scripts(config));
+    } else {
         wanted.push("docker-compose.yaml".to_owned());
-        wanted.push(dockerfile);
     }
     wanted.sort();
     wanted.dedup();
@@ -71,6 +72,25 @@ pub fn serve_files(cell: &Cell) -> Result<Vec<String>> {
         .into_iter()
         .filter(|f| safe(f) && cell.dir.join(f).is_file())
         .collect())
+}
+
+/// The two scripts that hold the commands a venv serving was prepared and started with.
+pub fn venv_scripts(config: &str) -> [String; 2] {
+    ["build", "serve"].map(|step| format!("venv/{config}/{step}.sh"))
+}
+
+/// The compose file of a cell; a venv cell may have none.
+fn cell_compose(cell: &Cell) -> Result<Value> {
+    let path = cell.dir.join("docker-compose.yaml");
+    if cell.plane == "venv" && !path.is_file() {
+        return Ok(Value::Null);
+    }
+    read_yaml(&path)
+}
+
+/// The Dockerfile of the image a cell serves with, or takes its venv wheels from.
+fn cell_dockerfile(cell: &Cell) -> Result<String> {
+    Ok(compose::dockerfile(&cell_compose(cell)?, &cell.vars()))
 }
 
 /// What `make` is asked for.
@@ -91,6 +111,8 @@ pub struct Draft {
     pub result: &'static str,
     pub new_words: Vec<String>,
     pub missing: Vec<String>,
+    /// The serving record the draft is based on.
+    pub record: PathBuf,
 }
 
 fn pick(cell: &Cell, failed: bool) -> Result<(Record, Option<Record>)> {
@@ -184,16 +206,8 @@ impl Source<'_> {
     }
 
     fn base_image(&self) -> Option<String> {
-        if self.cell.plane == "venv" {
-            return None;
-        }
-        let compose = read_yaml(&self.cell.dir.join("docker-compose.yaml")).ok()?;
-        let dockerfile = std::fs::read_to_string(
-            self.cell
-                .dir
-                .join(compose::dockerfile(&compose, &self.vars)),
-        )
-        .ok()?;
+        let dockerfile = cell_dockerfile(&self.cell).ok()?;
+        let dockerfile = std::fs::read_to_string(self.cell.dir.join(dockerfile)).ok()?;
         compose::base_images(&dockerfile).into_iter().next()
     }
 
@@ -219,21 +233,34 @@ impl Source<'_> {
         )
     }
 
-    fn commands(&self) -> (Vec<String>, Vec<String>) {
+    /// `docker build` of the image the venv takes its wheels from, with the compose build arguments.
+    fn image_build(&self) -> Result<String> {
+        let compose = cell_compose(&self.cell)?;
+        let mut args = vec![format!("docker build -f {}", cell_dockerfile(&self.cell)?)];
+        let declared = compose::services(&compose)
+            .into_iter()
+            .find_map(|(_, s)| s["build"]["args"].as_object().cloned());
+        for (key, value) in declared.into_iter().flatten() {
+            let value = compose::expand(value.as_str().unwrap_or(""), &self.vars);
+            if !value.is_empty() {
+                args.push(format!("--build-arg {key}='{value}'"));
+            }
+        }
+        let image = self.var("IMAGE_TAG").map(str::to_owned);
+        let image = image.unwrap_or_else(|| format!("easy-vllm:{}", self.cell.config));
+        args.push(format!("-t {image} ."));
+        Ok(args.join(" "))
+    }
+
+    fn commands(&self) -> Result<(Vec<String>, Vec<String>)> {
         let config = &self.cell.config;
         if self.cell.plane == "venv" {
-            let build = [
-                "cd serve",
-                "python3 -m venv .venv",
-                ". .venv/bin/activate",
-                "pip install -r requirements.txt",
-            ];
-            let serve = ["cd serve", ". .venv/bin/activate", "set -a", ". ./.env", &format!(". envs/.env.{config}"), "set +a"]
-                .map(str::to_owned)
-                .into_iter()
-                .chain([format!("vllm serve --config configs/{config}.yaml --served-model-name \"$SERVING_MODEL_NAME\"")])
-                .collect();
-            return (build.map(str::to_owned).to_vec(), serve);
+            let [build, serve] = venv_scripts(config).map(|script| format!("bash {script}"));
+            let enter = "cd serve".to_owned();
+            return Ok((
+                vec![enter.clone(), self.image_build()?, build],
+                vec![enter, serve],
+            ));
         }
         let multi = self.cell.topology == "multi";
         let cluster = if multi {
@@ -256,7 +283,35 @@ impl Source<'_> {
             serve.push("# 두 번째 노드에서 같은 serve 폴더를 두고:".to_owned());
             serve.push(format!("{base} --profile slave up -d"));
         }
-        (build, serve)
+        Ok((build, serve))
+    }
+
+    /// Where `model:` of the serving yaml is, taken from the compose mounts.
+    fn model_location(&self, model: &str) -> String {
+        let yaml = format!("`serve/configs/{}.yaml`의 `model:`", self.cell.config);
+        let compose = cell_compose(&self.cell).unwrap_or(Value::Null);
+        let mounts = compose::services(&compose);
+        let mounted = mounts
+            .iter()
+            .flat_map(|(_, s)| s["volumes"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .find_map(|volume| {
+                let volume = compose::expand(volume, &self.vars);
+                let (source, target) = volume.split_once(':')?;
+                let target = target.split(':').next()?;
+                let rest = Path::new(model).strip_prefix(target).ok()?;
+                Some((
+                    source.to_owned(),
+                    target.to_owned(),
+                    rest.display().to_string(),
+                ))
+            });
+        match mounted {
+            Some((source, target, rest)) if self.cell.plane != "venv" => format!(
+                "모델 위치: `{source}` 폴더가 컨테이너의 `{target}`로 붙고, {yaml}은 그 아래 `{rest}`다."
+            ),
+            _ => format!("모델 위치: {yaml}은 `{model}`이다."),
+        }
     }
 
     fn readme(
@@ -265,7 +320,7 @@ impl Source<'_> {
         result: &str,
         slots: &Slots,
         files: &[(String, String)],
-    ) -> String {
+    ) -> Result<String> {
         let config = &self.cell.config;
         let nodes = if self.cell.topology == "multi" { 2 } else { 1 };
         let gpus = self.manifest["gpus_per_node"].as_u64().unwrap_or(1);
@@ -331,9 +386,15 @@ impl Source<'_> {
             }
         }
 
-        let (build, serve) = self.commands();
+        out += &format!("\n{}\n", self.model_location(model));
+
+        let (build, serve) = self.commands()?;
         let port = self.var("SERVING_PORT").unwrap_or("8000");
-        out += &format!("\n## 빌드\n\n```bash\n{}\n```\n", build.join("\n"));
+        out += "\n## 빌드\n\n";
+        if self.cell.plane == "venv" {
+            out += "도커 이미지가 먼저 필요합니다. venv에 넣을 휠을 그 이미지에서 꺼냅니다.\n\n";
+        }
+        out += &format!("```bash\n{}\n```\n", build.join("\n"));
         out += &format!("\n## 서빙\n\n```bash\n{}\n```\n\n확인:\n\n```bash\ncurl http://localhost:{port}/v1/models\n```\n", serve.join("\n"));
         out += &format!(
             "\n## 막히면 묻기\n\n이 폴더와 오류 로그를 에이전트에게 보여 주고 물어본다. 예:\n\n\
@@ -368,7 +429,7 @@ impl Source<'_> {
             out += &format!("- 워커 쪽 서빙 기록: 없음({kept}). 워커에 넘긴 값은 `serve/envs/.env.cluster`, `.env.interconnect`\n");
         }
         out += "\n## 이미 아는 차이\n\n<<작성: 받는 사람 장비에서 달라질 수 있는 것을 한 줄씩. 없으면 없다고 적기>>\n";
-        out
+        Ok(out)
     }
 
     fn journey(&self) -> String {
@@ -487,7 +548,7 @@ pub fn make(request: &Request<'_>, git_dir: &Path) -> Result<Draft> {
     }
     let envs: Vec<PathBuf> = originals
         .iter()
-        .filter(|(f, _)| f == ".env" || f.starts_with("envs/"))
+        .filter(|(f, _)| f == ".env" || Path::new(f).starts_with("envs"))
         .map(|(f, _)| source.cell.dir.join(f))
         .collect();
     let envs: Vec<&Path> = envs.iter().map(PathBuf::as_path).collect();
@@ -516,7 +577,7 @@ pub fn make(request: &Request<'_>, git_dir: &Path) -> Result<Draft> {
     let missing = source.missing(base_model.as_deref());
     write(
         &payload.join("README.md"),
-        slots.apply(&source.readme(&name, result, &slots, &files)),
+        slots.apply(&source.readme(&name, result, &slots, &files)?),
     )?;
     write(&payload.join("JOURNEY.md"), source.journey())?;
     let doc = source.payload(&name, result, base_model.as_deref(), &missing);
@@ -524,7 +585,11 @@ pub fn make(request: &Request<'_>, git_dir: &Path) -> Result<Draft> {
         &payload.join("PAYLOAD.json"),
         slots.apply(&crate::json_text(&doc)),
     )?;
+    let dockerfile = (source.cell.plane == "venv")
+        .then(|| cell_dockerfile(&source.cell))
+        .transpose()?;
     let draft = json!({
+        "dockerfile": dockerfile,
         "tag": name.tag, "result": result, "remote": source.request.remote, "new_words": name.new_words,
         "config": source.cell.config, "topology": source.cell.topology, "plane": source.cell.plane,
     });
@@ -535,6 +600,7 @@ pub fn make(request: &Request<'_>, git_dir: &Path) -> Result<Draft> {
         result,
         new_words: name.new_words,
         missing,
+        record: source.record.path,
     })
 }
 
