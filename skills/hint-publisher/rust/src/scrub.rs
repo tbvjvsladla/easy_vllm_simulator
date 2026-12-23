@@ -14,6 +14,8 @@ pub struct Slot {
     pub example: &'static str,
     /// A path found outside the manifests stays where it is written as a shell default.
     keeps_default: bool,
+    /// A credential is replaced only where it is not part of a longer word.
+    secret: bool,
 }
 
 /// The values replaced in one draft.
@@ -101,6 +103,28 @@ fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric()
 }
 
+fn is_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The text an env value spells out: a shell default counts, a bare reference to a variable does not.
+fn literal(value: &str) -> &str {
+    if let Some(body) = value.strip_prefix("${").and_then(|v| v.strip_suffix('}')) {
+        let rest = body.trim_start_matches(is_name);
+        let default = rest.strip_prefix(":-").or_else(|| rest.strip_prefix('-'));
+        return default.map_or("", |d| literal(d.trim_matches(['"', '\''])));
+    }
+    match value.strip_prefix('$') {
+        Some(name) if name.chars().all(is_name) => "",
+        _ => value,
+    }
+}
+
+/// Words written where a key is required but none is used.
+const STAND_INS: [&str; 9] = [
+    "true", "false", "none", "null", "empty", "dummy", "token", "changeme", "test",
+];
+
 /// Values of the env variables whose name says they are a credential.
 pub fn secret_values(pairs: Vec<(String, String)>) -> impl Iterator<Item = String> {
     pairs.into_iter().filter_map(|(key, value)| {
@@ -111,11 +135,14 @@ pub fn secret_values(pairs: Vec<(String, String)>) -> impl Iterator<Item = Strin
                     .iter()
                     .any(|w| part.ends_with(w))
         });
-        let placeholder = value.contains("__HINT_") || value.starts_with(['$', '<']);
-        let plain = matches!(value.to_ascii_lowercase().as_str(), "true" | "false")
-            || value.chars().all(|c| c.is_ascii_digit());
+        let value = literal(&value);
+        let lower = value.to_ascii_lowercase();
+        let placeholder = value.contains("__HINT_") || value.starts_with('<');
+        let plain = STAND_INS.contains(&lower.as_str())
+            || lower.chars().all(|c| c == 'x')
+            || lower.chars().all(|c| c.is_ascii_digit());
         // Shorter values would be found all over ordinary text.
-        (named && !placeholder && !plain && value.len() >= 4).then_some(value)
+        (named && !placeholder && !plain && value.len() >= 4).then(|| value.to_owned())
     })
 }
 
@@ -125,17 +152,33 @@ pub fn is_shell_default(before: &str) -> bool {
     before
         .strip_suffix(":-")
         .and_then(|head| head.rsplit_once("${"))
-        .is_some_and(|(_, name)| {
-            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        .is_some_and(|(_, name)| !name.is_empty() && name.chars().all(is_name))
+}
+
+/// Byte offsets of `value`, ignoring ASCII case.
+fn occurrences(text: &str, value: &str) -> Vec<usize> {
+    // ASCII lowering keeps every byte offset.
+    let lower = text.to_ascii_lowercase();
+    lower
+        .match_indices(&value.to_ascii_lowercase())
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// Byte offsets of a credential with no letter, digit or `_` on either side.
+pub fn secret_hits(text: &str, value: &str) -> Vec<usize> {
+    occurrences(text, value)
+        .into_iter()
+        .filter(|at| {
+            !text[..*at].ends_with(is_name) && !text[at + value.len()..].starts_with(is_name)
         })
+        .collect()
 }
 
 /// Byte offsets where `value` stands as a whole word, ignoring ASCII case.
 pub fn word_hits(text: &str, value: &str) -> Vec<usize> {
-    // ASCII lowering keeps every byte offset.
-    text.to_ascii_lowercase()
-        .match_indices(&value.to_ascii_lowercase())
-        .map(|(at, _)| at)
+    occurrences(text, value)
+        .into_iter()
         .filter(|at| {
             let before = text[..*at].chars().next_back();
             let after = text[at + value.len()..].chars().next();
@@ -231,6 +274,7 @@ impl Slots {
                 meaning,
                 example,
                 keeps_default: path && at >= manifest_count,
+                secret: kind == "SECRET",
             });
         }
         slots.sort_by_key(|s| std::cmp::Reverse(s.value.len()));
@@ -241,7 +285,8 @@ impl Slots {
     pub fn apply(&self, text: &str) -> String {
         let mut text = text.to_owned();
         for slot in &self.0 {
-            for at in word_hits(&text, &slot.value).into_iter().rev() {
+            let hits = if slot.secret { secret_hits } else { word_hits };
+            for at in hits(&text, &slot.value).into_iter().rev() {
                 if slot.keeps_default && is_shell_default(&text[..at]) {
                     continue;
                 }

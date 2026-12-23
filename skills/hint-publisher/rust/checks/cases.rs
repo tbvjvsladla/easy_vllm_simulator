@@ -318,29 +318,59 @@ fn append(draft: &Path, file: &str, line: &str) {
 #[test]
 fn published_tree_is_the_checked_tree() {
     let (site, draft) = filled("tree");
-    let snapshot = hintlib::snapshot::Snapshot::take(
-        &hintlib::check::Draft::open(&draft).expect("draft"),
-        &site.repo,
-    )
-    .expect("snapshot");
-    append(
+    put(
         &draft,
-        "payload/JOURNEY.md",
-        "written after the tree was taken",
+        "payload/serve/Dockerfile",
+        "FROM example.invalid/base:1\n",
     );
-    let copy = hintlib::read(&snapshot.payload().join("JOURNEY.md")).expect("copy");
-    assert!(!copy.contains("after the tree"));
-    let path = draft.to_string_lossy().into_owned();
-    assert!(site
-        .hint(&["push", &path, "--approved", "yes"])
-        .status
-        .success());
-    let pushed = git(&site.remote, &["tag", "-l"]);
-    let journey = git(&site.remote, &["show", &format!("{pushed}:JOURNEY.md")]);
+    // A `docker` that changes the draft while the base image is being looked up.
+    let journey = draft.join("payload/JOURNEY.md");
+    put(
+        &site.root,
+        "docker.sh",
+        &format!(
+            "#!/bin/sh\necho 'written during the check' >>'{}'\n",
+            journey.display()
+        ),
+    );
+    std::fs::create_dir(site.root.join("bin")).expect("fixture folder");
+    // Installed by another process, so this one never holds the program open for writing.
+    let installed = Command::new("install")
+        .args(["-m", "755"])
+        .arg(site.root.join("docker.sh"))
+        .arg(site.root.join("bin/docker"))
+        .status()
+        .expect("install runs");
+    assert!(installed.success());
+    let path = std::env::join_paths(std::iter::once(site.root.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").expect("PATH is set")),
+    ))
+    .expect("PATH");
+
+    let pushed = Command::new(env!("CARGO_BIN_EXE_hint"))
+        .arg("push")
+        .arg(&draft)
+        .args(["--approved", "yes", "--repo"])
+        .arg(&site.repo)
+        .env_remove("HINT_CLONE_DIR")
+        .env("PATH", path)
+        .output()
+        .expect("hint runs");
     assert!(
-        journey.contains("after the tree"),
-        "the next push takes a new tree"
+        pushed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pushed.stderr)
     );
+    let written = hintlib::read(&journey).expect("journey");
+    assert!(
+        written.contains("during the check"),
+        "docker was not called"
+    );
+    let published = git(
+        &site.remote,
+        &["show", &format!("{}:JOURNEY.md", site.tags())],
+    );
+    assert!(!published.contains("during the check"), "{published}");
 }
 
 #[test]
@@ -383,13 +413,130 @@ fn unreadable_inputs_do_not_pass() {
     append(&draft, "payload/JOURNEY.md", "plantedtokenvalue");
     let (_, report) = checked(&site, &draft);
     assert!(blocks(&report, "leak", "envs/.env"), "{report}");
+}
+
+#[test]
+fn broken_readme_alone_refuses_the_push() {
+    let (site, draft) = filled("readme");
+    assert_eq!(checked(&site, &draft).0, Some(0));
     std::fs::write(draft.join("payload/README.md"), b"\xff").expect("broken readme");
     let path = draft.to_string_lossy().into_owned();
-    assert!(!site
-        .hint(&["push", &path, "--approved", "yes"])
-        .status
-        .success());
+    let pushed = site.hint(&["push", &path, "--approved", "yes"]);
+    assert_eq!(pushed.status.code(), Some(2));
     assert_eq!(site.tags(), "");
+}
+
+#[test]
+fn broken_byte_in_a_failure_log_keeps_it_a_failure() {
+    let site = Site::new("log");
+    site.record_success();
+    std::fs::create_dir_all(site.repo.join("output/single/benchlog/serve_fail_tiny"))
+        .expect("fixture folder");
+    std::fs::write(
+        site.repo
+            .join("output/single/benchlog/serve_fail_tiny/engine_exited_20210101T000000Z.log"),
+        b"\xff\nRuntimeError: out of memory\n",
+    )
+    .expect("log with a broken byte");
+    assert_eq!(site.make(&[]).0.status.code(), Some(2));
+    let (made, draft) = site.make(&["--failed"]);
+    assert!(made.status.success());
+    let readme = hintlib::read(&draft.join("payload/README.md")).expect("readme");
+    assert!(readme.contains("RuntimeError: out of memory"), "{readme}");
+}
+
+#[test]
+fn manifest_path_in_a_shell_default_is_replaced() {
+    let site = Site::new("manifest");
+    site.record_success();
+    put(
+        &site.repo,
+        "output/single/configs/tiny.sh",
+        "DIR=${X:-/srv/weights}\n",
+    );
+    let (_, draft) = site.make(&[]);
+    let script = hintlib::read(&draft.join("payload/serve/configs/tiny.sh")).expect("script");
+    assert_eq!(script, "DIR=${X:-/__HINT_NAS_MODEL_DIR__}\n");
+}
+
+#[test]
+fn secrets_in_defaults_and_commented_lines_are_found() {
+    let site = Site::new("spelled");
+    site.record_success();
+    put(
+        &site.repo,
+        "output/single/envs/.env.tiny",
+        "SERVING_PORT=8999\nVLLM_API_KEY=${VLLM_API_KEY:-zq9defaultkey}\n\
+         ADMIN_KEY=zq9commentkey # internal\nOTHER_KEY=${OTHER_KEY}\n",
+    );
+    put(
+        &site.repo,
+        "output/single/configs/tiny.sh",
+        "echo zq9defaultkey zq9commentkey\n",
+    );
+    let (_, draft) = site.make(&[]);
+    let env = hintlib::read(&draft.join("payload/serve/envs/.env.tiny")).expect("env");
+    assert!(
+        env.contains("VLLM_API_KEY=${VLLM_API_KEY:-__HINT_SECRET__}")
+            && env.contains("ADMIN_KEY=__HINT_SECRET_2__ # internal")
+            && env.contains("OTHER_KEY=${OTHER_KEY}"),
+        "{env}"
+    );
+    let script = hintlib::read(&draft.join("payload/serve/configs/tiny.sh")).expect("script");
+    assert_eq!(script, "echo __HINT_SECRET__ __HINT_SECRET_2__\n");
+    append(&draft, "payload/JOURNEY.md", "zq9commentkey");
+    let (_, report) = checked(&site, &draft);
+    assert!(blocks(&report, "leak", "JOURNEY.md"), "{report}");
+
+    put(&site.root, "quoted.env", "A=\"a # b\" # c\nB= # d\nC=e#f\n");
+    let pairs = hintlib::read_env(&site.root.join("quoted.env")).expect("env");
+    let values: Vec<&str> = pairs.iter().map(|(_, v)| v.as_str()).collect();
+    assert_eq!(values, ["a # b", "", "e#f"]);
+}
+
+#[test]
+fn stand_in_keys_and_parts_of_words_stay() {
+    let site = Site::new("standin");
+    site.record_success();
+    put(
+        &site.repo,
+        "output/single/envs/.env.tiny",
+        "SERVING_PORT=8999\nA_KEY=none\nB_KEY=EMPTY\nC_TOKEN=test\nD_KEY=xxxxxx\nE_KEY=plantedkey\n",
+    );
+    let script = "# return None, latest, empty_cache, xxxxxx, plantedkeys, my_plantedkey\n";
+    put(&site.repo, "output/single/configs/tiny.sh", script);
+    let (_, draft) = site.make(&[]);
+    fill(&draft);
+    let carried = hintlib::read(&draft.join("payload/serve/configs/tiny.sh")).expect("script");
+    assert_eq!(carried, script);
+    let (code, report) = checked(&site, &draft);
+    assert_eq!(code, Some(0), "{report}");
+}
+
+#[test]
+fn failed_venv_without_scripts_asks_for_no_script() {
+    let site = Site::new("unrecorded");
+    site.record_failure();
+    for step in ["build", "serve"] {
+        std::fs::remove_file(site.repo.join(format!("output/single/venv/tiny/{step}.sh")))
+            .expect("fixture script");
+    }
+    let (_, draft) = site.make(&["--failed"]);
+    let readme = hintlib::read(&draft.join("payload/README.md")).expect("readme");
+    assert!(!readme.contains("bash venv/"), "{readme}");
+    assert_eq!(
+        readme
+            .matches("쓴 명령이 기록에 남아 있지 않습니다")
+            .count(),
+        2,
+        "{readme}"
+    );
+    for step in ["build", "serve"] {
+        assert!(
+            readme.contains(&format!("- `serve/venv/tiny/{step}.sh`: 없음")),
+            "{readme}"
+        );
+    }
 }
 
 #[test]
@@ -420,10 +567,13 @@ fn links_are_blocked_and_utf16_is_read() {
         .flat_map(u16::to_le_bytes)
         .collect();
     std::fs::write(draft.join("payload/serve/wide.txt"), utf16).expect("utf16 file");
+    let marked = b"\xff\xfesecretnickname";
+    std::fs::write(draft.join("payload/serve/marked.txt"), marked).expect("marked file");
     std::fs::write(draft.join("payload/serve/blob.bin"), b"\0\x01").expect("binary file");
     std::os::unix::fs::symlink("/etc/hostname", draft.join("payload/serve/link")).expect("link");
     let (_, report) = checked(&site, &draft);
     assert!(blocks(&report, "leak", "serve/wide.txt"), "{report}");
+    assert!(blocks(&report, "leak", "serve/marked.txt"), "{report}");
     assert!(blocks(&report, "leak", "\"serve/link\""), "{report}");
     assert!(
         report["unknown"].to_string().contains("blob.bin"),
@@ -445,14 +595,23 @@ fn a_foreign_local_tag_stays() {
     let (site, draft) = filled("local");
     let doc = hintlib::read_json(&draft.join("draft.json")).expect("draft.json");
     let tag = doc["tag"].as_str().expect("tag").to_owned();
-    git(&site.repo, &["tag", &tag]);
+    // Someone else's tag on the very tree this draft would publish.
+    let tree = hintlib::snapshot::Snapshot::take(
+        &hintlib::check::Draft::open(&draft).expect("draft"),
+        &site.repo,
+    )
+    .expect("snapshot")
+    .tree
+    .clone();
+    let commit = git(&site.repo, &["commit-tree", &tree, "-m", "someone else's"]);
+    git(&site.repo, &["tag", &tag, &commit]);
     let path = draft.to_string_lossy().into_owned();
     assert!(!site
         .hint(&["push", &path, "--approved", "yes"])
         .status
         .success());
     assert!(blocks(&checked(&site, &draft).1, "duplicate-name", &tag));
-    assert_eq!(git(&site.repo, &["tag", "-l"]), tag);
+    assert_eq!(git(&site.repo, &["rev-parse", &tag]), commit);
 }
 
 #[test]

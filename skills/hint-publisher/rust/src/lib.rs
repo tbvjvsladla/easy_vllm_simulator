@@ -89,6 +89,27 @@ pub fn json_text(value: &Value) -> String {
     agent_runtime_support::json::pretty(&sorted(value)) + "\n"
 }
 
+/// The value of an env line as compose reads it: quoted text stays as written, and `#` after a blank
+/// starts a comment.
+fn env_line_value(raw: &str) -> &str {
+    let value = raw.trim();
+    if let Some(quote @ ('"' | '\'')) = value.chars().next() {
+        let inner = &value[1..];
+        let closed = inner.match_indices(quote).find(|(at, _)| {
+            let after = &inner[at + 1..];
+            after.is_empty() || after.starts_with(char::is_whitespace)
+        });
+        if let Some((end, _)) = closed {
+            return &inner[..end];
+        }
+    }
+    let comment = raw
+        .match_indices('#')
+        .find(|(at, _)| raw[..*at].ends_with([' ', '\t']));
+    let end = comment.map_or(raw.len(), |(at, _)| at);
+    raw[..end].trim().trim_matches(['"', '\''])
+}
+
 /// `KEY=value` lines of an env file. A missing file is empty; bytes that are not UTF-8 are replaced.
 ///
 /// # Errors
@@ -107,12 +128,8 @@ pub fn read_env(path: &Path) -> std::io::Result<Vec<(String, String)>> {
                 .strip_prefix("export ")
                 .unwrap_or(line)
                 .split_once('=')?;
-            (!key.starts_with('#')).then(|| {
-                (
-                    key.trim().to_owned(),
-                    value.trim().trim_matches(['"', '\'']).to_owned(),
-                )
-            })
+            (!key.starts_with('#'))
+                .then(|| (key.trim().to_owned(), env_line_value(value).to_owned()))
         })
         .collect();
     Ok(pairs)

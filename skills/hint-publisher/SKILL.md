@@ -16,7 +16,7 @@ description: 서빙 기록(성공·실패)을 `hint/<vllm>/<model>/<arch>/q<quan
    hint.sh make --config <이름> [--topology single|multi] [--plane docker|venv] [--failed]
    ```
 
-   - venv로 서빙했으면 `--plane venv`를 준다. venv의 준비와 기동에 쓴 명령은 `output/<single|multi>/venv/<설정>/build.sh`와 `serve.sh`에 있어야 한다. 없으면 **실제로 쓴 명령을** 그 두 파일에 먼저 적는다(`output/<single|multi>`에서 `bash venv/<설정>/…`로 부르는 것으로 쓴다). venv에 넣을 휠을 도커 이미지에서 꺼내므로 그 이미지를 만드는 Dockerfile도 같은 폴더에 있어야 한다.
+   - venv로 서빙했으면 `--plane venv`를 준다. venv의 준비와 기동에 쓴 명령은 두 스크립트 `output/<single|multi>/venv/<설정>/build.sh`, `serve.sh`에 있어야 한다. 없으면 **실제로 쓴 명령을** 그 두 파일에 먼저 적는다(`output/<single|multi>`에서 `bash venv/<설정>/…`로 부르는 것으로 쓴다). venv에 넣을 휠을 도커 이미지에서 꺼내므로 그 이미지를 만드는 Dockerfile은 스크립트 폴더가 아니라 `output/<single|multi>/`에 둔다.
    - 요약의 "근거 기록"이 초안의 바탕이 된 서빙 기록이다.
    - 가장 최근 기록이 실패이거나 성공 기록이 없으면 멈춘다. 실패한 서빙을 남길 때 `--failed`를 준다.
    - 마지막 줄 `DRAFT <폴더>`가 초안 위치다. `payload/`가 태그에 들어갈 것이다.

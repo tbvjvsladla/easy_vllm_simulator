@@ -7,7 +7,9 @@ use crate::compose::{self, read_yaml};
 use crate::git::{env_entries, Git, TOKEN_ENV_FILE_REL};
 use crate::payload::{draft_vars, venv_scripts, FAILED};
 use crate::pii::{matches, GENERIC_PII, SECRETS};
-use crate::scrub::{files_below, is_shell_default, manifest_values, secret_values, word_hits};
+use crate::scrub::{
+    files_below, is_shell_default, manifest_values, secret_hits, secret_values, word_hits,
+};
 use crate::snapshot::Snapshot;
 use crate::{fail, read_env, read_json, serde_json::json, Result, Value};
 
@@ -119,7 +121,9 @@ impl Report {
 struct Terms {
     /// Whole words from the manifests.
     words: Vec<String>,
-    /// Substrings: secrets, git identity and the user's own list, compared without case.
+    /// Credentials of the env files, not inside longer words.
+    secrets: Vec<(&'static str, String)>,
+    /// Substrings: git identity and the user's own list, compared without case.
     parts: Vec<(&'static str, String)>,
 }
 
@@ -142,9 +146,9 @@ impl Terms {
                 )),
             }
         }
-        let mut parts = Vec::new();
+        let mut secrets = Vec::new();
         match env_entries(workspace) {
-            Ok(pairs) => parts.extend(secret_values(pairs).map(|v| ("envs/.env의 비밀 값", v))),
+            Ok(pairs) => secrets.extend(secret_values(pairs).map(|v| ("envs/.env의 비밀 값", v))),
             Err(e) => report
                 .blocked
                 .push(finding("leak", TOKEN_ENV_FILE_REL, e.0)),
@@ -165,7 +169,7 @@ impl Terms {
             for path in [file.clone(), served.join(relative)] {
                 match read_env(&path) {
                     Ok(pairs) => {
-                        parts.extend(secret_values(pairs).map(|v| ("env 파일의 비밀 값", v)))
+                        secrets.extend(secret_values(pairs).map(|v| ("env 파일의 비밀 값", v)))
                     }
                     Err(e) => report.blocked.push(finding(
                         "leak",
@@ -175,6 +179,7 @@ impl Terms {
                 }
             }
         }
+        let mut parts = Vec::new();
         let git = Git::new(workspace);
         for (label, key) in [("git 이름", "user.name"), ("git 이메일", "user.email")] {
             if let Some(value) = git
@@ -195,7 +200,11 @@ impl Terms {
                 format!("단어 목록을 읽지 못했습니다({e}). 공개하면 안 되는 말을 한 줄에 하나씩 적어 만드세요. 없으면 빈 파일로 둡니다."),
             )),
         }
-        Self { words, parts }
+        Self {
+            words,
+            secrets,
+            parts,
+        }
     }
 
     /// `(line, kind, text)` of every hit in one text.
@@ -216,6 +225,11 @@ impl Terms {
         for word in &self.words {
             for at in word_hits(text, word) {
                 hits.push((line_of(at), "manifest의 이름·주소·경로", word.clone()));
+            }
+        }
+        for (kind, secret) in &self.secrets {
+            for at in secret_hits(text, secret) {
+                hits.push((line_of(at), *kind, secret.clone()));
             }
         }
         let lower = text.to_lowercase();
@@ -258,15 +272,17 @@ fn decode(bytes: &[u8]) -> (Vec<String>, bool) {
         let text: String = char::decode_utf16(units)
             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect();
-        (vec![text], true)
+        text
     };
-    match bytes {
-        [0xff, 0xfe, rest @ ..] => return utf16(rest, u16::from_le_bytes),
-        [0xfe, 0xff, rest @ ..] => return utf16(rest, u16::from_be_bytes),
-        _ => {}
-    }
+    // A leading byte order mark does not prove the rest is UTF-16, so the bytes are searched as well.
+    let wide = match bytes {
+        [0xff, 0xfe, rest @ ..] => Some(utf16(rest, u16::from_le_bytes)),
+        [0xfe, 0xff, rest @ ..] => Some(utf16(rest, u16::from_be_bytes)),
+        _ => None,
+    };
+    let whole = wide.is_some() || (!bytes.contains(&0) && std::str::from_utf8(bytes).is_ok());
     let mut texts = vec![String::from_utf8_lossy(bytes).into_owned()];
-    let whole = !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok();
+    texts.extend(wide);
     if bytes.contains(&0) {
         let packed: Vec<u8> = bytes.iter().copied().filter(|b| *b != 0).collect();
         texts.push(String::from_utf8_lossy(&packed).into_owned());
@@ -319,11 +335,15 @@ fn leaks(draft: &Draft, snapshot: &Snapshot, site: &Site, report: &mut Report) -
         hits.sort();
         hits.dedup();
         for (line, kind, found) in hits {
-            report.blocked.push(finding(
+            let row = finding(
                 "leak",
                 &format!("{location}:{line}"),
                 format!("{kind}: {}", masked(&found)),
-            ));
+            );
+            // One file may be read in several ways.
+            if !report.blocked.contains(&row) {
+                report.blocked.push(row);
+            }
         }
     }
     Ok(())

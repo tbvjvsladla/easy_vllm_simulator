@@ -211,6 +211,17 @@ impl Source<'_> {
         compose::base_images(&dockerfile).into_iter().next()
     }
 
+    /// The venv scripts the serving folder does not hold.
+    fn unrecorded_scripts(&self) -> Vec<String> {
+        if self.cell.plane != "venv" {
+            return Vec::new();
+        }
+        venv_scripts(&self.cell.config)
+            .into_iter()
+            .filter(|script| !self.cell.dir.join(script).is_file())
+            .collect()
+    }
+
     fn missing(&self, base_model: Option<&str>) -> Vec<String> {
         let mut missing = Vec::new();
         if self.resolved.is_none() {
@@ -222,6 +233,7 @@ impl Source<'_> {
         if self.cell.topology == "multi" {
             missing.push("워커 서빙 기록".to_owned());
         }
+        missing.extend(self.unrecorded_scripts());
         missing
     }
 
@@ -255,12 +267,21 @@ impl Source<'_> {
     fn commands(&self) -> Result<(Vec<String>, Vec<String>)> {
         let config = &self.cell.config;
         if self.cell.plane == "venv" {
-            let [build, serve] = venv_scripts(config).map(|script| format!("bash {script}"));
+            let unrecorded = self.unrecorded_scripts();
+            let [build, serve] = venv_scripts(config).map(|script| {
+                if unrecorded.contains(&script) {
+                    "# 쓴 명령이 기록에 남아 있지 않습니다.".to_owned()
+                } else {
+                    format!("bash {script}")
+                }
+            });
             let enter = "cd serve".to_owned();
-            return Ok((
-                vec![enter.clone(), self.image_build()?, build],
-                vec![enter, serve],
-            ));
+            let build = vec![enter.clone(), self.image_build()?, build];
+            let mut serve = vec![enter, serve];
+            if self.cell.topology == "multi" && unrecorded.is_empty() {
+                serve.push("# 두 번째 장비에서는 같은 serve 폴더를 두고 같은 두 스크립트를 실행합니다. 스크립트가 역할을 나누면 그 스크립트를 봅니다.".to_owned());
+            }
+            return Ok((build, serve));
         }
         let multi = self.cell.topology == "multi";
         let cluster = if multi {
@@ -406,6 +427,9 @@ impl Source<'_> {
         out += "\n## 담은 파일\n\n";
         for (path, _) in files {
             out += &format!("- `serve/{path}`\n");
+        }
+        for script in self.unrecorded_scripts() {
+            out += &format!("- `serve/{script}`: 없음\n");
         }
         let values = self.values();
         if values.is_empty() {
