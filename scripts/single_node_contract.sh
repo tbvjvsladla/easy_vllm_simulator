@@ -40,7 +40,8 @@ grep -F 'RAM-gate N/A (linux_discrete)' <<<"$report"
 grep -F 'BUDGET_PARAMS ckpt_mib=52452' <<<"$report"
 echo 'PASS PRO6000 linux_discrete 55GB BF16'
 
-main="$(suite "$tn/rust-main" --lib)"
+# Cargo unit tests run from target/debug/deps, one level below the release launcher.
+main="$(TERRAFORMING_OWNER_PATH="$PWD/$tn/scripts/bootstrap_canary.sh" suite "$tn/rust-main" --lib)"
 grep -F 'provider_agy::tests::native_outcomes ... ok' <<<"$main"
 echo 'PASS provider_agy'
 grep -F 'permission_surface::tests::unmeasured_is_unknown_and_measured_wins ... ok' <<<"$main"
