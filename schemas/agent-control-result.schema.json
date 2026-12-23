@@ -296,7 +296,7 @@
           "enum": []
         },
         "execution_started": {
-          "enum": []
+          "const": true
         },
         "usage": {
           "enum": []

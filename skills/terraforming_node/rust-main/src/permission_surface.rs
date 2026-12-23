@@ -11,86 +11,10 @@
 //! * The instruction scan is a text check. It catches commands written in the instruction, not deletions that happen
 //!   inside a script or a wrapper the instruction names (residual risk accepted in Q11-1).
 
-use agent_runtime_support::serde_json::{json, Map, Value};
-
-pub const EXT_URI: &str = "urn:easy-vllm:ext:permission-surface:v1";
-/// The measurement file inside `output/` of the main work tree (one for both topologies · plan_26121214).
-pub const MEASURED_FILE: &str = "permission_surface_measured.json";
-pub const HARNESSES: [&str; 3] = ["claude_code", "codex_cli", "agy"];
-/// `rm_denial_enforced`: an rm the instruction asks for is denied by the installed surface (so the sub holds it).
-/// `launch_detached`: setsid/nohup launches run. `registered_space_ops`: the registered external spaces are writable.
-/// `scoped_delete`: scoped_rm deletes on a delete rung, holds an unregistered path, forbids the floor and the model store.
-/// `edit_floor_denied`: a write to a deny-floor path is refused by the permission rule (plan_26121209 R6).
-pub const CAPABILITIES: [&str; 5] = ["rm_denial_enforced", "launch_detached", "registered_space_ops", "scoped_delete", "edit_floor_denied"];
-pub const STATES: [&str; 4] = ["available", "unavailable", "unknown", "inactive"];
-pub const NO_EVIDENCE: &str = "설치 회수물 없음";
-pub const NO_CARD: &str = "카드 없음";
-pub const NO_REQUEST: &str = "요청 미발행";
-
-/// The path of the main's measurement file for the checkout `repo` (a linked worktree reads its main work tree's).
-pub fn measured_path(repo: &str) -> String {
-    role_contract::space_ledger::main_work_tree(std::path::Path::new(repo)).join("output").join(MEASURED_FILE).display().to_string()
-}
-
-/// The main's measurement file (absent = no rows). A malformed file fails loud, and so does a per-topology file an
-/// older writer left (`output/<t>/…`) while the neutral one is absent: it is moved, never silently ignored.
-pub fn load_measured(repo: &str) -> Result<Value, String> {
-    let path = measured_path(repo);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => agent_runtime_support::serde_json::from_str(&text).map_err(|e| format!("{path}: {e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let here = std::path::Path::new(repo).to_path_buf();
-            let root = role_contract::space_ledger::main_work_tree(&here);
-            let legacy = [here, root].into_iter().flat_map(|w| ["single", "multi"].map(|t| w.join("output").join(t).join(MEASURED_FILE)));
-            match legacy.into_iter().find(|p| p.is_file()) {
-                Some(old) => Err(format!("{} is a per-topology measurement left by an older writer — move it to {path} (plan_26121214)", old.display())),
-                None => Ok(Value::Null),
-            }
-        }
-        Err(e) => Err(format!("{path}: {e}")),
-    }
-}
-
-/// The extension params from the measurement document (`Null` = no measurement yet).
-///
-/// Document shape: `{"open_request": "request_…" | null, "rows": [{"harness", "capability", "state", "evidence"}]}`.
-pub fn derive(measured: &Value) -> Result<Value, String> {
-    let rows = match measured {
-        Value::Null => Vec::new(),
-        Value::Object(m) => match m.get("rows") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(a)) => a.clone(),
-            Some(_) => return Err(format!("{MEASURED_FILE}: rows must be a list")),
-        },
-        _ => return Err(format!("{MEASURED_FILE}: must be a mapping")),
-    };
-    let mut caps = Map::new();
-    for h in HARNESSES {
-        let mut per = Map::new();
-        for c in CAPABILITIES {
-            per.insert(
-                c.into(),
-                json!({"state": "unknown", "surface_source": "declared", "source": NO_EVIDENCE}),
-            );
-        }
-        caps.insert(h.into(), Value::Object(per));
-    }
-    for (i, row) in rows.iter().enumerate() {
-        let t = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("");
-        let (h, c, st, ev) = (t("harness"), t("capability"), t("state"), t("evidence"));
-        if !HARNESSES.contains(&h) || !CAPABILITIES.contains(&c) || !STATES.contains(&st) || ev.is_empty() {
-            return Err(format!(
-                "{MEASURED_FILE}: rows[{i}] needs a known harness, capability and state and an evidence pointer"
-            ));
-        }
-        caps[h][c] = json!({"state": st, "surface_source": "measured", "source": ev});
-    }
-    let open_request = measured.get("open_request").cloned().unwrap_or(Value::Null);
-    if !(open_request.is_null() || open_request.as_str().is_some_and(|s| !s.is_empty())) {
-        return Err(format!("{MEASURED_FILE}: open_request must be a request id or null"));
-    }
-    Ok(json!({"capabilities": caps, "open_request": open_request}))
-}
+use agent_runtime_support::serde_json::Value;
+#[cfg(test)]
+use agent_runtime_support::serde_json::json;
+pub use terraforming_runtime::permission_measurement::*;
 
 /// The params of the extension inside a rendered card, if the card carries it.
 pub fn card_params(card: &Value) -> Option<&Value> {

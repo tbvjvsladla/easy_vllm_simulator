@@ -2066,9 +2066,19 @@ pub fn denial_block(result: &V) -> V {
     }
 }
 
-/// The denial record of an attempt for every provider (plan_26120919 D3): whether the control plane saw a denial, and how many
-/// denied calls the provider itself reported. A provider that reports no count (Codex events carry a denial, not a list)
-/// leaves `reported_count` null with `count_source: unreported` — an unreported count is never written as 0.
+fn codex_denial_count(result: &V) -> Option<i64> {
+    let mut turns = items(g(result, "raw_events")).iter()
+        .filter(|event| is(g(event, "type"), "turn.completed"));
+    let reported = g(turns.next()?, "permission_denials");
+    if turns.next().is_some() {
+        return None;
+    }
+    match reported {
+        V::Array(list) if list.iter().all(V::is_object) => i64::try_from(list.len()).ok(),
+        n => n.as_i64().filter(|n| *n >= 0),
+    }
+}
+
 pub fn denial_record(result: &V, provider: &V) -> V {
     let denied = pv::contains_str(g(result, "reason_codes"), "PERMISSION_DENIED");
     let block = denial_block(result);
@@ -2076,7 +2086,10 @@ pub fn denial_record(result: &V, provider: &V) -> V {
     let (count, source) = if is(provider, "agy") && denied {
         (g(g(result, "failure_evidence"), "permission_denials").clone(), "provider_reported")
     } else if is(provider, "codex_cli") {
-        (V::Null, "unreported")
+        match codex_denial_count(result).filter(|n| (*n > 0) == denied) {
+            Some(n) => (pv::i(n), "provider_reported"),
+            None => (V::Null, "unreported"),
+        }
     } else if let Some(n) = listed.filter(|n| *n > 0) {
         (pv::i(n), "provider_reported")
     } else if !denied {
@@ -3607,4 +3620,22 @@ pub fn resume_blockers(pending: &[V]) -> Vec<V> {
         .filter(|e| entry_blocking(e) && !truthy(g(e, "answer")))
         .cloned()
         .collect()
+}
+
+#[test]
+fn codex_requires_provider_count() {
+    use agent_runtime_support::serde_json::json;
+    let mut result = json!({"raw_events":[{"type":"turn.completed"}],"reason_codes":[]});
+    let record = |r: &V| denial_record(r, &s("codex_cli"));
+    assert_eq!(record(&result)["count_source"], "unreported");
+    for value in [json!(false), json!(-1), json!(1), json!([null])] {
+        result["raw_events"][0]["permission_denials"] = value;
+        assert!(record(&result)["reported_count"].is_null());
+    }
+    result["raw_events"][0]["permission_denials"] = json!([]);
+    assert_eq!(record(&result)["reported_count"], pv::i(0));
+    result["reason_codes"] = json!(["PERMISSION_DENIED"]);
+    assert!(record(&result)["reported_count"].is_null());
+    result["raw_events"][0]["permission_denials"] = json!(2);
+    assert_eq!(record(&result)["reported_count"], pv::i(2));
 }

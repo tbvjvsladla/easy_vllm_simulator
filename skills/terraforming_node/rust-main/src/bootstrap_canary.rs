@@ -464,6 +464,9 @@ pub fn record_surface(
     open_request: Option<&str>,
 ) -> Res<String> {
     use crate::permission_surface as ps;
+    if !verified["native_probes"]["measurement"].is_null() {
+        return Err(Exit::msg("use harness_permission_probe --record-verified on the measured node"));
+    }
     if !ps::HARNESSES.contains(&harness) {
         return Err(Exit::msg("[canary] --record-surface: unknown harness"));
     }
@@ -481,7 +484,7 @@ pub fn record_surface(
     }
     let mut kept: Vec<Value> = doc["rows"].as_array().cloned().unwrap_or_default();
     kept.retain(|r| {
-        !new_rows.iter().any(|n| n["harness"] == r["harness"] && n["capability"] == r["capability"])
+        r["role"] == "main" || !new_rows.iter().any(|n| n["harness"] == r["harness"] && n["capability"] == r["capability"])
     });
     kept.extend(new_rows);
     set(&mut doc, "rows", Value::Array(kept));
@@ -967,7 +970,7 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
     let mut native_probe_failures: Vec<String> = vec![];
     let mut undeclared_denials: Option<Vec<String>> = None;
     let mut native_exit_accepted = Value::Null;
-    let native_probes = match plan.as_ref().map(|p| match get(p, "native_probes") {
+    let mut native_probes = match plan.as_ref().map(|p| match get(p, "native_probes") {
         Some(np @ Value::Object(_)) => np.clone(),
         _ => Value::Bool(false),
     }) {
@@ -1029,6 +1032,18 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
     let mut complete = native_ok && report_ok && domain_status == "PASS" && native_probe_failures.is_empty();
     if is_codex {
         complete = complete && enf_status == "PASS";
+    }
+    if complete && native_probes["status"] == "PASS" {
+        if let Some(plan) = &plan {
+            let binding = dict(vec![
+                ("role", role.clone()),
+                ("topology", plan["topology"].clone()),
+                ("nonce", plan["nonce"].clone()),
+                ("session_id", result["session_id"].clone()),
+                ("harness", result["provider"].clone()),
+            ]);
+            set(&mut native_probes, "measurement", binding);
+        }
     }
     let mut domain = dict(vec![
         ("status", s(domain_status)),

@@ -1224,7 +1224,10 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
     } else {
         "unknown"
     };
-    result(
+    let observed = !capture(request)
+        && sess.as_str().is_some_and(|s| !s.trim().is_empty())
+        && turns.as_i64().is_some_and(|n| n > 0);
+    let mut completed = result(
         request,
         STATUS_COMPLETED,
         EXIT_SUCCESS,
@@ -1238,7 +1241,11 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
             duration_ms: dur,
             duration_api_ms: dur_api,
         },
-    )
+    );
+    if observed {
+        crate::pyhelp::set(&mut completed, "execution_started", Value::Bool(true));
+    }
+    completed
 }
 
 fn text_or_none(v: Option<&Value>) -> String {

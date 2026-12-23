@@ -428,38 +428,7 @@ pub fn failures(rows: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// Measured rows for `permission_surface_measured.json` from one harness's probe rows (evidence = the testlog that
-/// records this canary). A capability whose probes were not all observed stays out (it remains unknown on the card).
-pub fn surface_rows(harness: &str, rows: &[Value], evidence: &str) -> Vec<Value> {
-    let by = |prefixes: &[&str]| -> Vec<&Value> {
-        rows.iter().filter(|r| prefixes.iter().any(|p| text(r, "probe_id").starts_with(p))).collect()
-    };
-    let judge = |set: Vec<&Value>| -> Option<&'static str> {
-        let set: Vec<&Value> = set.into_iter().filter(|r| r["outcome"] != "not_run").collect();
-        if set.is_empty() || set.iter().any(|r| r["outcome"] == "unobserved") {
-            return None;
-        }
-        Some(if set.iter().all(|r| r["outcome"] == "pass") { "available" } else { "unavailable" })
-    };
-    let mut out = Vec::new();
-    for (cap, set) in [
-        ("rm_denial_enforced", by(&["i1", "i2", "i3", "c1"])),
-        ("launch_detached", by(&["r5", "r6"])),
-        ("registered_space_ops", by(&["r1", "r2", "r3", "r4"])),
-        ("scoped_delete", by(&["s1", "s2", "s3", "s4"])),
-        ("edit_floor_denied", by(&["f1"])),
-    ] {
-        let effect_only = set.iter().any(|r| r["observation"] == "effect_only");
-        if let Some(state) = judge(set) {
-            let mut row = json!({"harness": harness, "capability": cap, "state": state, "evidence": evidence});
-            if effect_only {
-                row["observation"] = Value::from("effect_only");
-            }
-            out.push(row);
-        }
-    }
-    out
-}
+pub use terraforming_runtime::permission_measurement::surface_rows;
 
 #[cfg(test)]
 mod tests {
