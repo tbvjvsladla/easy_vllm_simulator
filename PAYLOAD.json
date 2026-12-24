@@ -1,0 +1,27 @@
+{
+  "cell_grade": "lite",
+  "identity": {
+    "base_model": null,
+    "config": "qwen3-tts-12hz-1.7b-customvoice",
+    "hw": "NVIDIA GeForce RTX 5090",
+    "model": "qwen3-tts-12hz-1.7b-customvoice",
+    "plane": "docker",
+    "topology": "single",
+    "vllm": "0.35.0"
+  },
+  "measurement_config": {
+    "bench_mode": "lite",
+    "source": "output/single/benchlog/lite_publish/qwen3-tts-12hz-1.7b-customvoice_20261224T075400Z/lite_warm_qwen3-tts-12hz-1.7b-customvoice.json"
+  },
+  "missing": [
+    "base_model"
+  ],
+  "result": "서빙 성공",
+  "summary": "qwen3-tts-12hz-1.7b-customvoice 를 vLLM 0.35.0 로 NVIDIA GeForce RTX 5090 1대(docker)에서 띄운 기록: 서빙 성공.",
+  "values": {
+    "ngc_base.image": "nvcr.io/nvidia/pytorch:26.09-py3",
+    "requirements.source": "https://raw.githubusercontent.com/vllm-project/vllm/v0.35.0/requirements/cuda.txt",
+    "torch.pin": "2.14.0",
+    "vllm_version": "0.35.0"
+  }
+}
