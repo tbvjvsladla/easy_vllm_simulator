@@ -1,0 +1,27 @@
+{
+  "identity": {
+    "base_model": null,
+    "config": "gpt-oss-20b-v035",
+    "hw": "NVIDIA GB10",
+    "model": "gpt-oss-20b",
+    "plane": "docker",
+    "topology": "single",
+    "vllm": "0.35.0"
+  },
+  "measurement": {
+    "verdict": "서빙 실패"
+  },
+  "missing": [
+    "base_model"
+  ],
+  "result": "서빙 실패",
+  "summary": "gpt-oss-20b 를 vLLM 0.35.0 로 NVIDIA GB10 1대(docker)에서 띄운 기록: 서빙 실패.",
+  "values": {
+    "default_track": "wheel",
+    "ngc_base.image": "nvcr.io/nvidia/pytorch:26.09-py3",
+    "requirements.source": "https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0-cp38-abi3-manylinux_2_28_aarch64.whl",
+    "torch.pin": "2.14.0",
+    "vllm_version": "0.35.0",
+    "wheel.wheel_url": "https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0-cp38-abi3-manylinux_2_28_aarch64.whl"
+  }
+}

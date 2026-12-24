@@ -1,0 +1,16 @@
+# OpenAI/gpt-oss-20b 서빙 설정 (vllm-recipe-explorer 생성)
+# 레시피: quant=mxfp4 max_model_len=131072 gpu_mem_util=0.9
+# 출처(explorer 각인): gpu-memory-utilization ← gmu_source=hand
+# ── VRAM 분해 (Phase 2 절대 KV 클램프 기준) ──
+#   weights: 13.8 GiB
+#   kv_cache: 3.237047791481018 GiB
+#   budget: 121.68754577636719 GiB
+model: /app/models/hugging_face_ver_model/OpenAI/gpt-oss-20b
+host: 0.0.0.0
+port: 8000
+# gpu-memory-utilization = startup free-memory 게이트(기동 전 free ≥ ceil(total×gmu) · 통합메모리 ≤0.90) + 총량 cap 은 관측된 작용(한 셀 관측 · 유효맥락 kv-clamp.md §1 · vLLM 소스에서 기전 미확정); 실제 KV·이식성은 kv-cache-memory-bytes 절대 클램프가 제어
+gpu-memory-utilization: 0.9
+max-model-len: 131072
+kv-cache-memory-bytes: 3475753600
+quantization: mxfp4
+attention-backend: TRITON_ATTN
