@@ -484,7 +484,6 @@ impl Source<'_> {
         }
 
         out += &format!("\n{}\n", self.model_location(model));
-        out += "\n모델 받는 곳: <<작성: 어디에서 어떤 모델을 받는지. 확인한 것만 적기>>\n";
 
         let (build, serve, stop) = self.commands()?;
         let port = self.var("SERVING_PORT").unwrap_or("8000");
@@ -494,6 +493,8 @@ impl Source<'_> {
         }
         out += &self.before_build()?;
         out += &format!("```bash\n{}\n```\n", build.join("\n"));
+        out += "\n## 모델 받기\n\n이미 있으면 건너뛴다. 모델이 없으면 서빙이 바로 멈춘다.\n\n\
+                모델 받는 곳: <<작성: 어디에서 어떤 모델을 받는지. 확인한 것만 적기>>\n";
         out += &format!("\n## 서빙\n\n```bash\n{}\n```\n\n확인:\n\n```bash\ncurl http://localhost:{port}/v1/models\n```\n", serve.join("\n"));
         out += &format!(
             "\n뜨면 추론 요청 예(`<id>`는 위 응답의 `id`):\n\n```bash\ncurl http://localhost:{port}/v1/completions -H 'Content-Type: application/json' \

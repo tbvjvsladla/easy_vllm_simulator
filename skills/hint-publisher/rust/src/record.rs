@@ -98,20 +98,19 @@ impl Cell {
                 });
             }
         } else {
-            let prefix = format!("{}_", self.config);
-            for run in entries(&bench.join("lite_publish")) {
-                let Some(stamp) = file_name(&run).strip_prefix(&prefix).map(str::to_owned) else {
-                    continue;
-                };
-                let warm = entries(&run).into_iter().find(|p| {
-                    file_name(p).starts_with("lite_warm_")
-                        && read_json(p)
-                            .is_ok_and(|v| v["completed"].as_i64().is_some_and(|n| n > 0))
-                });
-                if let Some(path) = warm {
+            // `lite_publish/<config>_<UTC>/`, a benchmark's `sweep_*/`, or the folder itself.
+            let name = format!("lite_warm_{}.json", self.config);
+            let runs = entries(&bench)
+                .into_iter()
+                .chain(entries(&bench.join("lite_publish")))
+                .chain([bench.clone()]);
+            for run in runs {
+                let path = run.join(&name);
+                if read_json(&path).is_ok_and(|v| v["completed"].as_i64().is_some_and(|n| n > 0)) {
+                    let stamp = file_name(&run).rsplit('_').next().and_then(stamp_epoch);
                     found.push(Record {
                         ok: true,
-                        time: stamp_epoch(&stamp).unwrap_or_else(|| time_of(&path)),
+                        time: stamp.unwrap_or_else(|| time_of(&path)),
                         path,
                     });
                 }
@@ -154,7 +153,10 @@ impl Cell {
                         .join(format!("benchlog/serve_fail_{}", self.config)),
                 )
             } else {
-                entries(folder)
+                // A folder can hold the logs of several configurations.
+                ["", "head_"]
+                    .map(|part| folder.join(format!("lite_engine_{part}{}.log", self.config)))
+                    .to_vec()
             };
         }
         logs.iter()
