@@ -1,0 +1,9 @@
+# openai/whisper-large-v3-turbo ASR 서빙 설정 (vLLM 0.35.0 소스빌드 · RTX 5090 WSL2)
+model: /app/models/Model/voice model/whisper-large-v3-turbo
+host: 0.0.0.0
+port: 8000
+dtype: float16
+tensor-parallel-size: 1
+gpu-memory-utilization: 0.25
+max-num-seqs: 4
+max-model-len: 448
