@@ -1,0 +1,25 @@
+{
+  "cell_grade": "lite",
+  "identity": {
+    "base_model": "Qwen/Qwen3-8B-Base",
+    "config": "qwen3-8b",
+    "hw": "NVIDIA GeForce RTX 4090",
+    "model": "qwen3-8b",
+    "plane": "docker",
+    "topology": "single",
+    "vllm": "0.35.0"
+  },
+  "measurement_config": {
+    "bench_mode": "lite",
+    "source": "output/single/benchlog/sweep_qwen3-8b_0843/lite_warm_qwen3-8b.json"
+  },
+  "missing": [],
+  "result": "서빙 성공",
+  "summary": "qwen3-8b 를 vLLM 0.35.0 로 NVIDIA GeForce RTX 4090 1대(docker)에서 띄운 기록: 서빙 성공.",
+  "values": {
+    "requirements.source": "https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0-cp38-abi3-manylinux_2_28_x86_64.whl",
+    "torch.pin": "2.14.0",
+    "vllm_version": "0.35.0",
+    "wheel.wheel_url": "https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0-cp38-abi3-manylinux_2_28_x86_64.whl"
+  }
+}
