@@ -673,6 +673,13 @@ fn venv_scripts_are_carried_and_required() {
     ] {
         assert!(readme.contains(line), "{readme}");
     }
+    // The download command may need the image, so it comes after the build.
+    let at = |text: &str| {
+        readme
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {readme}"))
+    };
+    assert!(at("## 빌드") < at("모델 받는 곳:") && at("모델 받는 곳:") < at("## 서빙"));
     std::fs::remove_file(draft.join("payload/serve/venv/tiny/build.sh")).expect("script");
     let (_, report) = checked(&site, &draft);
     assert!(
