@@ -1,7 +1,7 @@
 {
   "_note": "원격의 hint 태그에서 만든 목록이다. 손으로 고치지 않는다(다음 derive 에서 사라진다). object 가 absent-local 인 행은 태그를 받지 않아 읽지 못한 것이고 not-annotated 는 주석 없는 태그다.",
-  "count": 103,
-  "generated_kst": "2026-12-24T08:53:30",
+  "count": 105,
+  "generated_kst": "2026-12-24T11:46:31",
   "hints": [
     {
       "anchor": "b0e4b84875b8aaa5e650e396f5b9e8bc37e440bb",
@@ -2077,6 +2077,28 @@
       "vllm": "0.32.0-g5df63a7203cd"
     },
     {
+      "anchor": "60926959f409c11084c3cd706b668e089b688475",
+      "arch": "gb10-1g1n-main-native",
+      "base_model": null,
+      "bench_mode": "미기재",
+      "bench_mode_source": "absent(PAYLOAD.measurement_config 없음 — 측정 구성 기재 신설 전 페이로드)",
+      "brief": "gpt-oss-20b 를 vLLM 0.35.0 로 NVIDIA GB10 1대(docker)에서 띄운 기록: 서빙 실패. 이유: MXFP4 커널용으로 가중치를 바꾸다 `CUDA error: the provided PTX was compiled with an unsupported toolchain`으로 엔진이 멈췄다. CUDA 앞방향 호환(Forward Compatibility)이 꺼진 채 떴다. 같은 설정이 같은 날 앞서는 성공했다.",
+      "grammar": "v7",
+      "missing": [
+        "base_model"
+      ],
+      "model": "gpt-oss-20b",
+      "object": "0d9c75b06801b6fbd2d4e545d4ba325042a8d904",
+      "published": true,
+      "recipe": "qmxfp4-len131072-kvauto",
+      "source": "remote-derived",
+      "tag": "hint/0.35.0/gpt-oss-20b/gb10-1g1n-main-native/qmxfp4-len131072-kvauto",
+      "tagged_utc": "2026-12-24T02:43:10Z",
+      "verdict": "서빙 실패",
+      "verdict_source": "payload(PAYLOAD.measurement.verdict · 출처 미표시)",
+      "vllm": "0.35.0"
+    },
+    {
       "anchor": "b64db0482322a30bea4872aaa18f694b369694a8",
       "arch": "gb10-1g2n-cluster-native",
       "base_model": null,
@@ -2221,6 +2243,26 @@
       "source": "remote-derived",
       "tag": "hint/0.35.0/qwen3-4b/gb10-1g1n-main-native/qbf16-len32768-kvauto-t2612240846",
       "tagged_utc": "2026-12-23T23:53:28Z",
+      "verdict": "lite(기동 가능)",
+      "verdict_source": "payload(PAYLOAD.cell_grade = lite · 기계 판정 measurement.verdict = —)",
+      "vllm": "0.35.0"
+    },
+    {
+      "anchor": "d934c38637dd96926b14f6975f460da961e70d10",
+      "arch": "rtx4090-1g1n-main-native",
+      "base_model": "Qwen/Qwen3-8B-Base",
+      "bench_mode": "lite",
+      "bench_mode_source": "payload(PAYLOAD.measurement_config · output/single/benchlog/sweep_qwen3-8b_0843/lite_warm_qwen3-8b.json)",
+      "brief": "qwen3-8b 를 vLLM 0.35.0 로 NVIDIA GeForce RTX 4090 1대(docker)에서 띄운 기록: 서빙 성공.",
+      "grammar": "v7",
+      "missing": [],
+      "model": "qwen3-8b",
+      "object": "537a0fa63074ca12549f273a6bae29ac83b0b848",
+      "published": true,
+      "recipe": "qbf16-len16384-kvauto",
+      "source": "remote-derived",
+      "tag": "hint/0.35.0/qwen3-8b/rtx4090-1g1n-main-native/qbf16-len16384-kvauto",
+      "tagged_utc": "2026-12-24T02:42:56Z",
       "verdict": "lite(기동 가능)",
       "verdict_source": "payload(PAYLOAD.cell_grade = lite · 기계 판정 measurement.verdict = —)",
       "vllm": "0.35.0"
