@@ -265,6 +265,38 @@ fn a_benchmark_record_is_a_success_record() {
     assert!(made.status.success(), "{made:?}");
     let doc = hintlib::read(&draft.join("payload/PAYLOAD.json")).expect("payload");
     assert!(doc.contains(warm), "{doc}");
+
+    // The start line can be only in the head part, and the folder can hold another configuration.
+    let line = |dtype| {
+        format!("Initializing a V1 LLM engine (v9.9.9) with config: dtype={dtype}, quantization=None,\n")
+    };
+    let run = "output/single/benchlog/sweep_live";
+    put(
+        &site.repo,
+        &format!("{run}/lite_engine_other.log"),
+        &line("torch.float16"),
+    );
+    put(
+        &site.repo,
+        &format!("{run}/lite_engine_tiny.log"),
+        "ready\n",
+    );
+    put(
+        &site.repo,
+        &format!("{run}/lite_engine_head_tiny.log"),
+        &line("torch.bfloat16"),
+    );
+    let (_, draft) = site.make(&[]);
+    let name = hintlib::read(&draft.join("draft.json")).expect("draft");
+    assert!(name.contains("/qbf16-"), "{name}");
+
+    // A failure newer than the benchmark stops the draft.
+    put(
+        &site.repo,
+        "output/single/benchlog/serve_fail_tiny/engine_exited_20990101T000000Z.log",
+        "RuntimeError: out of memory\n",
+    );
+    assert_eq!(site.make(&[]).0.status.code(), Some(2));
 }
 
 #[test]

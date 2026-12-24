@@ -154,7 +154,9 @@ impl Cell {
                 )
             } else {
                 // A folder can hold the logs of several configurations.
-                vec![folder.join(format!("lite_engine_{}.log", self.config))]
+                ["", "head_"]
+                    .map(|part| folder.join(format!("lite_engine_{part}{}.log", self.config)))
+                    .to_vec()
             };
         }
         logs.iter()
