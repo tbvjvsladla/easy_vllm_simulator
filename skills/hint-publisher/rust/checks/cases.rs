@@ -254,6 +254,20 @@ fn newest_failure_needs_the_failed_flag() {
 }
 
 #[test]
+fn a_benchmark_record_is_a_success_record() {
+    let site = Site::new("sweep");
+    assert!(!site.make(&[]).0.status.success(), "no record yet");
+    let warm = "output/single/benchlog/sweep_live/lite_warm_tiny.json";
+    put(&site.repo, warm, r#"{"completed":0}"#);
+    assert!(!site.make(&[]).0.status.success(), "no request completed");
+    put(&site.repo, warm, r#"{"completed":3}"#);
+    let (made, draft) = site.make(&[]);
+    assert!(made.status.success(), "{made:?}");
+    let doc = hintlib::read(&draft.join("payload/PAYLOAD.json")).expect("payload");
+    assert!(doc.contains(warm), "{doc}");
+}
+
+#[test]
 fn compose_and_dockerfile_references() {
     let vars = [("NAME".to_owned(), "cell".to_owned())];
     assert_eq!(
