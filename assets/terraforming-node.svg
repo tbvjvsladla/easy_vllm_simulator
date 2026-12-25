@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="650" viewBox="0 0 1480 650" role="img" aria-labelledby="tf-t tf-d">
+  <title id="tf-t">설치 스킬 terraforming_node — 환경기술서, 노드 블랙박스, A2A 멀티노드</title>
+  <desc id="tf-d">HW 스캔과 HITL 인터뷰로 manifest.yaml을 생성하고, 선택적 노드 블랙박스 L1~L3를 설치하며, 멀티노드에서는 메인 오케스트레이터와 서브 워커 간 A2A 제어·문서 회수·고속 데이터면을 수립한다.</desc>
+  <rect width="1480" height="650" rx="22" fill="#f5f4ed"/>
+  <g font-family="Pretendard, sans-serif" fill="#141413">
+    <text x="48" y="50" font-size="16" font-weight="600" fill="#6b6a64">INSTALL SKILL · TERRAFORMING_NODE</text>
+    <text x="48" y="92" font-size="28" font-weight="700" fill="#141413">환경 파악 없이는 답을 지어내지 않습니다: manifest · 블랙박스 · A2A 통신 수립</text>
+    <!-- Left Panel: Step 1 & Step 2 -->
+    <rect x="48" y="118" width="590" height="498" rx="16" fill="#faf9f5" stroke="#d8d6cd" stroke-width="1.6"/>
+    <text x="72" y="152" font-size="19" font-weight="700" fill="#1b365d">공통 온보딩 (단일 · 멀티노드)</text>
+
+    <!-- Step 1 -->
+    <rect x="72" y="170" width="542" height="196" rx="12" fill="#eef2f6" stroke="#1b365d" stroke-width="1.6"/>
+    <rect x="90" y="186" width="150" height="30" rx="7" fill="#1b365d"/>
+    <text x="165" y="207" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">① HW 스캔 · HITL</text>
+    <text x="254" y="208" font-size="18" font-weight="700" fill="#1b365d">manifest.yaml (단일 계약서)</text>
+    <text x="90" y="244" font-size="16" fill="#141413">· 자동 탐지: <tspan font-family="D2Coding, monospace">cpu_arch · cuda · gpu_model</tspan></text>
+    <text x="90" y="274" font-size="16" fill="#141413">· 인터뷰 확정: <tspan font-family="D2Coding, monospace">topology · model_source</tspan></text>
+    <rect x="90" y="292" width="506" height="58" rx="8" fill="#1e1e1e"/>
+    <text x="106" y="316" font-size="16" fill="#9cdcfe" font-family="D2Coding, monospace">complete: false → 런타임 3종 info-only 잠금</text>
+    <text x="106" y="340" font-size="16" fill="#d4d4d4" font-family="D2Coding, monospace">branch_verified: 브랜치↔topology↔스캔 일치</text>
+
+    <!-- Arrow 1->2 -->
+    <line x1="343" y1="366" x2="343" y2="394" stroke="#1b365d" stroke-width="2.2"/>
+    <path d="M337 387l6 7 6-7" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Step 2: Blackbox -->
+    <rect x="72" y="398" width="542" height="196" rx="12" fill="#faf9f5" stroke="#8a6320" stroke-width="1.6"/>
+    <rect x="90" y="414" width="194" height="30" rx="7" fill="#8a6320"/>
+    <text x="187" y="435" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">② 노드 블랙박스 (선택)</text>
+    <text x="298" y="436" font-size="16.5" font-weight="600" fill="#504e49">통합메모리 하드다운 방어</text>
+    <text x="90" y="472" font-size="16" fill="#141413"><tspan font-weight="700" fill="#1b365d">L1 (재부팅 ✗)</tspan> 1초 수집 · ETA 워치독 · earlyoom</text>
+    <text x="90" y="502" font-size="16" fill="#141413"><tspan font-weight="700" fill="#1b365d">L2 (재부팅 ✗)</tspan> netconsole 교차 스트리밍 (멀티)</text>
+    <text x="90" y="532" font-size="16" fill="#141413"><tspan font-weight="700" fill="#1b365d">L3 (재부팅 1회)</tspan> efi_pstore 포착 (docs/request/)</text>
+    <text x="90" y="568" font-size="16" fill="#6b6a64">※ 일반 discrete GPU PC는 생략 가능</text>
+
+    <!-- Right Panel: Step 3 Multinode A2A -->
+    <rect x="664" y="118" width="768" height="498" rx="16" fill="#faf9f5" stroke="#1b365d" stroke-width="1.8"/>
+    <rect x="688" y="136" width="206" height="32" rx="7" fill="#1b365d"/>
+    <text x="791" y="158" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">③ 멀티노드 A2A 하네스</text>
+    <text x="910" y="159" font-size="17" font-weight="600" fill="#504e49">오케스트레이터 ↔ 원격 워커 통신 체계</text>
+
+    <!-- Main Node box -->
+    <rect x="688" y="186" width="310" height="268" rx="12" fill="#eef2f6" stroke="#1b365d" stroke-width="1.6"/>
+    <text x="706" y="218" font-size="19" font-weight="700" fill="#1b365d">메인노드 (오케스트레이터)</text>
+    <text x="706" y="250" font-size="16" fill="#3d3d3a">· 5-전제 인터뷰 &amp; 사용자 승인</text>
+    <text x="706" y="280" font-size="16" fill="#3d3d3a">· SSH 프로브로 양 노드 실측</text>
+    <text x="706" y="310" font-size="16" fill="#3d3d3a">· 동질성 · 대역폭 게이트 판정</text>
+    <text x="706" y="340" font-size="16" fill="#3d3d3a">· tp = 노드수 × GPU수 산정</text>
+    <text x="706" y="370" font-size="16" fill="#3d3d3a">· 서브 작업환경 렌더 · 배달</text>
+    <rect x="706" y="394" width="274" height="42" rx="8" fill="#9a4b35"/>
+    <text x="843" y="421" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">성능 미달 시 fail-closed 중단</text>
+
+    <!-- Sub Node box -->
+    <rect x="1102" y="186" width="306" height="268" rx="12" fill="#faf9f5" stroke="#3b5d85" stroke-width="1.6"/>
+    <text x="1120" y="218" font-size="19" font-weight="700" fill="#1b365d">서브노드 (원격 워커)</text>
+    <text x="1120" y="250" font-size="16" fill="#3d3d3a">· A2A 위임 키 검증(부재 거부)</text>
+    <text x="1120" y="280" font-size="16" fill="#3d3d3a">· 얇은 페르소나로 자율 수행</text>
+    <text x="1120" y="310" font-size="16" fill="#3d3d3a">· 자기검증 리포트 작성·보고</text>
+    <text x="1120" y="340" font-size="16" fill="#3d3d3a">· 서브 harness_verify 통과</text>
+    <text x="1120" y="370" font-size="16" fill="#3d3d3a">· Ray worker 분산 서빙 참여</text>
+    <rect x="1120" y="394" width="270" height="42" rx="8" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="1255" y="421" font-size="16" font-weight="600" text-anchor="middle" fill="#1b365d">무단 스캔 · 코드 회수 금지</text>
+
+    <!-- 3 Channels -->
+    <line x1="998" y1="244" x2="1098" y2="244" stroke="#1b365d" stroke-width="2.4"/>
+    <path d="M1091 238l7 6-7 6" fill="none" stroke="#1b365d" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="1050" y="232" font-size="16" font-weight="700" text-anchor="middle" fill="#1b365d">① SSH</text>
+
+    <line x1="1102" y1="322" x2="1002" y2="322" stroke="#504e49" stroke-width="2.2" stroke-dasharray="5 4"/>
+    <path d="M1009 316l-7 6 7 6" fill="none" stroke="#504e49" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="1050" y="310" font-size="16" font-weight="600" text-anchor="middle" fill="#504e49">② 문서</text>
+
+    <line x1="998" y1="400" x2="1098" y2="400" stroke="#2c5e4f" stroke-width="3.2"/>
+    <path d="M1091 394l7 6-7 6" fill="none" stroke="#2c5e4f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="1050" y="388" font-size="16" font-weight="700" text-anchor="middle" fill="#2c5e4f">③ RDMA</text>
+
+    <!-- Bottom Channel legend -->
+    <rect x="688" y="472" width="720" height="122" rx="12" fill="#f5f4ed" stroke="#d8d6cd" stroke-width="1.2"/>
+    <text x="708" y="506" font-size="16" fill="#141413"><tspan font-weight="700" fill="#1b365d">① 제어면(SSH):</tspan> 환경 배달 · 위임 키 · 교착 해제 제어 (<tspan font-family="D2Coding, monospace">sync_to_sub.sh</tspan>)</text>
+    <text x="708" y="538" font-size="16" fill="#141413"><tspan font-weight="700" fill="#504e49">② 회수면(문서):</tspan> 자기검증 리포트·<tspan font-family="D2Coding, monospace">docs/</tspan> 상향 회수만 허용 (코드·트리플렛 금지)</text>
+    <text x="708" y="570" font-size="16" fill="#141413"><tspan font-weight="700" fill="#2c5e4f">③ 데이터면(고속):</tspan> RoCE v2 · IB · Ethernet — 물리→PCIe→Link→RoCE→GDR→NCCL</text>
+  </g>
+</svg>

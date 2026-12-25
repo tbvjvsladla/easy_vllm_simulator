@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="640" viewBox="0 0 1480 640" role="img" aria-labelledby="up-t up-d">
+  <title id="up-t">런타임 ① upstream-version-watch — 결정론적 4단계 해소와 빌드 트랙 판정</title>
+  <desc id="up-d">4개 결정론적 스크립트가 torch 핀, NGC 베이스, GitHub Release wheel, 빌드 트랙을 순차 판정해 Prebuilt Wheel 또는 Source Build 경로로 분기하고 arch-wall 패치와 멀티노드 빌드킷 배달을 수행한다.</desc>
+  <rect width="1480" height="640" rx="22" fill="#f5f4ed"/>
+  <g font-family="Pretendard, sans-serif" fill="#141413">
+    <text x="48" y="50" font-size="16" font-weight="600" fill="#6b6a64">RUNTIME SKILL 01 · UPSTREAM-VERSION-WATCH</text>
+    <text x="48" y="92" font-size="28" font-weight="700" fill="#141413">4단계 결정론 해소로 Wheel과 Source Build를 가르고, arch-wall은 3중 패치로 넘습니다</text>
+    <!-- Top Strip: 4 Deterministic Resolvers -->
+    <rect x="48" y="118" width="1384" height="156" rx="16" fill="#eef2f6" stroke="#1b365d" stroke-width="1.6"/>
+    <text x="72" y="150" font-size="17.5" font-weight="700" fill="#1b365d">결정론적 4단계 해소 파이프라인 → resolved.json 산출</text>
+
+    <rect x="72" y="168" width="314" height="88" rx="10" fill="#faf9f5" stroke="#c7d3e0" stroke-width="1.4"/>
+    <text x="88" y="196" font-size="16" font-weight="700" fill="#1b365d" font-family="D2Coding, monospace">① resolve_torch_pin.sh</text>
+    <text x="88" y="222" font-size="16" fill="#3d3d3a">요구 torch 버전 확정</text>
+    <text x="88" y="246" font-size="16" fill="#6b6a64">권위: pyproject.toml</text>
+
+    <path d="M390 212h18m-6-6 6 6-6 6" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="414" y="168" width="314" height="88" rx="10" fill="#faf9f5" stroke="#c7d3e0" stroke-width="1.4"/>
+    <text x="430" y="196" font-size="16" font-weight="700" fill="#1b365d" font-family="D2Coding, monospace">② resolve_ngc_tag.sh</text>
+    <text x="430" y="222" font-size="16" fill="#3d3d3a">NGC 베이스 태그 해소</text>
+    <text x="430" y="246" font-size="16" fill="#6b6a64">권위: imagetools (무풀)</text>
+
+    <path d="M732 212h18m-6-6 6 6-6 6" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="756" y="168" width="308" height="88" rx="10" fill="#faf9f5" stroke="#c7d3e0" stroke-width="1.4"/>
+    <text x="772" y="196" font-size="16" font-weight="700" fill="#1b365d" font-family="D2Coding, monospace">③ resolve_wheel.sh</text>
+    <text x="772" y="222" font-size="16" fill="#3d3d3a">prebuilt wheel 실재·URL</text>
+    <text x="772" y="246" font-size="16" fill="#6b6a64">권위: GitHub Release 실조회</text>
+
+    <path d="M1068 212h18m-6-6 6 6-6 6" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="1092" y="168" width="318" height="88" rx="10" fill="#1b365d"/>
+    <text x="1108" y="196" font-size="16" font-weight="700" fill="#faf9f5" font-family="D2Coding, monospace">④ resolve_build_track.sh</text>
+    <text x="1108" y="222" font-size="16" fill="#eef2f6">Wheel vs Source 판정</text>
+    <text x="1108" y="246" font-size="16" fill="#cfdbe8">+ CUDA_ARCH_LIST 확정</text>
+
+    <!-- Fork arrows -->
+    <path d="M740 274v18H385v18" fill="none" stroke="#2c5e4f" stroke-width="2.2"/>
+    <path d="M379 303l6 7 6-7" fill="none" stroke="#2c5e4f" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M740 274v18h355v18" fill="none" stroke="#9a4b35" stroke-width="2.2"/>
+    <path d="M1089 303l6 7 6-7" fill="none" stroke="#9a4b35" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Track A: Prebuilt Wheel -->
+    <rect x="48" y="314" width="676" height="170" rx="14" fill="#faf9f5" stroke="#2c5e4f" stroke-width="2"/>
+    <rect x="68" y="332" width="212" height="32" rx="7" fill="#2c5e4f"/>
+    <text x="174" y="354" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">쉬운 길 · Prebuilt Wheel</text>
+    <text x="294" y="354" font-size="16" font-weight="600" fill="#2c5e4f">torch 접두어 일치 · 컴파일 없음(수 분)</text>
+    <text x="68" y="394" font-size="16" fill="#141413">1. NGC PyTorch 베이스 → apt 필수 의존성 설치</text>
+    <text x="68" y="426" font-size="16" fill="#141413">2. 검증된 GitHub Release wheel URL로 직접 <tspan font-family="D2Coding, monospace" fill="#1b365d">pip install</tspan></text>
+    <text x="68" y="458" font-size="16" fill="#141413">3. requirements · ray · 무결성 검증 후 최종 이미지 완성</text>
+
+    <!-- Track B: Source Build -->
+    <rect x="756" y="314" width="676" height="170" rx="14" fill="#faf9f5" stroke="#9a4b35" stroke-width="2"/>
+    <rect x="776" y="332" width="212" height="32" rx="7" fill="#9a4b35"/>
+    <text x="882" y="354" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">어려운 길 · Source Build</text>
+    <text x="1002" y="354" font-size="16" font-weight="600" fill="#9a4b35">ABI 불일치 · Dockerfile.source-build</text>
+    <text x="776" y="394" font-size="16" fill="#141413">1. <tspan font-family="D2Coding, monospace" fill="#1b365d">use_existing_torch.py</tspan>로 vLLM torch 핀 제거</text>
+    <text x="776" y="426" font-size="16" fill="#141413">2. <tspan font-family="D2Coding, monospace" fill="#1b365d">build_patches_src/</tspan>(pre·_C) → ccache 소스 컴파일</text>
+    <text x="776" y="458" font-size="16" fill="#141413">3. <tspan font-family="D2Coding, monospace" fill="#1b365d">build_patches/</tspan>(post·커널) → ray · 무결성 검증</text>
+
+    <!-- Bottom Strip -->
+    <rect x="48" y="502" width="844" height="110" rx="14" fill="#faf9f5" stroke="#d8d6cd" stroke-width="1.6"/>
+    <text x="70" y="534" font-size="18" font-weight="700" fill="#1b365d">arch-wall 돌파 3중 빌드 평면 패치 (예: sm_121a MXFP4 · FP8 GEMM)</text>
+    <text x="70" y="566" font-size="16" fill="#3d3d3a">① 커널 라이브러리 (<tspan font-family="D2Coding, monospace">FlashInfer · DeepGEMM nv_dev · Triton · CUTLASS</tspan>)</text>
+    <text x="70" y="594" font-size="16" fill="#3d3d3a">② pre/post 빌드 패치 (<tspan font-family="D2Coding, monospace">build_patches_src/</tspan> vs <tspan font-family="D2Coding, monospace">build_patches/</tspan>)  →  ③ 포크 SHA 핀</text>
+
+    <rect x="914" y="502" width="518" height="110" rx="14" fill="#1e1e1e" stroke="#1b365d" stroke-width="1.8"/>
+    <text x="936" y="534" font-size="17.5" font-weight="700" fill="#9cdcfe">멀티노드: 이미지(49.7GB) 대신 빌드킷 배달</text>
+    <text x="936" y="566" font-size="16" fill="#d4d4d4">전달: Dockerfile · requirements · build_patches*</text>
+    <text x="936" y="594" font-size="16" fill="#f48771">배제: resolved.json · .env.&lt;model&gt; (미전파)</text>
+  </g>
+</svg>

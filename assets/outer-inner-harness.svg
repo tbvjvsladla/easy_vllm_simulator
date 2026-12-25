@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="630" viewBox="0 0 1480 630" role="img" aria-labelledby="har-t har-d">
+  <title id="har-t">아우터 하네스와 교체 가능한 이너 하네스 3종 어댑터</title>
+  <desc id="har-d">사람이 설계한 아우터 하네스 정본 아래 Claude Code, Codex CLI, Antigravity CLI 3종 이너 하네스가 어댑터로 연결되어 동일한 규칙과 캠페인 아티팩트를 공유한다.</desc>
+  <rect width="1480" height="630" rx="22" fill="#f5f4ed"/>
+  <g font-family="Pretendard, sans-serif" fill="#141413">
+    <text x="48" y="50" font-size="16" font-weight="600" fill="#6b6a64">INNER-HARNESS AGNOSTIC · OUTER HARNESS VS 3 INNER HARNESS ADAPTERS</text>
+    <text x="48" y="92" font-size="28" font-weight="700" fill="#141413">아우터 하네스(규칙·스킬·증거)를 고정하고, 이너 하네스(실행기)는 교체합니다</text>
+    <!-- Outer Harness Layer -->
+    <rect x="48" y="118" width="1384" height="162" rx="16" fill="#1b365d"/>
+    <rect x="70" y="138" width="224" height="32" rx="7" fill="#faf9f5"/>
+    <text x="182" y="160" font-size="16" font-weight="700" text-anchor="middle" fill="#1b365d">OUTER HARNESS · 정본</text>
+    <text x="314" y="161" font-size="21" font-weight="700" fill="#faf9f5">이 저장소가 배포하는 불변 계약 — 사람이 헌법으로 관리</text>
+
+    <rect x="70" y="186" width="260" height="74" rx="10" fill="#274775"/>
+    <text x="88" y="215" font-size="17" font-weight="700" fill="#faf9f5">L1 · L1′ 헌법</text>
+    <text x="88" y="243" font-size="16" fill="#d5e1ee" font-family="D2Coding, monospace">AGENTS.md · topology</text>
+
+    <rect x="342" y="186" width="260" height="74" rx="10" fill="#274775"/>
+    <text x="360" y="215" font-size="17" font-weight="700" fill="#faf9f5">L2 · L3 절차와 정책</text>
+    <text x="360" y="243" font-size="16" fill="#d5e1ee">정책 18종 · 조항 78개</text>
+
+    <rect x="614" y="186" width="256" height="74" rx="10" fill="#274775"/>
+    <text x="632" y="215" font-size="17" font-weight="700" fill="#faf9f5">6종 스킬 정본</text>
+    <text x="632" y="243" font-size="16" fill="#d5e1ee" font-family="D2Coding, monospace">skills/&lt;name&gt;/</text>
+
+    <rect x="882" y="186" width="260" height="74" rx="10" fill="#274775"/>
+    <text x="900" y="215" font-size="17" font-weight="700" fill="#faf9f5">캠페인 · 문서 인계</text>
+    <text x="900" y="243" font-size="16" fill="#d5e1ee" font-family="D2Coding, monospace">campaigns/ · docs/</text>
+
+    <rect x="1154" y="186" width="256" height="74" rx="10" fill="#274775"/>
+    <text x="1172" y="215" font-size="17" font-weight="700" fill="#faf9f5">검증 · 배포 게이트</text>
+    <text x="1172" y="243" font-size="16" fill="#d5e1ee">harness_verify · 77술어</text>
+
+    <!-- Connector bar -->
+    <line x1="270" y1="280" x2="270" y2="334" stroke="#1b365d" stroke-width="2.2"/>
+    <path d="M264 327l6 7 6-7" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="740" y1="280" x2="740" y2="334" stroke="#1b365d" stroke-width="2.2"/>
+    <path d="M734 327l6 7 6-7" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="1210" y1="280" x2="1210" y2="334" stroke="#1b365d" stroke-width="2.2"/>
+    <path d="M1204 327l6 7 6-7" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="370" y="290" width="740" height="32" rx="8" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="740" y="312" font-size="16" font-weight="600" text-anchor="middle" fill="#1b365d">최초 1회 초기화: bash scripts/init_harness.sh  |  skills/ 상대 링크 + 훅 경로</text>
+
+    <!-- 3 Inner Harness Cards (width 444, gap 26 -> 48 + 3*444 + 2*26 = 1432) -->
+    <!-- Card 1: Claude Code -->
+    <rect x="48" y="338" width="444" height="190" rx="14" fill="#faf9f5" stroke="#d8d6cd" stroke-width="1.6"/>
+    <rect x="68" y="356" width="144" height="32" rx="7" fill="#1b365d"/>
+    <text x="140" y="378" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">Claude Code</text>
+    <text x="228" y="378" font-size="16" font-weight="600" fill="#6b6a64">INNER HARNESS #1</text>
+    <text x="68" y="418" font-size="16" fill="#141413">진입문서: <tspan font-family="D2Coding, monospace" fill="#1b365d">CLAUDE.md (@AGENTS.md)</tspan></text>
+    <text x="68" y="448" font-size="16" fill="#141413">스킬 발견: <tspan font-family="D2Coding, monospace" fill="#1b365d">.claude/skills/</tspan></text>
+    <text x="68" y="478" font-size="16" fill="#141413">권한 설정: <tspan font-family="D2Coding, monospace" fill="#1b365d">.claude/settings.local.json</tspan></text>
+    <text x="68" y="508" font-size="16" fill="#141413">실행 명령: <tspan font-family="D2Coding, monospace" font-weight="700" fill="#2c5e4f">bash scripts/e2e.sh claude</tspan></text>
+
+    <!-- Card 2: Codex CLI -->
+    <rect x="518" y="338" width="444" height="190" rx="14" fill="#faf9f5" stroke="#d8d6cd" stroke-width="1.6"/>
+    <rect x="538" y="356" width="132" height="32" rx="7" fill="#1b365d"/>
+    <text x="604" y="378" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">Codex CLI</text>
+    <text x="686" y="378" font-size="16" font-weight="600" fill="#6b6a64">INNER HARNESS #2</text>
+    <text x="538" y="418" font-size="16" fill="#141413">진입문서: <tspan font-family="D2Coding, monospace" fill="#1b365d">AGENTS.md</tspan></text>
+    <text x="538" y="448" font-size="16" fill="#141413">스킬 발견: <tspan font-family="D2Coding, monospace" fill="#1b365d">.agents/skills/</tspan></text>
+    <text x="538" y="478" font-size="16" fill="#141413">권한 설정: <tspan font-family="D2Coding, monospace" fill="#1b365d">.codex/config.toml</tspan></text>
+    <text x="538" y="508" font-size="16" fill="#141413">실행 명령: <tspan font-family="D2Coding, monospace" font-weight="700" fill="#2c5e4f">bash scripts/e2e.sh codex</tspan></text>
+
+    <!-- Card 3: Antigravity CLI -->
+    <rect x="988" y="338" width="444" height="190" rx="14" fill="#faf9f5" stroke="#1b365d" stroke-width="2"/>
+    <rect x="1008" y="356" width="194" height="32" rx="7" fill="#1b365d"/>
+    <text x="1105" y="378" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">Antigravity CLI (agy)</text>
+    <text x="1216" y="378" font-size="16" font-weight="600" fill="#6b6a64">INNER HARNESS #3</text>
+    <text x="1008" y="418" font-size="16" fill="#141413">진입문서: <tspan font-family="D2Coding, monospace" fill="#1b365d">AGENTS.md</tspan></text>
+    <text x="1008" y="448" font-size="16" fill="#141413">스킬 발견: <tspan font-family="D2Coding, monospace" fill="#1b365d">.agents/skills/</tspan></text>
+    <text x="1008" y="478" font-size="16" fill="#141413">권한 설정: <tspan font-family="D2Coding, monospace" fill="#1b365d">.agents/agy-settings.local.json</tspan></text>
+    <text x="1008" y="508" font-size="16" fill="#141413">실행 명령: <tspan font-family="D2Coding, monospace" font-weight="700" fill="#2c5e4f">bash scripts/e2e.sh agy</tspan></text>
+
+    <!-- Bottom Contract Strip -->
+    <rect x="48" y="544" width="1384" height="58" rx="12" fill="#faf9f5" stroke="#d8d6cd" stroke-width="1.5"/>
+    <text x="72" y="579" font-size="16.5" font-weight="700" fill="#1b365d">전환 계약:</text>
+    <text x="164" y="579" font-size="16" fill="#3d3d3a">하네스 교체 시 과업·승인 보존  |  네이티브 세션 ID 타 하네스 재사용 ✗ → 캠페인 아티팩트로 인계  |  실행자 실패 시 러너 사다리 회전</text>
+  </g>
+</svg>

@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="640" viewBox="0 0 1480 640" role="img" aria-labelledby="hnt-t hnt-d">
+  <title id="hnt-t">토큰노믹스와 hint-publisher 스킬 — 성공 및 안티패턴 공유로 탐색 토큰 절감</title>
+  <desc id="hnt-d">서빙 성공과 실패(--failed) 기록을 hint.sh make, 5종 가드 check, 사용자 승인 push로 annotated 태그화해 HINTS.md 카탈로그에 게시하고, 다음 사용자가 hint.sh match로 warm-start해 막다른 길 탐색 토큰을 절감한다.</desc>
+  <rect width="1480" height="640" rx="22" fill="#f5f4ed"/>
+  <g font-family="Pretendard, sans-serif" fill="#141413">
+    <text x="48" y="50" font-size="16" font-weight="600" fill="#6b6a64">TOKENOMICS · HINT-PUBLISHER SKILL</text>
+    <text x="48" y="92" font-size="28" font-weight="700" fill="#141413">성공과 시행착오(안티패턴)를 지도(hint)로 발행해 에이전트 탐색 토큰을 아낍니다</text>
+    <!-- Left: Publish Pipeline (478w) -->
+    <rect x="48" y="118" width="478" height="486" rx="16" fill="#faf9f5" stroke="#1b365d" stroke-width="1.8"/>
+    <rect x="70" y="136" width="184" height="32" rx="7" fill="#1b365d"/>
+    <text x="162" y="158" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">1. 발행 (hint.sh)</text>
+
+    <rect x="70" y="186" width="434" height="92" rx="10" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="88" y="214" font-size="16" font-weight="700" fill="#1b365d" font-family="D2Coding, monospace">hint.sh make --config &lt;name&gt;</text>
+    <text x="88" y="242" font-size="16" fill="#3d3d3a">· 성공 + 실패(--failed) 안티패턴 초안</text>
+    <text x="88" y="266" font-size="16" fill="#504e49">· README.md · JOURNEY.md · serve/</text>
+
+    <line x1="287" y1="278" x2="287" y2="308" stroke="#1b365d" stroke-width="2.2"/>
+    <path d="M281 301l6 7 6-7" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="70" y="312" width="434" height="122" rx="10" fill="#fdf6f3" stroke="#9a4b35" stroke-width="1.6"/>
+    <text x="88" y="340" font-size="16" font-weight="700" fill="#9a4b35" font-family="D2Coding, monospace">hint.sh check &lt;draft&gt; (5종 가드)</text>
+    <text x="88" y="370" font-size="16" fill="#141413">① leak (개인값·키)  ② duplicate-name</text>
+    <text x="88" y="398" font-size="16" fill="#141413">③ missing  ④ broken  ⑤ base-image</text>
+    <text x="88" y="422" font-size="16" fill="#6b6a64">※ pii_terms.txt 부재 시 fail-closed</text>
+
+    <line x1="287" y1="434" x2="287" y2="464" stroke="#1b365d" stroke-width="2.2"/>
+    <path d="M281 457l6 7 6-7" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="70" y="468" width="434" height="114" rx="10" fill="#2c5e4f"/>
+    <text x="88" y="498" font-size="16" font-weight="700" fill="#faf9f5" font-family="D2Coding, monospace">hint.sh push &lt;draft&gt; --approved</text>
+    <text x="88" y="528" font-size="16" fill="#eef2f6">· 사용자 명시 승인 후 annotated tag 생성</text>
+    <text x="88" y="558" font-size="16" fill="#d9efe7">· 태그 1개 = 캠페인 셀 1개 (불변 발행)</text>
+
+    <!-- Arrow 1->2 -->
+    <path d="M530 360h24m-7-7 7 7-7 7" fill="none" stroke="#1b365d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Center: Tag & Catalog (416w) -->
+    <rect x="558" y="118" width="416" height="486" rx="16" fill="#faf9f5" stroke="#d8d6cd" stroke-width="1.6"/>
+    <rect x="580" y="136" width="194" height="32" rx="7" fill="#3b5d85"/>
+    <text x="677" y="158" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">2. 태그 &amp; 카탈로그</text>
+
+    <rect x="580" y="186" width="372" height="154" rx="12" fill="#1e1e1e"/>
+    <text x="598" y="216" font-size="16" font-weight="700" fill="#9cdcfe">Annotated Tag 명명 규칙</text>
+    <text x="598" y="246" font-size="16" fill="#faf9f5" font-family="D2Coding, monospace">hint/&lt;vllm&gt;/&lt;model&gt;/&lt;arch&gt;/</text>
+    <text x="598" y="272" font-size="16" fill="#b5cea8" font-family="D2Coding, monospace">  q&lt;quant&gt;-len&lt;ctx&gt;-kv&lt;dt&gt;</text>
+    <text x="598" y="302" font-size="16" fill="#d4d4d4">zip: README · JOURNEY · serve/</text>
+    <text x="598" y="326" font-size="16" fill="#9cdcfe">부모 = hint 브랜치 (소스 격리)</text>
+
+    <rect x="580" y="358" width="372" height="224" rx="12" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="598" y="390" font-size="18" font-weight="700" fill="#1b365d">HINTS.md + index.json</text>
+    <text x="598" y="422" font-size="16" fill="#3d3d3a">· 원격 태그 자동 파생(derive)</text>
+    <text x="598" y="452" font-size="16" fill="#3d3d3a">· 모델별 묶음 · 최신순 정렬</text>
+    <rect x="598" y="476" width="82" height="30" rx="6" fill="#2c5e4f"/>
+    <text x="639" y="497" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">PASS</text>
+    <rect x="690" y="476" width="96" height="30" rx="6" fill="#9a4b35"/>
+    <text x="738" y="497" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">REFUTE</text>
+    <rect x="796" y="476" width="138" height="30" rx="6" fill="#8a6320"/>
+    <text x="865" y="497" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">OBSERVE</text>
+    <text x="598" y="540" font-size="16" fill="#504e49">"거긴 막혔다"는 안티패턴이</text>
+    <text x="598" y="564" font-size="16" fill="#504e49">반복 탐색 토큰 비용을 줄임</text>
+
+    <!-- Arrow 2->3 -->
+    <path d="M978 360h24m-7-7 7 7-7 7" fill="none" stroke="#2c5e4f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Right: Warm-start & Token Savings (426w) -->
+    <rect x="1006" y="118" width="426" height="486" rx="16" fill="#faf9f5" stroke="#2c5e4f" stroke-width="2"/>
+    <rect x="1028" y="136" width="234" height="32" rx="7" fill="#2c5e4f"/>
+    <text x="1145" y="158" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">3. 소비 · 토큰 절감 루프</text>
+
+    <rect x="1028" y="186" width="382" height="96" rx="10" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="1046" y="216" font-size="16" font-weight="700" fill="#1b365d" font-family="D2Coding, monospace">hint.sh match --vllm V --model M</text>
+    <text x="1046" y="244" font-size="16" fill="#3d3d3a">· git 없이 index.json만으로 조회</text>
+    <text x="1046" y="270" font-size="16" fill="#3d3d3a">· git archive로 seed/hints/ 전개</text>
+
+    <rect x="1028" y="300" width="382" height="172" rx="10" fill="#edf5f2" stroke="#2c5e4f"/>
+    <text x="1046" y="330" font-size="17" font-weight="700" fill="#2c5e4f">토큰이 새는 4곳을 차단</text>
+    <text x="1046" y="362" font-size="16" fill="#141413">· 근거 탐색: 막힌 지점부터 확인</text>
+    <text x="1046" y="392" font-size="16" fill="#141413">· 막다른 길: 버린 방법 사전 스킵</text>
+    <text x="1046" y="422" font-size="16" fill="#141413">· 재현: serve/ 파일을 출발점으로</text>
+    <text x="1046" y="452" font-size="16" fill="#141413">· 기대치: 태그 실측을 기준선으로</text>
+
+    <rect x="1028" y="488" width="382" height="94" rx="10" fill="#fdf6f3" stroke="#9a4b35" stroke-width="1.5"/>
+    <text x="1046" y="518" font-size="16.5" font-weight="700" fill="#9a4b35">지도이지 정답이 아닙니다</text>
+    <text x="1046" y="546" font-size="16" fill="#3d3d3a">KV · gmu · CUDA_ARCH는</text>
+    <text x="1046" y="570" font-size="16" fill="#3d3d3a">내 HW에서 explorer로 재도출</text>
+  </g>
+</svg>
