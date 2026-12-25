@@ -128,3 +128,7 @@ path = "checks/watchdog_contract.rs"
 [[bin]]
 name = "native_runtime"
 path = "src/bin/native_runtime.rs"
+
+[[bin]]
+name = "native_runtime_report"
+path = "src/bin/native_runtime_report.rs"
