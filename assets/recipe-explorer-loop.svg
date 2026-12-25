@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="650" viewBox="0 0 1480 650" role="img" aria-labelledby="rec-t rec-d">
+  <title id="rec-t">런타임 ② vllm-recipe-explorer — Generate &amp; Filter, 수렴 루프, 3+1+1 산출물</title>
+  <desc id="rec-d">메모리 예산 부등식으로 안전한 서빙 레시피 후보를 거른 뒤 Loop Until Done 스모크 수렴으로 kv-cache-memory-bytes를 확정하고 3+1+1 이식 산출물을 패키징한다.</desc>
+  <rect width="1480" height="650" rx="22" fill="#f5f4ed"/>
+  <g font-family="Pretendard, sans-serif" fill="#141413">
+    <text x="48" y="50" font-size="16" font-weight="600" fill="#6b6a64">RUNTIME SKILL 02 · VLLM-RECIPE-EXPLORER</text>
+    <text x="48" y="92" font-size="28" font-weight="700" fill="#141413">Generate &amp; Filter + Loop Until Done으로 수렴해 3+1+1 이식 산출물을 완성합니다</text>
+    <!-- Left: Generate & Filter (468w) -->
+    <rect x="48" y="118" width="468" height="498" rx="16" fill="#faf9f5" stroke="#1b365d" stroke-width="1.8"/>
+    <rect x="70" y="136" width="194" height="32" rx="7" fill="#1b365d"/>
+    <text x="167" y="158" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">1. Generate &amp; Filter</text>
+
+    <text x="70" y="200" font-size="17" font-weight="700" fill="#141413">4대 입력 노브</text>
+    <rect x="70" y="214" width="206" height="44" rx="8" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="173" y="242" font-size="16" font-weight="600" text-anchor="middle" fill="#1b365d">모델 Weight 양자화</text>
+    <rect x="288" y="214" width="206" height="44" rx="8" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="391" y="242" font-size="16" font-weight="600" text-anchor="middle" fill="#1b365d">KV 캐시 양자화</text>
+    <rect x="70" y="268" width="206" height="44" rx="8" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="173" y="296" font-size="16" font-weight="600" text-anchor="middle" fill="#1b365d" font-family="D2Coding, monospace">max-model-len</text>
+    <rect x="288" y="268" width="206" height="44" rx="8" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="391" y="296" font-size="16" font-weight="600" text-anchor="middle" fill="#1b365d" font-family="D2Coding, monospace">target_gmu</text>
+
+    <line x1="282" y1="312" x2="282" y2="346" stroke="#1b365d" stroke-width="2.2"/>
+    <path d="M276 339l6 7 6-7" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="70" y="350" width="424" height="114" rx="12" fill="#1e1e1e"/>
+    <text x="88" y="380" font-size="16" font-weight="700" fill="#9cdcfe">메모리 예산 하드게이트 부등식</text>
+    <text x="88" y="412" font-size="16" fill="#faf9f5" font-family="D2Coding, monospace">weights + overhead + KV ≤ 예산 × gmu</text>
+    <text x="88" y="444" font-size="16" fill="#b5cea8" font-family="D2Coding, monospace">kv_bytes = 예산×gmu − weights − overhead</text>
+
+    <rect x="70" y="482" width="424" height="112" rx="10" fill="#f5f4ed" stroke="#d8d6cd"/>
+    <text x="88" y="512" font-size="16.5" font-weight="700" fill="#1b365d">HITL 동시성(max-num-seqs) 파생</text>
+    <text x="88" y="544" font-size="16" fill="#3d3d3a">· min(사용자 concurrency 요구, 실측 KV-fit)</text>
+    <text x="88" y="574" font-size="16" fill="#6b6a64">· 모델 간 carry-forward 금지 (매번 재확정)</text>
+
+    <!-- Arrow 1->2 -->
+    <path d="M520 366h24m-7-7 7 7-7 7" fill="none" stroke="#1b365d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Center: Loop Until Done (454w) -->
+    <rect x="548" y="118" width="454" height="498" rx="16" fill="#faf9f5" stroke="#3b5d85" stroke-width="1.8"/>
+    <rect x="570" y="136" width="206" height="32" rx="7" fill="#3b5d85"/>
+    <text x="673" y="158" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">2. Loop Until Done</text>
+
+    <rect x="580" y="188" width="394" height="68" rx="10" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="598" y="216" font-size="16.5" font-weight="700" fill="#1b365d">① 로드 전 RAM 가용량 게이트</text>
+    <text x="598" y="242" font-size="16" fill="#504e49">체크포인트 대비 여유 확인 · 예산 선언</text>
+
+    <line x1="777" y1="256" x2="777" y2="286" stroke="#1b365d" stroke-width="2"/>
+    <path d="M771 279l6 7 6-7" fill="none" stroke="#1b365d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="580" y="290" width="394" height="70" rx="10" fill="#faf9f5" stroke="#1b365d" stroke-width="1.5"/>
+    <text x="598" y="318" font-size="16.5" font-weight="700" fill="#1b365d">② 스모크 기동 &amp; 실패 분류기</text>
+    <text x="598" y="344" font-size="16" fill="#504e49">OOM · 커널 미지원 · 파서 원인 판정</text>
+
+    <line x1="777" y1="360" x2="777" y2="394" stroke="#9a4b35" stroke-width="2"/>
+    <path d="M771 387l6 7 6-7" fill="none" stroke="#9a4b35" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="794" y="384" font-size="16" font-weight="600" fill="#9a4b35">실패 시 (cap 차감)</text>
+
+    <rect x="580" y="398" width="394" height="72" rx="10" fill="#fdf6f3" stroke="#9a4b35" stroke-width="1.5"/>
+    <text x="598" y="426" font-size="16.5" font-weight="700" fill="#9a4b35">③ KV 재산정 · CLI 플래그 조정</text>
+    <text x="598" y="454" font-size="16" fill="#504e49">simlog 원시 기록 축적 후 ① 재진입</text>
+
+    <!-- Loopback arrow -->
+    <path d="M580 434h-18V222h18" fill="none" stroke="#9a4b35" stroke-width="2" stroke-dasharray="5 4"/>
+    <path d="M573 216l7 6-7 6" fill="none" stroke="#9a4b35" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Converged box -->
+    <rect x="580" y="494" width="394" height="100" rx="12" fill="#2c5e4f"/>
+    <text x="777" y="528" font-size="18" font-weight="700" text-anchor="middle" fill="#faf9f5">수렴 완료: /health HTTP 200</text>
+    <text x="777" y="556" font-size="16" text-anchor="middle" fill="#d9efe7">kv-cache-memory-bytes 절대 바이트 확정</text>
+    <text x="777" y="580" font-size="16" text-anchor="middle" fill="#b7dfd0">lockset.json에 출처 기록</text>
+
+    <!-- Arrow 2->3 -->
+    <path d="M1006 366h24m-7-7 7 7-7 7" fill="none" stroke="#1b365d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Right: 3+1+1 Packaging (398w) -->
+    <rect x="1034" y="118" width="398" height="498" rx="16" fill="#faf9f5" stroke="#2c5e4f" stroke-width="1.8"/>
+    <rect x="1056" y="136" width="212" height="32" rx="7" fill="#2c5e4f"/>
+    <text x="1162" y="158" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">3. 이식 산출물 (3+1+1)</text>
+
+    <rect x="1056" y="188" width="354" height="154" rx="12" fill="#eef2f6" stroke="#1b365d" stroke-width="1.5"/>
+    <text x="1074" y="218" font-size="17" font-weight="700" fill="#1b365d">모델 트리플렛 3종 (serve)</text>
+    <text x="1074" y="248" font-size="16" fill="#141413" font-family="D2Coding, monospace">· configs/&lt;model&gt;.yaml</text>
+    <text x="1074" y="276" font-size="16" fill="#141413" font-family="D2Coding, monospace">· configs/&lt;model&gt;.sh</text>
+    <text x="1074" y="304" font-size="16" fill="#141413" font-family="D2Coding, monospace">· envs/.env.&lt;model&gt;</text>
+    <text x="1074" y="330" font-size="16" fill="#9a4b35">※ 서브 미전파 (노드별 생성)</text>
+
+    <rect x="1056" y="356" width="354" height="110" rx="12" fill="#faf9f5" stroke="#3b5d85" stroke-width="1.5"/>
+    <text x="1074" y="386" font-size="17" font-weight="700" fill="#1b365d">런타임 패치 +1 (arming)</text>
+    <text x="1074" y="418" font-size="16" fill="#3d3d3a">· 틀: <tspan font-family="D2Coding, monospace">arm_patch.sh</tspan> (추적)</text>
+    <text x="1074" y="448" font-size="16" fill="#3d3d3a">· 내용: <tspan font-family="D2Coding, monospace">&lt;m&gt;_patch.py</tspan> (휘발)</text>
+
+    <rect x="1056" y="480" width="354" height="114" rx="12" fill="#f5f4ed" stroke="#d8d6cd" stroke-width="1.5"/>
+    <text x="1074" y="510" font-size="17" font-weight="700" fill="#504e49">빌드 패치 +1 &amp; 바깥</text>
+    <text x="1074" y="542" font-size="16" fill="#504e49">· pre/post (<tspan font-family="D2Coding, monospace">build_patches*</tspan>)</text>
+    <text x="1074" y="572" font-size="16" fill="#6b6a64">· 포크 SHA 핀 (upstream 소유)</text>
+  </g>
+</svg>

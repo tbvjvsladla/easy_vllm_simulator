@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="650" viewBox="0 0 1480 650" role="img" aria-labelledby="cam-t cam-d">
+  <title id="cam-t">Long E2E 업무 수행 절차 campaigns — progress-monitor 스킬의 전신</title>
+  <desc id="cam-d">Parse, don't validate 철학에 따라 campaign.yaml의 노드별 배정(assignments)이 메인과 서브의 셀 리스트를 병렬로 실행하며, phase별 proof{ok,source} 파일과 세션 리볼버가 세션 경계를 넘어 작업을 잇는다.</desc>
+  <rect width="1480" height="650" rx="22" fill="#f5f4ed"/>
+  <g font-family="Pretendard, sans-serif" fill="#141413">
+    <text x="48" y="50" font-size="16" font-weight="600" fill="#6b6a64">LONG E2E CAMPAIGNS · PREDECESSOR OF PROGRESS-MONITOR SKILL</text>
+    <text x="48" y="92" font-size="28" font-weight="700" fill="#141413">대화 기억이 아니라 파일이 상태를 나릅니다: campaigns 체인과 세션 리볼버</text>
+    <!-- Left: campaign.yaml (354w) -->
+    <rect x="48" y="118" width="354" height="384" rx="16" fill="#faf9f5" stroke="#1b365d" stroke-width="1.8"/>
+    <rect x="70" y="136" width="186" height="32" rx="7" fill="#1b365d"/>
+    <text x="163" y="158" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">campaigns/&lt;id&gt;/</text>
+    <text x="70" y="200" font-size="19" font-weight="700" fill="#1b365d" font-family="D2Coding, monospace">campaign.yaml</text>
+    <text x="70" y="232" font-size="16" fill="#3d3d3a">· matrix (vLLM 버전 × 모델)</text>
+    <text x="70" y="262" font-size="16" fill="#3d3d3a">· assignments (노드별 셀)</text>
+    <text x="70" y="292" font-size="16" fill="#3d3d3a">· 예산 · 통제변인 · 사전승인</text>
+    <line x1="70" y1="314" x2="380" y2="314" stroke="#e8e6dc" stroke-width="1.5"/>
+    <text x="70" y="344" font-size="16.5" font-weight="700" fill="#1b365d">단일 진입문 (SSOT)</text>
+    <text x="70" y="374" font-size="16" fill="#141413" font-family="D2Coding, monospace">쓰기: campaign_init.sh</text>
+    <text x="70" y="402" font-size="16" fill="#141413" font-family="D2Coding, monospace">읽기: --resume-brief</text>
+    <rect x="70" y="422" width="310" height="62" rx="9" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="86" y="447" font-size="16" font-weight="700" fill="#1b365d">Parse, don't validate</text>
+    <text x="86" y="472" font-size="16" fill="#504e49">확인 조건을 proof 파일로 전달</text>
+
+    <!-- Arrows to Center -->
+    <path d="M406 244h24m-7-7 7 7-7 7" fill="none" stroke="#1b365d" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M406 364h24m-7-7 7 7-7 7" fill="none" stroke="#2c5e4f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Center: Parallel Lanes (586w) -->
+    <rect x="434" y="118" width="586" height="384" rx="16" fill="#faf9f5" stroke="#d8d6cd" stroke-width="1.6"/>
+    <text x="456" y="152" font-size="18" font-weight="700" fill="#1b365d">노드별 병렬 배정 (실측: 순차 7h27m → 동시 2h30m)</text>
+
+    <!-- Main lane -->
+    <rect x="456" y="172" width="542" height="100" rx="12" fill="#eef2f6" stroke="#1b365d" stroke-width="1.5"/>
+    <rect x="472" y="190" width="84" height="30" rx="6" fill="#1b365d"/>
+    <text x="514" y="211" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">main</text>
+    <rect x="572" y="186" width="188" height="72" rx="9" fill="#faf9f5" stroke="#1b365d"/>
+    <text x="666" y="215" font-size="16.5" font-weight="700" text-anchor="middle" fill="#1b365d">Cell A</text>
+    <text x="666" y="242" font-size="16" text-anchor="middle" fill="#504e49">build→serve→bench</text>
+    <path d="M766 222h22m-6-6 6 6-6 6" fill="none" stroke="#1b365d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="794" y="186" width="188" height="72" rx="9" fill="#faf9f5" stroke="#1b365d"/>
+    <text x="888" y="215" font-size="16.5" font-weight="700" text-anchor="middle" fill="#1b365d">Cell B</text>
+    <text x="888" y="242" font-size="16" text-anchor="middle" fill="#504e49">AUTO | HITL | STAY</text>
+
+    <!-- Sub lane -->
+    <rect x="456" y="288" width="542" height="100" rx="12" fill="#edf5f2" stroke="#2c5e4f" stroke-width="1.5"/>
+    <rect x="472" y="306" width="84" height="30" rx="6" fill="#2c5e4f"/>
+    <text x="514" y="327" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">sub</text>
+    <rect x="572" y="302" width="188" height="72" rx="9" fill="#faf9f5" stroke="#2c5e4f"/>
+    <text x="666" y="331" font-size="16.5" font-weight="700" text-anchor="middle" fill="#2c5e4f">Cell C (동시 수행)</text>
+    <text x="666" y="358" font-size="16" text-anchor="middle" fill="#504e49">build→serve→bench</text>
+    <path d="M766 338h22m-6-6 6 6-6 6" fill="none" stroke="#2c5e4f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="794" y="302" width="188" height="72" rx="9" fill="#faf9f5" stroke="#2c5e4f"/>
+    <text x="888" y="331" font-size="16.5" font-weight="700" text-anchor="middle" fill="#2c5e4f">Cell D</text>
+    <text x="888" y="358" font-size="16" text-anchor="middle" fill="#504e49">lockstep 없음</text>
+
+    <!-- Status / Proof footer -->
+    <rect x="456" y="406" width="542" height="78" rx="10" fill="#1e1e1e"/>
+    <text x="474" y="436" font-size="16" fill="#9cdcfe" font-family="D2Coding, monospace">phases/&lt;node&gt;/&lt;phase&gt;.status.json + proof</text>
+    <text x="474" y="466" font-size="16" fill="#d4d4d4">실패해도 기록(부재≠실패) · docs/ 도착 확인 후 purge</text>
+
+    <!-- Arrow to Revolver -->
+    <path d="M1024 310h24m-7-7 7 7-7 7" fill="none" stroke="#1b365d" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Right: Session Revolver (380w) -->
+    <rect x="1052" y="118" width="380" height="384" rx="16" fill="#faf9f5" stroke="#3b5d85" stroke-width="1.8"/>
+    <rect x="1074" y="136" width="178" height="32" rx="7" fill="#3b5d85"/>
+    <text x="1163" y="158" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">세션 리볼버 (감독)</text>
+    <text x="1074" y="198" font-size="16" font-weight="700" fill="#1b365d" font-family="D2Coding, monospace">relay.sh --supervise-step</text>
+
+    <rect x="1074" y="216" width="336" height="68" rx="9" fill="#edf5f2" stroke="#2c5e4f"/>
+    <text x="1090" y="244" font-size="16" font-weight="700" fill="#2c5e4f">completed</text>
+    <text x="1090" y="270" font-size="16" fill="#3d3d3a">→ 다음 pending 셀 자동 착수</text>
+
+    <rect x="1074" y="296" width="336" height="72" rx="9" fill="#eef2f6" stroke="#1b365d"/>
+    <text x="1090" y="324" font-size="16" font-weight="700" fill="#1b365d">중단 ∧ 전진 (예산 소진)</text>
+    <text x="1090" y="352" font-size="16" fill="#3d3d3a">→ 체크포인트로 자동 재발급</text>
+
+    <rect x="1074" y="380" width="336" height="72" rx="9" fill="#fdf6f3" stroke="#9a4b35"/>
+    <text x="1090" y="408" font-size="16" font-weight="700" fill="#9a4b35">중단 ∧ 정체 · 통신/모델 붕괴</text>
+    <text x="1090" y="436" font-size="16" fill="#3d3d3a">→ 사람에게 HITL 인계</text>
+
+    <text x="1074" y="484" font-size="16" fill="#504e49">※ 메인도 상위 워커로 동일 적용</text>
+
+    <!-- Bottom Lineage Banner -->
+    <rect x="48" y="520" width="1384" height="98" rx="14" fill="#1b365d"/>
+    <rect x="70" y="544" width="236" height="50" rx="9" fill="#faf9f5"/>
+    <text x="188" y="575" font-size="17" font-weight="700" text-anchor="middle" fill="#1b365d">progress-monitor 전신</text>
+    <text x="328" y="564" font-size="20" font-weight="700" fill="#faf9f5">이 Long E2E 캠페인 체계가 범용 progress-monitor 스킬로 진화했습니다</text>
+    <text x="328" y="596" font-size="16.5" fill="#d5e1ee">셀 분할 · 단계 증명(proof) · 영수증 기반 중복 검증 회피 · 정체 감지/재개 사다리 · HITL 분리의 원형</text>
+  </g>
+</svg>

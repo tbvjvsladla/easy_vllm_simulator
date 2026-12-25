@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="630" viewBox="0 0 1480 630" role="img" aria-labelledby="ben-t ben-d">
+  <title id="ben-t">런타임 ③ adversarial-benchmark — 3중 루브릭과 Devil's Advocate 비대칭 게이트</title>
+  <desc id="ben-d">루프라인 선행 산출, /health 200 확인, 실측 M, Devil's Advocate 외부 레퍼런스 조회(hit/empty/no)를 거쳐 결정론 규칙으로 PASS 인증서, REFUTE 재탐색, NEEDS_RUBRIC 질의로 분기한다.</desc>
+  <rect width="1480" height="630" rx="22" fill="#f5f4ed"/>
+  <g font-family="Pretendard, sans-serif" fill="#141413">
+    <text x="48" y="50" font-size="16" font-weight="600" fill="#6b6a64">RUNTIME SKILL 03 · ADVERSARIAL-BENCHMARK</text>
+    <text x="48" y="92" font-size="28" font-weight="700" fill="#141413">자기 고양 편향을 막는 Devil's Advocate: 3중 루브릭과 비대칭 판정 게이트</text>
+    <!-- Top Strip: Fixed 5-step sequence -->
+    <rect x="48" y="118" width="1384" height="160" rx="16" fill="#eef2f6" stroke="#1b365d" stroke-width="1.6"/>
+    <text x="72" y="150" font-size="17.5" font-weight="700" fill="#1b365d">고정 실행 순서 ①→⑤ (측정 전 루브릭 선행 확보 · 환각적 완료 차단)</text>
+
+    <rect x="72" y="168" width="246" height="92" rx="10" fill="#faf9f5" stroke="#c7d3e0"/>
+    <text x="88" y="196" font-size="16" font-weight="700" fill="#1b365d">① 서빙 게이트 확인</text>
+    <text x="88" y="222" font-size="16" fill="#3d3d3a">미기동 시 즉시 중단</text>
+    <text x="88" y="246" font-size="16" fill="#6b6a64">(serve 직접 미기동)</text>
+
+    <path d="M322 214h16m-5-5 5 5-5 5" fill="none" stroke="#1b365d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="342" y="168" width="258" height="92" rx="10" fill="#faf9f5" stroke="#1b365d" stroke-width="1.5"/>
+    <text x="358" y="196" font-size="16" font-weight="700" fill="#1b365d">② 제1 루브릭: 루프라인</text>
+    <text x="358" y="222" font-size="16" fill="#3d3d3a">HW 이론 상한 산출</text>
+    <text x="358" y="246" font-size="16" fill="#6b6a64">R_fp · R_token (a)</text>
+
+    <path d="M604 214h16m-5-5 5 5-5 5" fill="none" stroke="#1b365d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="624" y="168" width="240" height="92" rx="10" fill="#faf9f5" stroke="#c7d3e0"/>
+    <text x="640" y="196" font-size="16" font-weight="700" fill="#1b365d">③ /health 200 확인</text>
+    <text x="640" y="222" font-size="16" fill="#3d3d3a">HTTP 200만 인정</text>
+    <text x="640" y="246" font-size="16" fill="#9a4b35">로그 grep 금지</text>
+
+    <path d="M868 214h16m-5-5 5 5-5 5" fill="none" stroke="#1b365d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="888" y="168" width="244" height="92" rx="10" fill="#faf9f5" stroke="#c7d3e0"/>
+    <text x="904" y="196" font-size="16" font-weight="700" fill="#1b365d">④ 벤치 측정 M</text>
+    <text x="904" y="222" font-size="16" fill="#3d3d3a">Full / Lite 계측 실행</text>
+    <text x="904" y="246" font-size="16" fill="#6b6a64">warmup 폐기 · 교차</text>
+
+    <path d="M1136 214h16m-5-5 5 5-5 5" fill="none" stroke="#1b365d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="1156" y="168" width="254" height="92" rx="10" fill="#1b365d"/>
+    <text x="1172" y="196" font-size="16" font-weight="700" fill="#faf9f5">⑤ 제2·3 루브릭 (b·c)</text>
+    <text x="1172" y="222" font-size="16" fill="#eef2f6">외부 E [hit|empty|no]</text>
+    <text x="1172" y="246" font-size="16" fill="#cfdbe8">+ 사용자 목표 c</text>
+
+    <!-- Gate bar -->
+    <line x1="740" y1="278" x2="740" y2="312" stroke="#1b365d" stroke-width="2.4"/>
+    <rect x="410" y="312" width="660" height="46" rx="10" fill="#1b365d"/>
+    <text x="740" y="341" font-size="17" font-weight="700" text-anchor="middle" fill="#faf9f5">⑥ 결정론 규칙 판정 게이트 (LLM 다수결 ✗ · 권한은 기준 상수만 선택)</text>
+
+    <!-- 3 Branches -->
+    <path d="M520 358v22H270v18" fill="none" stroke="#2c5e4f" stroke-width="2.2"/>
+    <path d="M264 391l6 7 6-7" fill="none" stroke="#2c5e4f" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="740" y1="358" x2="740" y2="398" stroke="#9a4b35" stroke-width="2.2"/>
+    <path d="M734 391l6 7 6-7" fill="none" stroke="#9a4b35" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M960 358v22h250v18" fill="none" stroke="#8a6320" stroke-width="2.2"/>
+    <path d="M1204 391l6 7 6-7" fill="none" stroke="#8a6320" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Verdict 1: PASS -->
+    <rect x="48" y="402" width="444" height="196" rx="14" fill="#faf9f5" stroke="#2c5e4f" stroke-width="2.2"/>
+    <rect x="68" y="420" width="98" height="32" rx="7" fill="#2c5e4f"/>
+    <text x="117" y="442" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">PASS</text>
+    <text x="180" y="442" font-size="17" font-weight="700" fill="#2c5e4f">루브릭 충족 · 종결 발행</text>
+    <text x="68" y="482" font-size="16" fill="#141413">· 사람용 벤치마크 리포트 발행 (항상)</text>
+    <text x="68" y="512" font-size="16" fill="#141413">· <tspan font-weight="700" fill="#2c5e4f">재현성 인증서 발행 (PASS 전용)</tspan></text>
+    <text x="68" y="542" font-size="16" fill="#504e49">· FAIL 인증서는 구조적 생성 불가</text>
+    <text x="68" y="572" font-size="16" fill="#6b6a64">→ hint-publisher 성공 태그 후보</text>
+
+    <!-- Verdict 2: REFUTE -->
+    <rect x="518" y="402" width="444" height="196" rx="14" fill="#faf9f5" stroke="#9a4b35" stroke-width="2.2"/>
+    <rect x="538" y="420" width="114" height="32" rx="7" fill="#9a4b35"/>
+    <text x="595" y="442" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">REFUTE</text>
+    <text x="666" y="442" font-size="17" font-weight="700" fill="#9a4b35">성능 미달 · 전략 폐기 루프</text>
+    <text x="538" y="482" font-size="16" fill="#141413">· vllm-recipe-explorer로 재탐색</text>
+    <text x="538" y="512" font-size="16" fill="#141413">· 무한 기각/루프 금지 (cap 제한)</text>
+    <text x="538" y="542" font-size="16" fill="#504e49">· cap 소진 시 시행착오 리포트 발행</text>
+    <text x="538" y="572" font-size="16" fill="#6b6a64">→ hint-publisher --failed 후보</text>
+
+    <!-- Verdict 3: NEEDS_RUBRIC -->
+    <rect x="988" y="402" width="444" height="196" rx="14" fill="#faf9f5" stroke="#8a6320" stroke-width="2.2"/>
+    <rect x="1008" y="420" width="166" height="32" rx="7" fill="#8a6320"/>
+    <text x="1091" y="442" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">NEEDS_RUBRIC</text>
+    <text x="1188" y="442" font-size="17" font-weight="700" fill="#8a6320">기준선 부재 · 질의</text>
+    <text x="1008" y="482" font-size="16" fill="#141413">· 외부 실측 E 미발견 (empty/no)</text>
+    <text x="1008" y="512" font-size="16" fill="#141413">· 에이전트 임의 목표 하향 차단</text>
+    <text x="1008" y="542" font-size="16" fill="#504e49">· 사용자에게 목표 성능 c 질의</text>
+    <text x="1008" y="572" font-size="16" fill="#6b6a64">· "모름"과 "느림" 처방 분리</text>
+  </g>
+</svg>

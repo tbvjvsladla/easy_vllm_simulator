@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="650" viewBox="0 0 1480 650" role="img" aria-labelledby="wik-t wik-d">
+  <title id="wik-t">재귀적 개선 스킬 wiki-desk와 참여형 헌법 루프</title>
+  <desc id="wik-d">Rust 기반 단일 OKF 0.2 포인터 서고 wiki-desk가 권위 랭킹으로 docs/ 근거 구간을 회수하고, 에이전트의 연역·귀납 위에 사람의 귀추(Abduction) 판정이 더해져 헌법을 개정하는 재귀 루프를 구성한다.</desc>
+  <rect width="1480" height="650" rx="22" fill="#f5f4ed"/>
+  <g font-family="Pretendard, sans-serif" fill="#141413">
+    <text x="48" y="50" font-size="16" font-weight="600" fill="#6b6a64">RECURSIVE IMPROVEMENT · WIKI-DESK &amp; PARTICIPATORY CONSTITUTION LOOP</text>
+    <text x="48" y="92" font-size="28" font-weight="700" fill="#141413">원문을 복사하지 않는 단일 지식 사서와, 사람이 귀추(Abduction)로 헌법을 진화시키는 루프</text>
+    <!-- Top Left: Authority Ranking (448w) -->
+    <rect x="48" y="118" width="448" height="252" rx="14" fill="#faf9f5" stroke="#d8d6cd" stroke-width="1.6"/>
+    <text x="70" y="152" font-size="18" font-weight="700" fill="#1b365d">docs/ 권위 랭킹 (실행 진실 &gt; 의도)</text>
+
+    <text x="70" y="188" font-size="16" font-weight="700" fill="#141413">devlog</text>
+    <rect x="166" y="172" width="250" height="22" rx="5" fill="#1b365d"/>
+    <text x="428" y="189" font-size="16" font-weight="700" fill="#1b365d">100</text>
+
+    <text x="70" y="220" font-size="16" font-weight="600" fill="#141413">testlog</text>
+    <rect x="166" y="204" width="212" height="22" rx="5" fill="#32557f"/>
+    <text x="390" y="221" font-size="16" font-weight="600" fill="#32557f">85</text>
+
+    <text x="70" y="252" font-size="16" font-weight="600" fill="#141413">서브 문서</text>
+    <rect x="166" y="236" width="175" height="22" rx="5" fill="#4f7198"/>
+    <text x="353" y="253" font-size="16" font-weight="600" fill="#4f7198">70</text>
+
+    <text x="70" y="284" font-size="16" fill="#3d3d3a">plan</text>
+    <rect x="166" y="268" width="138" height="22" rx="5" fill="#7793b2"/>
+    <text x="316" y="285" font-size="16" fill="#504e49">55</text>
+
+    <text x="70" y="316" font-size="16" fill="#3d3d3a">simlog</text>
+    <rect x="166" y="300" width="100" height="22" rx="5" fill="#9fb3c9"/>
+    <text x="278" y="317" font-size="16" fill="#504e49">40</text>
+
+    <text x="70" y="348" font-size="16" fill="#6b6a64">seed</text>
+    <rect x="166" y="332" width="64" height="22" rx="5" fill="#c6d2df"/>
+    <text x="242" y="349" font-size="16" fill="#6b6a64">25</text>
+
+    <!-- Arrow Docs -> Library -->
+    <path d="M500 244h24m-7-7 7 7-7 7" fill="none" stroke="#1b365d" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Center: Single Library (484w) -->
+    <rect x="528" y="118" width="484" height="252" rx="14" fill="#eef2f6" stroke="#1b365d" stroke-width="2"/>
+    <rect x="550" y="136" width="212" height="32" rx="7" fill="#1b365d"/>
+    <text x="656" y="158" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">단일 서고 (__llm-wiki/)</text>
+    <text x="776" y="158" font-size="16" font-weight="600" fill="#504e49">메인 1곳 · 비추적</text>
+    <text x="550" y="198" font-size="17" font-weight="700" fill="#1b365d">Rust 3.1.0 · OKF 0.2 포인터 카드</text>
+    <text x="550" y="230" font-size="16" fill="#141413">· 원문 미복사 — 경로·메타·권위만 기록</text>
+    <text x="550" y="260" font-size="16" fill="#141413">· 근거 <tspan font-family="D2Coding, monospace" fill="#1b365d">path:start-end</tspan> 직접 반환</text>
+    <text x="550" y="290" font-size="16" fill="#141413">· flock · 저널 · 멱등 키 동시성 제어</text>
+    <rect x="550" y="308" width="440" height="44" rx="8" fill="#fdf6f3" stroke="#9a4b35"/>
+    <text x="770" y="336" font-size="16" font-weight="700" text-anchor="middle" fill="#9a4b35">헌법(AGENTS.md)은 의도적 비색인 (확증편향 차단)</text>
+
+    <!-- Arrow Library -> Accessors -->
+    <path d="M1016 244h24m-7-7 7 7-7 7" fill="none" stroke="#1b365d" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Right: N Access Points (388w) -->
+    <rect x="1044" y="118" width="388" height="252" rx="14" fill="#faf9f5" stroke="#d8d6cd" stroke-width="1.6"/>
+    <text x="1066" y="152" font-size="18" font-weight="700" fill="#1b365d">N개 접근점 (복제 없음)</text>
+    <rect x="1066" y="172" width="344" height="82" rx="10" fill="#faf9f5" stroke="#1b365d" stroke-width="1.4"/>
+    <text x="1084" y="202" font-size="16.5" font-weight="700" fill="#1b365d">메인 노드 (로컬 CLI)</text>
+    <text x="1084" y="232" font-size="16" fill="#504e49" font-family="D2Coding, monospace">wiki-desk query / sync</text>
+    <rect x="1066" y="268" width="344" height="84" rx="10" fill="#faf9f5" stroke="#2c5e4f" stroke-width="1.4"/>
+    <text x="1084" y="298" font-size="16.5" font-weight="700" fill="#2c5e4f">서브 노드 (SSH 강제명령 게이트)</text>
+    <text x="1084" y="328" font-size="16" fill="#504e49">동일 CLI · manifest library 접근자</text>
+
+    <!-- Bottom Half: Participatory Constitution Loop -->
+    <rect x="48" y="394" width="1384" height="224" rx="16" fill="#faf9f5" stroke="#1b365d" stroke-width="1.8"/>
+    <text x="72" y="428" font-size="18.5" font-weight="700" fill="#1b365d">참여형 헌법 루프 — 에이전트(연역 · 귀납)와 사람(귀추 Abduction)의 역할 분담</text>
+
+    <rect x="72" y="448" width="234" height="106" rx="11" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="88" y="478" font-size="16" font-weight="700" fill="#1b365d">① 에이전트 실행</text>
+    <text x="88" y="506" font-size="16" fill="#3d3d3a">해소·빌드·탐색·벤치</text>
+    <text x="88" y="534" font-size="16" font-weight="600" fill="#3b5d85">추론: 연역 (결정론)</text>
+
+    <path d="M310 501h18m-6-6 6 6-6 6" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="332" y="448" width="246" height="106" rx="11" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="348" y="478" font-size="16" font-weight="700" fill="#1b365d">② 로그·증거 발행</text>
+    <text x="348" y="506" font-size="16" fill="#3d3d3a">plan→sim→bench→dev</text>
+    <text x="348" y="534" font-size="16" font-weight="600" fill="#3b5d85">증거 사슬 (docs/)</text>
+
+    <path d="M582 501h18m-6-6 6 6-6 6" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="604" y="448" width="234" height="106" rx="11" fill="#eef2f6" stroke="#c7d3e0"/>
+    <text x="620" y="478" font-size="16" font-weight="700" fill="#1b365d">③ 사서 색인·압축</text>
+    <text x="620" y="506" font-size="16" fill="#3d3d3a">wiki-desk · 블랙박스</text>
+    <text x="620" y="534" font-size="16" font-weight="600" fill="#3b5d85">추론: 귀납 (압축)</text>
+
+    <path d="M842 501h18m-6-6 6 6-6 6" fill="none" stroke="#8a6320" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="864" y="448" width="258" height="106" rx="11" fill="#8a6320"/>
+    <text x="880" y="478" font-size="16.5" font-weight="700" fill="#faf9f5">★ ④ 사람의 판정</text>
+    <text x="880" y="506" font-size="16" fill="#fff6e0">"이건 규칙이 되어야 한다"</text>
+    <text x="880" y="534" font-size="16" font-weight="700" fill="#faf9f5">추론: 귀추(공리 발명)</text>
+
+    <path d="M1126 501h18m-6-6 6 6-6 6" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="1148" y="448" width="260" height="106" rx="11" fill="#1b365d"/>
+    <text x="1164" y="478" font-size="16" font-weight="700" fill="#faf9f5">⑤ 헌법 개정 (L1~L3)</text>
+    <text x="1164" y="506" font-size="16" fill="#eef2f6">정책 18종 · 조항 78개</text>
+    <text x="1164" y="534" font-size="16" fill="#cfdbe8">claim_bindings · 77술어</text>
+
+    <!-- Return feedback arrow -->
+    <path d="M1278 554v38H189v-32" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-dasharray="6 4"/>
+    <path d="M183 567l6-8 6 8" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="518" y="576" width="444" height="28" rx="6" fill="#faf9f5"/>
+    <text x="740" y="596" font-size="16" font-weight="600" text-anchor="middle" fill="#1b365d">다음 세션 자동 로드 → 에이전트 행동과 게이트 개선</text>
+  </g>
+</svg>
