@@ -97,7 +97,7 @@ fn ps(p: &Path) -> &str {
 }
 
 /// The launchers (`scripts/<file>`), the override variable the consumers may set and this build's executable.
-const LAUNCHERS: [(&str, &str, &str); 38] = [
+const LAUNCHERS: [(&str, &str, &str); 31] = [
     (
         "assemble_sweep_meta.sh",
         "ASSEMBLE_SWEEP_META_BIN",
@@ -112,11 +112,6 @@ const LAUNCHERS: [(&str, &str, &str); 38] = [
         "bench_preset.sh",
         "BENCH_PRESET_BIN",
         env!("CARGO_BIN_EXE_bench_preset"),
-    ),
-    (
-        "bench_preset_api.sh",
-        "BENCH_PRESET_API_BIN",
-        env!("CARGO_BIN_EXE_bench_preset_api"),
     ),
     (
         "bench_reporting_api.sh",
@@ -144,19 +139,9 @@ const LAUNCHERS: [(&str, &str, &str); 38] = [
         env!("CARGO_BIN_EXE_conformance_full_superset_lite"),
     ),
     (
-        "conformance_full_superset_lite_api.sh",
-        "CONFORMANCE_API_BIN",
-        env!("CARGO_BIN_EXE_conformance_full_superset_lite_api"),
-    ),
-    (
         "dataset_prep.sh",
         "DATASET_PREP_BIN",
         env!("CARGO_BIN_EXE_dataset_prep"),
-    ),
-    (
-        "dataset_prep_api.sh",
-        "DATASET_PREP_API_BIN",
-        env!("CARGO_BIN_EXE_dataset_prep_api"),
     ),
     (
         "lite_metrics.sh",
@@ -204,19 +189,9 @@ const LAUNCHERS: [(&str, &str, &str); 38] = [
         env!("CARGO_BIN_EXE_repeat_axis"),
     ),
     (
-        "repeat_axis_api.sh",
-        "REPEAT_AXIS_API_BIN",
-        env!("CARGO_BIN_EXE_repeat_axis_api"),
-    ),
-    (
         "resolve_bench_tool.sh",
         "RESOLVE_BENCH_TOOL_BIN",
         env!("CARGO_BIN_EXE_resolve_bench_tool"),
-    ),
-    (
-        "resolve_bench_tool_api.sh",
-        "RESOLVE_BENCH_TOOL_API_BIN",
-        env!("CARGO_BIN_EXE_resolve_bench_tool_api"),
     ),
     (
         "resolve_guidellm.sh",
@@ -224,19 +199,9 @@ const LAUNCHERS: [(&str, &str, &str); 38] = [
         env!("CARGO_BIN_EXE_resolve_guidellm"),
     ),
     (
-        "resolve_guidellm_api.sh",
-        "RESOLVE_GUIDELLM_API_BIN",
-        env!("CARGO_BIN_EXE_resolve_guidellm_api"),
-    ),
-    (
         "resolve_topology.sh",
         "RESOLVE_TOPOLOGY_BIN",
         env!("CARGO_BIN_EXE_resolve_topology"),
-    ),
-    (
-        "resolve_topology_api.sh",
-        "RESOLVE_TOPOLOGY_API_BIN",
-        env!("CARGO_BIN_EXE_resolve_topology_api"),
     ),
     (
         "roofline.sh",
@@ -512,13 +477,9 @@ fn launcher_exported_environment() {
     let s = scratch("exports");
     let stub = s.0.join("env-stub");
     write_exe(&stub, "#!/bin/sh\nenv\n");
-    let rows: [(&str, &[&str]); 19] = [
+    let rows: [(&str, &[&str]); 13] = [
         (
             "bench_preset.sh",
-            &["BENCH_PRESET_REPO_ROOT", "BENCH_PRESET_SKILL_DIR"],
-        ),
-        (
-            "bench_preset_api.sh",
             &["BENCH_PRESET_REPO_ROOT", "BENCH_PRESET_SKILL_DIR"],
         ),
         ("classify_cell.sh", &["CLASSIFY_CELL_SCRIPTS_DIR"]),
@@ -527,27 +488,12 @@ fn launcher_exported_environment() {
             "conformance_full_superset_lite.sh",
             &["CONFORMANCE_SCRIPTS_DIR"],
         ),
-        (
-            "conformance_full_superset_lite_api.sh",
-            &["CONFORMANCE_SCRIPTS_DIR"],
-        ),
         ("parse_guidellm.sh", &["PARSE_GUIDELLM_FIXTURE"]),
         ("repeat_axis.sh", &["REPEAT_AXIS_REPO_ROOT"]),
-        ("repeat_axis_api.sh", &["REPEAT_AXIS_REPO_ROOT"]),
         ("resolve_bench_tool.sh", &["BENCH_TOOL_PIN_PATH"]),
-        ("resolve_bench_tool_api.sh", &["BENCH_TOOL_PIN_PATH"]),
         ("resolve_guidellm.sh", &["GUIDELLM_RECORD_PATH"]),
-        ("resolve_guidellm_api.sh", &["GUIDELLM_RECORD_PATH"]),
         (
             "resolve_topology.sh",
-            &[
-                "RESOLVE_TOPOLOGY_REPO_ROOT",
-                "RESOLVE_TOPOLOGY_SCRIPTS_DIR",
-                "RESOLVE_TOPOLOGY_RUNTIME_DIR",
-            ],
-        ),
-        (
-            "resolve_topology_api.sh",
             &[
                 "RESOLVE_TOPOLOGY_REPO_ROOT",
                 "RESOLVE_TOPOLOGY_SCRIPTS_DIR",
@@ -3366,16 +3312,9 @@ fn resolve_bench_tool_json_and_status() {
 fn api_bins_native_help_and_constants() {
     let s = scratch("api");
     for file in [
-        "bench_preset_api.sh",
         "bench_reporting_api.sh",
         "classify_cell_api.sh",
-        "conformance_full_superset_lite_api.sh",
-        "dataset_prep_api.sh",
         "lite_metrics_api.sh",
-        "repeat_axis_api.sh",
-        "resolve_bench_tool_api.sh",
-        "resolve_guidellm_api.sh",
-        "resolve_topology_api.sh",
     ] {
         let help = ok(&run(&s.0, file, &["native-help"]), file);
         assert!(

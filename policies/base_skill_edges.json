@@ -808,12 +808,6 @@
     },
     {
       "caller": "rust/policy-distribution/src/checks.rs",
-      "callee": "vllm-recipe-explorer/scripts/engine_liveness_watchdog.sh",
-      "phase": "verification_plane",
-      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사"
-    },
-    {
-      "caller": "rust/policy-distribution/src/checks.rs",
       "callee": "vllm-recipe-explorer/scripts/gen_recipe_set.sh",
       "phase": "verification_plane",
       "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사"

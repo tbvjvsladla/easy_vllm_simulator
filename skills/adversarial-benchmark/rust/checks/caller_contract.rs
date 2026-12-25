@@ -30,19 +30,16 @@ const PLUMBING: &[&str] = &[
 ];
 
 /// Launcher script and the override variable a consumer may set; one row per script that starts a bin.
-const LAUNCHERS: [(&str, &str); 38] = [
+const LAUNCHERS: [(&str, &str); 31] = [
     ("assemble_sweep_meta.sh", "ASSEMBLE_SWEEP_META_BIN"),
     ("bench_doc_naming.sh", "BENCH_DOC_NAMING_BIN"),
     ("bench_preset.sh", "BENCH_PRESET_BIN"),
-    ("bench_preset_api.sh", "BENCH_PRESET_API_BIN"),
     ("bench_reporting_api.sh", "BENCH_REPORTING_API_BIN"),
     ("bench_shell.sh", "BENCH_SHELL_BIN"),
     ("classify_cell.sh", "CLASSIFY_CELL_BIN"),
     ("classify_cell_api.sh", "CLASSIFY_CELL_API_BIN"),
     ("conformance_full_superset_lite.sh", "CONFORMANCE_BIN"),
-    ("conformance_full_superset_lite_api.sh", "CONFORMANCE_API_BIN"),
     ("dataset_prep.sh", "DATASET_PREP_BIN"),
-    ("dataset_prep_api.sh", "DATASET_PREP_API_BIN"),
     ("lite_metrics.sh", "LITE_METRICS_BIN"),
     ("lite_metrics_api.sh", "LITE_METRICS_API_BIN"),
     ("parse_bench.sh", "PARSE_BENCH_BIN"),
@@ -52,13 +49,9 @@ const LAUNCHERS: [(&str, &str); 38] = [
     ("render_report.sh", "RENDER_REPORT_BIN"),
     ("render_sweep_map.sh", "RENDER_SWEEP_MAP_BIN"),
     ("repeat_axis.sh", "REPEAT_AXIS_BIN"),
-    ("repeat_axis_api.sh", "REPEAT_AXIS_API_BIN"),
     ("resolve_bench_tool.sh", "RESOLVE_BENCH_TOOL_BIN"),
-    ("resolve_bench_tool_api.sh", "RESOLVE_BENCH_TOOL_API_BIN"),
     ("resolve_guidellm.sh", "RESOLVE_GUIDELLM_BIN"),
-    ("resolve_guidellm_api.sh", "RESOLVE_GUIDELLM_API_BIN"),
     ("resolve_topology.sh", "RESOLVE_TOPOLOGY_BIN"),
-    ("resolve_topology_api.sh", "RESOLVE_TOPOLOGY_API_BIN"),
     ("roofline.sh", "ROOFLINE_BIN"),
     ("selftest_broad_search_cell_args.sh", "SELFTEST_BROAD_CELL_BIN"),
     ("selftest_broad_search_precheck.sh", "SELFTEST_BROAD_PRECHECK_BIN"),

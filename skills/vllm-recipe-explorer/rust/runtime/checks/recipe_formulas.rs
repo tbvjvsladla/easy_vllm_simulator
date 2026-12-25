@@ -386,9 +386,7 @@ fn help_follows_the_terminal_width_the_environment_names() {
 
 #[test]
 fn the_constants_object_carries_every_original_constant_in_order() {
-    let (code, out, _) = run(env!("CARGO_BIN_EXE_recipe_numeric_api"), &["constants"]);
-    assert_eq!(code, Some(0));
-    let constants = json(out.trim());
+    let constants = json(&render(&recipe_runtime::api::constants()).expect("renders"));
     let keys: Vec<String> = match &constants {
         Record::Object(dict) => dict
             .iter()

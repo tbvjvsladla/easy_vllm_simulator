@@ -42,7 +42,7 @@
   5. 소스 본문·경로 결합: `git grep -n '\.claude/[^ ]*\.rs'`(시험 밖 src·스크립트)와 `include_str!`·`read_to_string(…\.rs`·`"<이름>.rs"` 훑기. 다른 코드가 하네스 `.rs`의 토큰·문구·경로에 묶인 자리다.
   6. 형제 실행체: `git grep -n 'current_exe'`에서 실행 파일 옆의 다른 bin을 찾아 부르는 자리.
   - 영속 데이터 독자 셋(resolved.json, 블랙박스 표본 CSV, manifest 줄 모양)과 줄 모양으로 YAML을 읽는 독자(`budget_preflight`)는 검토가 찾은 것을 손으로 확인해 `r4:` 행으로 더했다.
-- `docs/report/*`, `PORTING.md`, `notices/`, 빌드 스크립트(`build_rust*.sh`, `rust_bootstrap.sh`)는 소비자에서 뺐다(빌드 스크립트는 bin 목록을 나열할 뿐이다).
+- `docs/report/*`, `notices/`, 빌드 스크립트(`build_rust*.sh`, `rust_bootstrap.sh`)는 소비자에서 뺐다(빌드 스크립트는 bin 목록을 나열할 뿐이다).
 - 다른 크레이트·셸·훅·TS 소비자 행은 `checked`다. 나머지(같은 크레이트, 문서, 시험, 원장)는 `auto`다.
 
 ## 고정 표면의 주요 기계 계약
@@ -119,9 +119,9 @@
 - `.py` 이름의 실행 상수: hint-publisher `core.rs:32` `REL_EVIDENCE_PUBLISHER`(`evidence_publisher.py`)는 `core.rs:667-669` `owner_launcher`가 같은 자리의 `.sh`로 바꿔 실행한다.
   그래서 런처 경로 `policies/runtime/evidence_publisher.sh`가 `.py` 이름 옆에 있어야 한다(L1). 같은 꼴의 실행 상수는 `REL_RENDER_DOCKERFILE_PRE_PORT`(`core.rs:42`, 기존 행)뿐이다.
   role-contract·adversarial-benchmark의 `OWNER_REL`·`MODULE_REL` 등 `.py` 상수는 정체 비교(검토본 바이트 대조)와 `__file__` 흉내 경로로만 쓰고 실행하지 않는다. 행으로 적지 않았다.
-- 문서 교차 확인: 런처 16개는 어떤 추적 문서에도 이름이 없다(코드 소비자만 있다): `bench_reporting_api`, `blackbox_collect`, `blackbox_events`, `budget_preflight`, `check_spec_layout`,
-  `classify_cell_api`, `conformance_full_superset_lite_api`, `dataset_prep_api`, `hint_api`, `inline_json`, `inline_python_scan`, `lite_metrics_api`, `render_native_triplet`, `resolve_bench_tool_api`,
-  `resolve_guidellm_api`, `rope_scaling_translate`. 추적 MCP 서버 설정은 없다(`.mcp.json` 없음, 추적 파일의 MCP 언급은 CLAUDE.md:121 설치 규칙뿐).
+- 문서 교차 확인: 런처 12개는 어떤 추적 문서에도 이름이 없다(코드 소비자만 있다): `bench_reporting_api`, `blackbox_collect`, `blackbox_events`, `budget_preflight`, `check_spec_layout`,
+  `classify_cell_api`, `hint_api`, `inline_json`, `inline_python_scan`, `lite_metrics_api`, `render_native_triplet`,
+  `rope_scaling_translate`. 추적 MCP 서버 설정은 없다(`.mcp.json` 없음, 추적 파일의 MCP 언급은 CLAUDE.md:121 설치 규칙뿐).
 
 ## 소비자 없는 bin
 

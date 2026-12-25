@@ -41,7 +41,7 @@ pub const LEVEL_REASON: [&str; 2] = ["--knob-reason", "levels=serving_concurrenc
 /// The deployed files the sandbox copies, in the original's order (`COPIES`). `classify_cell` / `classify_cell_api` ask the
 /// private native helper `node_identity_resolve` for the node identity (one normal sibling in the same release directory), so
 /// the helper is copied with them: a mirrored caller without its helper fails loud, by design.
-const COPIES: [&str; 55] = [
+const COPIES: [&str; 51] = [
     // The native stand-in the run_bench.sh / lite_bench.sh shims call (no program in the sandbox runs Python).
     "skills/adversarial-benchmark/rust/target/release/selftest_load_shim",
     "skills/adversarial-benchmark/scripts/render_report.sh",
@@ -73,13 +73,9 @@ const COPIES: [&str; 55] = [
     "skills/adversarial-benchmark/scripts/parse_guidellm.sh",
     "skills/adversarial-benchmark/rust/target/release/parse_guidellm",
     "skills/adversarial-benchmark/scripts/bench_preset.sh",
-    "skills/adversarial-benchmark/scripts/bench_preset_api.sh",
     "skills/adversarial-benchmark/rust/target/release/bench_preset",
-    "skills/adversarial-benchmark/rust/target/release/bench_preset_api",
     "skills/adversarial-benchmark/scripts/repeat_axis.sh",
-    "skills/adversarial-benchmark/scripts/repeat_axis_api.sh",
     "skills/adversarial-benchmark/rust/target/release/repeat_axis",
-    "skills/adversarial-benchmark/rust/target/release/repeat_axis_api",
     "skills/adversarial-benchmark/scripts/parse_bench.sh",
     "skills/adversarial-benchmark/rust/target/release/parse_bench",
     "skills/adversarial-benchmark/scripts/lite_metrics.sh",

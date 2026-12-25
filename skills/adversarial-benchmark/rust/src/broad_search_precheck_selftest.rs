@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 pub const PROGRAM: &str = "selftest_broad_search_precheck";
 
 /// The deployed files the checkout needs, at their repository-relative paths.
-pub(crate) const COPIES: [&str; 28] = [
+pub(crate) const COPIES: [&str; 24] = [
     "skills/adversarial-benchmark/scripts/classify_cell.sh",
     "skills/adversarial-benchmark/scripts/classify_cell_api.sh",
     "skills/adversarial-benchmark/rust/target/release/classify_cell",
@@ -72,14 +72,10 @@ pub(crate) const COPIES: [&str; 28] = [
     // 반복 축 소유자(2026-09-14 · plan_26091407 §4.4) — init 이 declared_budget.repeats 를 여기서 파생하고
     // 정지 평가기·분류기가 full 정의 하한을 여기서 읽는다. 사본에 없으면 init 이 스윕을 열지 않는다(fail-closed).
     "skills/adversarial-benchmark/scripts/repeat_axis.sh",
-    "skills/adversarial-benchmark/scripts/repeat_axis_api.sh",
     "skills/adversarial-benchmark/rust/target/release/repeat_axis",
-    "skills/adversarial-benchmark/rust/target/release/repeat_axis_api",
     // 측정 형상 프리셋(plan_26101011) — init 이 반복 수 기본값을 프리셋에서 받는다(bench_preset.py default).
     "skills/adversarial-benchmark/scripts/bench_preset.sh",
-    "skills/adversarial-benchmark/scripts/bench_preset_api.sh",
     "skills/adversarial-benchmark/rust/target/release/bench_preset",
-    "skills/adversarial-benchmark/rust/target/release/bench_preset_api",
     "skills/adversarial-benchmark/config/bench_bindings.yaml",
     "skills/adversarial-benchmark/config/guide-llm/default_preset.yaml",
     // 루브릭 권한 값역의 단일 소유자(2026-10-01 · plan_26100113 D1) — cell 은 상태 파일 권한을 이 목록으로 검사한다.

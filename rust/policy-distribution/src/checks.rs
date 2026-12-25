@@ -24,12 +24,11 @@ pub const TRUST_FILES: [&str; 2] = [
     "policies/registry.yaml",
     "policies/claim_bindings.json",
 ];
-pub const LOCAL_TOMBSTONES: [&str; 17] = [
+pub const LOCAL_TOMBSTONES: [&str; 16] = [
     "scripts/agent_control.py",
     "scripts/cleanup_docker.py",
     "scripts/completion_gate.py",
     "scripts/doc_naming.py",
-    "scripts/engine_liveness_watchdog.sh",
     "scripts/evidence_publisher.py",
     "scripts/harness_verify.py",
     "scripts/hint_tag.py",
@@ -45,12 +44,11 @@ pub const LOCAL_TOMBSTONES: [&str; 17] = [
 ];
 /// The exact `ROOT_RELOCATION_REPLACEMENTS` of sync_branches.sh (a tripwire list: where the old root `scripts/` files
 /// went).
-pub const LOCAL_REPLACEMENTS: [&str; 17] = [
+pub const LOCAL_REPLACEMENTS: [&str; 16] = [
     "skills/terraforming_node/scripts/agent_control.sh",
     "skills/vllm-recipe-explorer/scripts/cleanup_docker.sh",
     "policies/runtime/completion_gate.sh",
     "policies/runtime/doc_naming.sh",
-    "skills/vllm-recipe-explorer/scripts/engine_liveness_watchdog.sh",
     "policies/runtime/evidence_publisher.sh",
     "policies/runtime/harness_verify.sh",
     "skills/hint-publisher/scripts/hint.sh",

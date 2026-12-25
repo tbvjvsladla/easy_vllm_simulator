@@ -38,11 +38,8 @@ pub const SCRIPTS_DIR_ENV: &str = "RESOLVE_TOPOLOGY_SCRIPTS_DIR";
 pub const RUNTIME_DIR_ENV: &str = "RESOLVE_TOPOLOGY_RUNTIME_DIR";
 /// This program's command-line binary, when it is not the running executable.
 pub const CLI_BINARY_ENV: &str = "RESOLVE_TOPOLOGY_BIN";
-/// This program's API binary.
-pub const API_BINARY_ENV: &str = "RESOLVE_TOPOLOGY_API_BIN";
 
 const CLI_NAME: &str = "resolve_topology";
-const API_NAME: &str = "resolve_topology_api";
 const SKILL_REL: &str = "skills/adversarial-benchmark";
 const NATIVE_REL: &str = "skills/adversarial-benchmark/rust/target/release";
 /// The callers whose invocation of the resolver is executed.
@@ -54,27 +51,22 @@ const CALLERS: [&str; 6] = [
     "sweep_bench.sh",
     "max_envelope.sh",
 ];
-/// The resolver's own scripts, copied with the callers from the scripts directory (the retained reference
-/// implementation and the two launchers).
-const RESOLVER_SCRIPTS: [&str; 2] = ["resolve_topology.sh", "resolve_topology_api.sh"];
+/// The resolver's own scripts, copied with the callers from the scripts directory.
+const RESOLVER_SCRIPTS: [&str; 1] = ["resolve_topology.sh"];
 /// The scripts of the tools the callers reach after the resolver (repeat axis, measurement presets), copied byte for
 /// byte from the repository root's scripts directory.
-const DEPENDENCY_SCRIPTS: [&str; 6] = [
+const DEPENDENCY_SCRIPTS: [&str; 4] = [
     "bench_shell.sh",
     "bench_serve.sh",
     "repeat_axis.sh",
-    "repeat_axis_api.sh",
     "bench_preset.sh",
-    "bench_preset_api.sh",
 ];
 /// The deployed native programs of the other tools the callers run (taken from the runtime directory), and the private
 ///  helper the resolver runs by default (the isolated checkout's resolver finds it beside itself).
-const RUNTIME_PROGRAMS: [&str; 6] = [
+const RUNTIME_PROGRAMS: [&str; 4] = [
     "bench_shell",
     "repeat_axis",
-    "repeat_axis_api",
     "bench_preset",
-    "bench_preset_api",
     crate::resolve_topology::HELPER_NAME,
 ];
 /// Settings of the environment a test run may carry that would substitute a copied probe's own deployed files.
@@ -119,7 +111,6 @@ pub struct SelfTestSources {
     pub scripts_dir: Option<PathBuf>,
     pub runtime_dir: Option<PathBuf>,
     pub cli_binary: Option<PathBuf>,
-    pub api_binary: Option<PathBuf>,
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
@@ -163,14 +154,11 @@ impl SelfTestSources {
         let cli_binary = running_cli
             .or_else(|| env_path(CLI_BINARY_ENV))
             .or_else(|| runtime_dir.as_ref().map(|dir| dir.join(CLI_NAME)));
-        let api_binary =
-            env_path(API_BINARY_ENV).or_else(|| runtime_dir.as_ref().map(|dir| dir.join(API_NAME)));
         SelfTestSources {
             repo_root,
             scripts_dir,
             runtime_dir,
             cli_binary,
-            api_binary,
         }
     }
 
@@ -703,13 +691,7 @@ fn build_caller_checkout(
         "this program's command-line binary",
         CLI_BINARY_ENV,
     )?;
-    let api = SelfTestSources::required(
-        &sources.api_binary,
-        "this program's API binary",
-        API_BINARY_ENV,
-    )?;
     copy_file(cli, &native.join(CLI_NAME))?;
-    copy_file(api, &native.join(API_NAME))?;
     // The measurement-shape presets (the sweep resolves them after the topology): the checkout's actual configuration.
     copy_tree(
         &repo_root.join(SKILL_REL).join("config"),

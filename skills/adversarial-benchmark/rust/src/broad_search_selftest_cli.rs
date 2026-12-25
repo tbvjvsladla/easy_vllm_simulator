@@ -22,10 +22,10 @@ use std::ffi::OsString;
 use std::path::Path;
 
 /// The deployed files `selftest_broad_search_cell_args` copies into its checkout, as repository-relative paths.
-pub const CELL_ARGS_DEPLOYED_FILES: [&str; 28] = cell_args::COPIES;
+pub const CELL_ARGS_DEPLOYED_FILES: [&str; 24] = cell_args::COPIES;
 
 /// The deployed files `selftest_broad_search_precheck` copies into its checkout, as repository-relative paths.
-pub const PRECHECK_DEPLOYED_FILES: [&str; 28] = precheck::COPIES;
+pub const PRECHECK_DEPLOYED_FILES: [&str; 24] = precheck::COPIES;
 
 type Verifier = fn(Option<&Path>, &mut dyn Console) -> Result<i32, Raised>;
 

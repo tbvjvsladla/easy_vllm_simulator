@@ -147,7 +147,6 @@ ROOT_RELOCATION_TOMBSTONES=(
     scripts/cleanup_docker.py
     scripts/completion_gate.py
     scripts/doc_naming.py
-    scripts/engine_liveness_watchdog.sh
     scripts/evidence_publisher.py
     scripts/harness_verify.py
     scripts/hint_tag.py
@@ -172,7 +171,6 @@ ROOT_RELOCATION_REPLACEMENTS=(
     skills/vllm-recipe-explorer/scripts/cleanup_docker.sh
     policies/runtime/completion_gate.sh
     policies/runtime/doc_naming.sh
-    skills/vllm-recipe-explorer/scripts/engine_liveness_watchdog.sh
     policies/runtime/evidence_publisher.sh
     policies/runtime/harness_verify.sh
     skills/hint-publisher/scripts/hint.sh
