@@ -25,6 +25,10 @@ const LEDGER_BODY: &str = include_str!("render_ledger_body.txt");
 pub const SOURCE_BUILD_LEDGER: &str =
     role_contract::repo_input::RepoInput::runtime("policies/source_build_ledger.json").rel;
 
+/// The tracked architecture variant ledger referenced by `Dockerfile.source-build.template` and `sub_node/harness_verify.sh`.
+pub const ARCH_VARIANT_LEDGER: &str =
+    role_contract::repo_input::RepoInput::runtime("policies/arch_variant_ledger.json").rel;
+
 /// The parsed source-build ledger.
 #[derive(Clone, Debug)]
 pub struct SourceBuildLedger {
