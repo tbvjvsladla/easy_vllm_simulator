@@ -77,6 +77,23 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612252055-single-to-multi-arch-ledger-repo-input",
+      "utc": "2026-12-25T11:55:00Z",
+      "departure": "single-node",
+      "departure_commit": "8960811b37f6179a29e0e1d410868653a69ff17a",
+      "approved_by": "user (approved plan evllm-harness-diet-261225160615)",
+      "approved_utc": "2026-12-25T11:25:00Z",
+      "_reach": "multi-node vs single-node@8960811b37f6 공통층 동기화 (sub arch_variant_ledger RepoInput 복구)",
+      "classification": [
+        {
+          "file": "skills/upstream-version-watch/rust/runtime/src/render_template.rs",
+          "verdict": "common_promote",
+          "reason": "f0e4d373 이후 누락된 policies/arch_variant_ledger.json RepoInput::runtime 선언 복구(sub_node/harness_verify.sh 정합)",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
