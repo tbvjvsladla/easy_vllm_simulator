@@ -6,8 +6,6 @@
 //! exemption of source-less packages is the closed list of the 15 harness crates (`path-unknown` for any other, an unregistered
 //! crate with its own lock included), and exit 2 for no tracked lock, for a non-UTF-8 argument and for a lock table
 //! header Cargo does not write (contract consumers.md 「계약 시험에 반영할 것」, c20 3회차·4회차).
-//!
-//! `py_exec_trap` has no consumer outside its own checks (consumers.tsv: golden(test) rows only) and is not fixed here.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 

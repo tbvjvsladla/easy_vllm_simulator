@@ -71,7 +71,7 @@ const GATE_LAUNCHER_STUB: &str = "skills/terraforming_node/scripts/manifest_cont
 const GATE_LAUNCHER_TEXT: &str = "#!/bin/bash\n# selftest-lite-report-shim — 테라포밍 Flag 게이트 stub(이 시험의 대상이 아니다 · 실 게이트는 benchmark_info_only_gate 가 지킨다).\n[ \"${MANIFEST_CONTRACT_VALIDATE_ONLY:-}\" = 1 ] && exit 0\nexit 0\n";
 
 /// Scripts copied as text (read as UTF-8, written back) in the original's order.
-const COPIED_SCRIPTS: [&str; 16] = [
+const COPIED_SCRIPTS: [&str; 15] = [
     "bench_signals.sh",
     "bench_shell.sh",
     "bench_serve.sh",
@@ -83,21 +83,19 @@ const COPIED_SCRIPTS: [&str; 16] = [
     "bench_reporting_api.sh",
     "lite_bench.sh",
     "repeat_axis.sh",
-    "repeat_axis_api.sh",
     "lite_metrics.sh",
     "lite_metrics_api.sh",
     "classify_cell.sh",
     "classify_cell_api.sh",
 ];
 
-/// Release binaries copied byte for byte (with their permission bits): the two repeat-axis binaries first, then the
-/// rest, as the original's order. `classify_cell` / `classify_cell_api` need their private sibling helper
-/// `node_identity_resolve` in the same directory (the native node-identity lookup), so it is copied with them.
-const COPIED_BINARIES: [&str; 12] = [
+/// Release binaries copied byte for byte (with their permission bits). `classify_cell` / `classify_cell_api` need their
+/// private sibling helper `node_identity_resolve` in the same directory (the native node-identity lookup), so it is copied
+/// with them.
+const COPIED_BINARIES: [&str; 11] = [
     "bench_shell",
     "bench_signals",
     "repeat_axis",
-    "repeat_axis_api",
     "lite_metrics",
     "lite_metrics_api",
     "classify_cell",

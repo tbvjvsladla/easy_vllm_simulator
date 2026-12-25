@@ -43,7 +43,7 @@ pub const PROGRAM: &str = "selftest_broad_search_cell_args";
 /// The deployed files the checkout needs, at their repository-relative paths. `broad_search.sh` and what `init` and
 /// `cell` call after it: the cell classifier and the parser/verdict chain, the repeat axis and the measurement
 /// preset (init takes the repeat count default from the preset), and the campaign owner.
-pub(crate) const COPIES: [&str; 28] = [
+pub(crate) const COPIES: [&str; 24] = [
     "skills/adversarial-benchmark/scripts/classify_cell.sh",
     "skills/adversarial-benchmark/scripts/classify_cell_api.sh",
     "skills/adversarial-benchmark/rust/target/release/classify_cell",
@@ -59,14 +59,10 @@ pub(crate) const COPIES: [&str; 28] = [
     "skills/adversarial-benchmark/scripts/sweep_stop.sh",
     "skills/adversarial-benchmark/rust/target/release/sweep_stop",
     "skills/adversarial-benchmark/scripts/repeat_axis.sh",
-    "skills/adversarial-benchmark/scripts/repeat_axis_api.sh",
     "skills/adversarial-benchmark/rust/target/release/repeat_axis",
-    "skills/adversarial-benchmark/rust/target/release/repeat_axis_api",
     // Measurement preset (plan_26101011): init takes the default repeat count from the preset.
     "skills/adversarial-benchmark/scripts/bench_preset.sh",
-    "skills/adversarial-benchmark/scripts/bench_preset_api.sh",
     "skills/adversarial-benchmark/rust/target/release/bench_preset",
-    "skills/adversarial-benchmark/rust/target/release/bench_preset_api",
     "skills/adversarial-benchmark/config/bench_bindings.yaml",
     "skills/adversarial-benchmark/config/guide-llm/default_preset.yaml",
     "skills/adversarial-benchmark/scripts/verdict_rule.sh",

@@ -1000,10 +1000,11 @@ impl ForbiddenScanner {
     }
 
     pub fn scan_files(&self, root: &Path, rels: &[String]) -> R<Value> {
+        let terms_file = ps(&root.join(".claude/pii_terms.txt"));
         let stdin: Vec<String> = rels.iter().map(|r| ps(&root.join(r))).collect();
         let out = Self::run(
             &self.path,
-            &["--files-from", "-", "--json"],
+            &["--terms-file", &terms_file, "--files-from", "-", "--json"],
             Some(stdin.join("\n").as_bytes()),
         )?;
         serde_json::from_str(&out.text()).map_err(|e| Fail::Crash(format!("JSONDecodeError: {e}")))

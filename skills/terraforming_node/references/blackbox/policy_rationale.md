@@ -1,7 +1,6 @@
 # 블랙박스 안전 정책의 근거 (HOST_SAFETY_LAYERED_DEFENSE)
 
 > terraforming_node 스킬 reference, `registry.yaml` 은 판정 가능한 문장만 들고, 그 문장이 **왜** 그런지는 여기 있다(plan_26093022 P4).
-> 이관 전 원문: `git show dcb713a:policies/registry.yaml` 의 같은 clause_id statement.
 
 ## `HOST_SAFETY_LAYERED_DEFENSE.C1`
 

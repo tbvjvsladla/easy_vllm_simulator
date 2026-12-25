@@ -1,5 +1,5 @@
 #!/bin/bash
-# `turn_budget.py` command line through the node-local Rust executable (main-only build `adversarial-benchmark/rust-main`, `turn_budget`). Installation and build are
+# `turn_budget` command line through the node-local Rust executable (main-only build `adversarial-benchmark/rust-main`, `turn_budget`). Installation and build are
 # explicit operations; a missing or non-executable file is an explicit error (127 if missing, 126 if unusable, with build guidance) before anything else
 # happens - there is no Python route and no silent start of another program.
 set -euo pipefail
@@ -23,6 +23,6 @@ if [ "${TURN_BUDGET_VALIDATE_ONLY:-}" = 1 ]; then
 fi
 unset TURN_BUDGET_VALIDATE_ONLY
 # `__file__` of the program this one stands for: exported by the Python adapter when it started this launcher, otherwise the
-# sibling `turn_budget.py` of this script (its location, never user intent). The default schema is derived from it lexically.
+# canonical `turn_budget.sh` launcher path (its location, never user intent). The default schema is derived from it lexically.
 export TURN_BUDGET_OWNER_PATH="${TURN_BUDGET_OWNER_PATH:-$SDIR/turn_budget.sh}"
 exec "$BIN" "$@"

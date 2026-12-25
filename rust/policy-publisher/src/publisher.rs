@@ -2846,7 +2846,7 @@ fn load_classify(ctx: &Ctx) -> R<classify::Owner> {
             "DOWNGRADE_REASON_VOCABULARY_UNAVAILABLE",
             format!(
                 "cannot load the downgrade vocabulary owner {}: {e} -- refusing to continue without it",
-                path_str(&ctx.repo.join(classify::NATIVE_REL))
+                path_str(&ctx.repo.join(classify::LAUNCHER_REL))
             ),
         )
     })

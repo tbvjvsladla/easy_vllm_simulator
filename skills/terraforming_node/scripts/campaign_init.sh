@@ -1,5 +1,5 @@
 #!/bin/bash
-# `campaign_init` (the retired `campaign_init.py` command line) through the node-local Rust executable: every argument shape —
+# `campaign_init` through the node-local Rust executable: every argument shape —
 # the read shapes (`--active`, `--derive KIND ...`), every writer and lifecycle operation, `--selftest`, `-h` and argparse's usage
 # errors — is answered natively. No shape starts Python. Installation and build are explicit operations; a missing executable is
 # an explicit error.
@@ -24,7 +24,7 @@ if [ "${CAMPAIGN_READ_VALIDATE_ONLY:-}" = 1 ]; then
   exit 0
 fi
 unset CAMPAIGN_READ_VALIDATE_ONLY
-# The program path the checkout root is derived from (`parents[4]` of the retired campaign_init.py beside this launcher — its
+# The program path the checkout root is derived from (`parents[4]` of this `campaign_init.sh` launcher — its
 # location, not user intent; the file itself need not exist).
 export CAMPAIGN_READ_COMPAT_OWNER="${CAMPAIGN_READ_COMPAT_OWNER:-$SDIR/campaign_init.sh}"
 # No interpreter variable is honoured any more (there is no Python route).

@@ -1,5 +1,5 @@
 #!/bin/bash
-# `campaign_template_validator` (the retired `campaign_template_validator.py` command line) through the node-local Rust
+# `campaign_template_validator` through the node-local Rust
 # executable: every shape — `--campaign`, `--instance`, `--template`, `--acceptance`, `--selftest`, `-h` and argparse's usage
 # errors — is answered natively; no shape starts Python. Installation and build are explicit operations; a missing executable
 # is an explicit error.
@@ -23,7 +23,7 @@ if [ "${CAMPAIGN_VALIDATOR_VALIDATE_ONLY:-}" = 1 ]; then
   exit 0
 fi
 unset CAMPAIGN_VALIDATOR_VALIDATE_ONLY
-# The program path the checkout root is derived from (`parents[4]` of the retired campaign_template_validator.py beside this
+# The program path the checkout root is derived from (`parents[4]` of this `campaign_template_validator.sh`
 # launcher — its location, not user intent; the file itself need not exist). No interpreter variable is honoured any more.
 export CAMPAIGN_VALIDATOR_COMPAT_OWNER="${CAMPAIGN_VALIDATOR_COMPAT_OWNER:-$SDIR/campaign_template_validator.sh}"
 unset CAMPAIGN_VALIDATOR_PYTHON CAMPAIGN_VALIDATOR_COMPAT_PYTHON

@@ -17,7 +17,6 @@
 //! - upstream `branch_sync_selftest.rs` (S6): `render_sub_env` stops with exit 5 and `TOPOLOGY_RULES_MISMATCH` on stderr
 //!   before any write, and reaches the manifest check (exit 3) when the rules match;
 //! - multinode_serve_smoke.sh: `regen_envelope --node-dir staleness --now --max-age-days` (merged output, warning only);
-//! - verify_node_blackbox.sh: `bb_capture_proven <OUT>` prints the carried proof or `null`;
 //! - build_rust_packages.sh: `rust_package_check METADATA_JSON CRATE_DIR` exit 0 / 1 and its summary line;
 //! - install_node_blackbox.sh·verify_node_blackbox.sh: the installed daemon copies (`/usr/local/sbin/easy-vllm-bb-*`) run
 //!   without a launcher — the units' argv, cwd `/`, no owner path — and their `--self-test`;
@@ -126,12 +125,13 @@ fn launch(cwd: &Path, launcher: &str, args: &[&str]) -> Output {
     launch_with(&bin_dir(), cwd, launcher, args)
 }
 
-/// `env` from `PATH`, an ELF that prints the environment it is started with (the launchers start only ELF files).
+/// `env` from `PATH`, an executable ELF that prints the environment it is started with (the launchers start only ELF files).
 fn env_program() -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH").unwrap();
     std::env::split_paths(&path)
         .map(|d| d.join("env"))
-        .find(|p| p.is_file())
+        .find(|p| p.is_file() && std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0))
         .expect("env on PATH")
 }
 
@@ -1356,4 +1356,33 @@ fn sync_to_sub_permission_files_staging_only() {
     assert!(gate < render.find("--resolved").expect("variant render"));
     assert!(script
         .contains("buildkit_plane_skipped() {  # $1=topology\n    [ \"$OVERLAY_ONLY\" = \"1\" ]"));
+}
+
+/// A `TERRAFORMING_BIN_DIR` without the launcher's executable is exit 127 with nothing on stdout: the callers read an empty
+/// stdout as "no answer" and exit 127 as "the tool is not installed".
+#[test]
+fn launchers_refuse_an_absent_bin_with_exit_127_and_nothing_on_stdout() {
+    let s = scratch("absent-bin");
+    let empty = s.0.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    for launcher in LAUNCHERS {
+        let path = skill().join("scripts").join(launcher);
+        assert!(path.is_file(), "{launcher}");
+        let out = Command::new("bash")
+            .arg(&path)
+            .arg("--help")
+            .env("TERRAFORMING_BIN_DIR", &empty)
+            .env_remove("TERRAFORMING_OWNER_PATH")
+            .current_dir(&s.0)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(127),
+            "{launcher}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(text(&out.stdout), "", "{launcher}");
+    }
 }

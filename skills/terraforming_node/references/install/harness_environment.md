@@ -183,8 +183,7 @@ role contract 가 바뀐 때)에만 있다. 하네스가 안정된 뒤의 **런�
 ## 실패와 사람 수행 request
 
 설정 로딩·managed 거부·인증·호스트 결손은 실제 원인과 실행 증거로 보고한다.
-`templates/requests/codex_linux_sandbox.md`는 기존 경로 호환을 위한 설정 진단 request이며
-표준 Codex 설치에서 bwrap/AppArmor sudo 설치를 지시하지 않는다. 별도 호스트 변경이 실제 필요하면
+표준 Codex 설치는 bwrap/AppArmor sudo 설치를 지시하지 않는다. 별도 호스트 변경이 실제 필요하면
 원인·대상·영향·검증·회수물을 갖춘 새로운 request를 발행한다.
 
 공식 계약: [Codex permissions](https://learn.chatgpt.com/docs/permissions).

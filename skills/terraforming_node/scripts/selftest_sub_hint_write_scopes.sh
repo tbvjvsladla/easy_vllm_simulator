@@ -1,6 +1,6 @@
 #!/bin/bash
 # The `selftest_sub_hint_write_scopes` suite through its node-local Rust executable (`terraforming_node/rust-main`, binary `selftest_sub_hint_write_scopes`; the
-# port of `selftest_sub_hint_write_scopes.py`, plan_26111615). Offline fixtures only. Installation and build are explicit operations
+# Rust selftest). Offline fixtures only. Installation and build are explicit operations
 # (`build_rust_packages.sh`); a missing or non-executable binary is an explicit error (127 if missing, 126 if unusable, with build guidance). There is no
 # Python route.
 set -euo pipefail

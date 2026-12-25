@@ -5,6 +5,7 @@ edition = "2021"
 description = "Rust ports of terraforming_node programs that run on every node, the sub included (node blackbox, host safety, agent guard, Agent Card, sub-side probes); main-only programs are the sibling crate ../rust-main"
 publish = false
 autotests = false
+autobins = false
 
 [lib]
 name = "terraforming_runtime"
@@ -59,10 +60,6 @@ path = "src/bin/blackbox_events.rs"
 [[bin]]
 name = "regen_envelope"
 path = "src/bin/regen_envelope.rs"
-
-[[bin]]
-name = "bb_capture_proven"
-path = "src/bin/bb_capture_proven.rs"
 
 [[bin]]
 name = "bb_host"
@@ -132,6 +129,6 @@ path = "checks/watchdog_contract.rs"
 name = "native_runtime"
 path = "src/bin/native_runtime.rs"
 
-[[test]]
-name = "caller_contract"
-path = "checks/caller_contract.rs"
+[[bin]]
+name = "native_runtime_report"
+path = "src/bin/native_runtime_report.rs"

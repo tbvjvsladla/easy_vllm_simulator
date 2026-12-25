@@ -202,10 +202,9 @@
 
 세션의 기본 reasoning_effort = medium 이다. claude_code는 sonnet, codex_cli는 gpt-6.1-terra, agy는 gemini-4-neon-medium을 쓴다. 요청과 실제 실행 모델, 세션을 구분해 기록한다. 다른 실행자로 바꾸려면 사용자에게 묻는다.
 스킬은 skills/의 정본에서 읽는다. .claude/skills와 .agents/skills는 발견용 상대 링크다.
-부하 실행 전과 실행 중 nvidia-smi -q -d TEMPERATURE로 장비별 T.Limit과 감속 경계를 확인한다. 과열 시 부하를 줄이거나 중단한다. 전력 제한 변경(nvidia-smi -pl)은 사용자 승인을 받는다.
 
 ## 노드별 자원 보호
 
 스캔의 `host_env_profile`과 출처를 확인한다. 통합 메모리에서는 가중치, KV 캐시와 부가 메모리를 RAM 예산에 포함한다. 분리형 GPU의 Docker 서빙에는 엔진 예산과 출처를 `--vram-guard-mib`, `--vram-guard-source`로 지정한다. Linux에서는 호스트 RAM으로 GPU 적재 여부를 판정하지 않는다. WSL에서는 스트리밍과 호스트 상주분만 `--host-resident-mib`, `--host-resident-source`로 선언한다. VM의 가용 RAM이 `mem_floor_mib` 아래로 내려가지 않도록 buildx 병렬도와 메모리 상한을 설정한다. 필요하면 출처와 함께 그보다 낮은 양의 `hard_floor_mib`를 정한다. WDDM에서는 장치 여유분 `vram_device_headroom_mib`와 출처를 확정한 뒤 서빙한다.
 
-에이전트는 빌드와 서빙 전후 및 부하 중에 `nvidia-smi -q -d TEMPERATURE,POWER`로 GPU별 권장 온도 한계, T.Limit 잔여 여유와 전력 제한을 확인한다. 여유가 줄거나 스로틀링이 지속되면 병렬도나 동시 요청을 줄이고 회복될 때까지 새 부하를 보류한다. 장치가 한계를 보고하지 않으면 제조사 기준을 확인하고 미측정으로 기록한다. 전력 제한과 시스템 설정은 별도 승인 없이 변경하지 않는다.
+에이전트는 빌드와 서빙 전후 및 부하 중에 `nvidia-smi -q -d TEMPERATURE,POWER`로 GPU별 권장 온도 한계, T.Limit 잔여 여유와 전력 제한을 확인한다. 여유가 줄거나 스로틀링이 지속되면 병렬도나 동시 요청을 줄이고 회복될 때까지 새 부하를 보류한다. 장치가 한계를 보고하지 않으면 제조사 기준을 확인하고 미측정으로 기록한다. 전력 제한(`nvidia-smi -pl`)과 시스템 설정은 별도 승인 없이 변경하지 않는다.

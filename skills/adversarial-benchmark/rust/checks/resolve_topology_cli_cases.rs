@@ -7,14 +7,12 @@ use common::*;
 use std::process::{Command, Output};
 
 const CLI: &str = env!("CARGO_BIN_EXE_resolve_topology");
-const API: &str = env!("CARGO_BIN_EXE_resolve_topology_api");
 fn run(scratch: &Scratch, argv: &[Record]) -> Output {
     let mut command = Command::new(CLI);
     command
         .args(argv.iter().map(|a| text(&fill(a, scratch))))
         .current_dir(&scratch.root)
         .env_remove("RESOLVE_TOPOLOGY_PYTHON")
-        .env("RESOLVE_TOPOLOGY_API_BIN", API)
         .env_remove("RESOLVE_TOPOLOGY_BIN")
         .env_remove("COLUMNS")
         .env_remove("LINES");
@@ -105,8 +103,7 @@ fn the_abbreviated_and_repeated_options_follow_argparse() {
             .env_remove("RESOLVE_TOPOLOGY_REPO_ROOT")
             .env_remove("RESOLVE_TOPOLOGY_SCRIPTS_DIR")
             .env_remove("RESOLVE_TOPOLOGY_RUNTIME_DIR")
-            .env_remove("RESOLVE_TOPOLOGY_BIN")
-            .env_remove("RESOLVE_TOPOLOGY_API_BIN"),
+            .env_remove("RESOLVE_TOPOLOGY_BIN"),
     );
     let shown = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(1), "{shown}");

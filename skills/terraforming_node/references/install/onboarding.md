@@ -1,7 +1,6 @@
 # 설치 절차의 인터뷰, 스캔, 게이트, manifest와 Flag
 
 > terraforming_node 스킬 reference, SKILL.md §0 · §0.5 · §1S · §1 · §1.1–§1.7 의 본문이다. SKILL.md(라우터)는 § 번호·제목·포인터만 든다.
-> 이관 전 원문: `git show dcb713a:skills/terraforming_node/SKILL.md`. 이 절차는 plan_26093022 Step 4에서 이관했다.
 
 ## 0. 전제 / 입력
 

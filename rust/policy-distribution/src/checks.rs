@@ -24,12 +24,11 @@ pub const TRUST_FILES: [&str; 2] = [
     "policies/registry.yaml",
     "policies/claim_bindings.json",
 ];
-pub const LOCAL_TOMBSTONES: [&str; 17] = [
+pub const LOCAL_TOMBSTONES: [&str; 16] = [
     "scripts/agent_control.py",
     "scripts/cleanup_docker.py",
     "scripts/completion_gate.py",
     "scripts/doc_naming.py",
-    "scripts/engine_liveness_watchdog.sh",
     "scripts/evidence_publisher.py",
     "scripts/harness_verify.py",
     "scripts/hint_tag.py",
@@ -45,23 +44,22 @@ pub const LOCAL_TOMBSTONES: [&str; 17] = [
 ];
 /// The exact `ROOT_RELOCATION_REPLACEMENTS` of sync_branches.sh (a tripwire list: where the old root `scripts/` files
 /// went).
-pub const LOCAL_REPLACEMENTS: [&str; 17] = [
+pub const LOCAL_REPLACEMENTS: [&str; 16] = [
     "skills/terraforming_node/scripts/agent_control.sh",
     "skills/vllm-recipe-explorer/scripts/cleanup_docker.sh",
     "policies/runtime/completion_gate.sh",
     "policies/runtime/doc_naming.sh",
-    "skills/vllm-recipe-explorer/scripts/engine_liveness_watchdog.sh",
     "policies/runtime/evidence_publisher.sh",
     "policies/runtime/harness_verify.sh",
     "skills/hint-publisher/scripts/hint.sh",
-    "skills/terraforming_node/scripts/host_safety/host/vllm-drop-caches.sh",
+    "skills/terraforming_node/rust/src/bin/vllm_drop_caches.rs",
     "skills/terraforming_node/scripts/host_safety/install_host_safety.sh",
     "skills/terraforming_node/scripts/host_safety/mem_watchdog.sh",
     "policies/runtime/policy_registry.sh",
     "skills/terraforming_node/rust-main/src/provider_claude_code.rs",
     "skills/upstream-version-watch/scripts/smoke_clone.sh",
     "skills/upstream-version-watch/scripts/sync_branches.sh",
-    "skills/terraforming_node/scripts/host_safety/systemd/easy-vllm-memwatch.service",
+    "skills/terraforming_node/rust/src/hostsafety/units.rs",
     "skills/hint-publisher/templates/hint-branch-README.md",
 ];
 pub const SUB_TOMBSTONES: [&str; 9] = [

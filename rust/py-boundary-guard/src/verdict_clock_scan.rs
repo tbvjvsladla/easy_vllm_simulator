@@ -1,4 +1,4 @@
-//! verdict_clock_scan — 하네스에 기간 한정 임시 모드를 두지 않는다 (CLAUDE.md · h20·h77).
+//! verdict_clock_scan — 하네스에 기간 한정 임시 모드를 두지 않는다 (AGENTS.md · h20·h77·h78).
 //!
 //! Tracked Rust, shell and TypeScript are scanned for calendar-dependent harness switches.
 //! The scanner skips its planted fixtures. Reported shapes must stay within the exact counts

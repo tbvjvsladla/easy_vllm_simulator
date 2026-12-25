@@ -170,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_has_sixteen_distinct_crates() {
+    fn the_list_has_fifteen_distinct_crates() {
         let paths: BTreeSet<&str> = HARNESS_CRATES.iter().map(|(m, _, _)| *m).collect();
         let names: BTreeSet<&str> = HARNESS_CRATES.iter().map(|(_, n, _)| *n).collect();
         assert_eq!((paths.len(), names.len()), (15, 15));

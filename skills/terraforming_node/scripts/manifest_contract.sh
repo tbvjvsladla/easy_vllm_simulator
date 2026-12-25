@@ -1,5 +1,5 @@
 #!/bin/bash
-# `manifest_contract` (the retired `manifest_contract.py` command line: `[-h] [--topology T] [--repo R] [--require-flag] [--json]
+# `manifest_contract` (`manifest_contract` CLI: `[-h] [--topology T] [--repo R] [--require-flag] [--json]
 # [--self-test]`) through the node-local Rust executable: every shape — the Flag-gate reader, `--self-test`, `-h` and argparse's
 # usage errors — is answered natively; no shape starts Python. Installation and build are explicit operations; a missing
 # executable is an explicit exit 127 with guidance, never the exit 4 / 3 of the Flag contract.

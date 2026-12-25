@@ -2,27 +2,18 @@
 //! The shared runtime supplies ordered JSON records, YAML and diagnostics.
 //! The typed call protocol keeps its tuple, byte and key distinctions at the service boundary.
 
-pub mod api;
 pub mod budget_preflight;
 pub mod business;
 pub mod cli;
 pub mod dto;
 pub mod dto_decode;
-pub mod events;
 pub mod fetch_https;
-#[cfg(feature = "fixture")]
-pub mod fixture;
 pub mod gate_cli;
 pub mod host;
 pub mod http_direct;
-pub mod jsonl_program;
 pub mod judge_delta;
-pub mod layout_api;
 pub mod layout_cli;
-pub mod layout_events;
 pub mod layout_files;
-#[cfg(feature = "fixture")]
-pub mod layout_fixture;
 pub mod layout_main;
 pub mod layout_rules;
 pub mod layout_sites;
@@ -68,7 +59,6 @@ pub mod torch_main;
 pub mod torch_pin;
 pub mod torch_traceback;
 pub mod version_api;
-pub mod wheel_api;
 pub mod wheel_asset;
 pub mod wheel_cli;
 pub mod wheel_fetch;
@@ -79,7 +69,6 @@ pub mod wheel_traceback;
 pub mod installed_dist;
 pub mod mail_headers;
 pub mod py_errors;
-pub mod regen_api;
 pub mod regen_cli;
 pub mod regen_derive;
 pub mod regen_flow;
@@ -92,7 +81,6 @@ pub mod tempdir;
 pub mod urlretrieve;
 pub mod zip_archive;
 // R40 `classify_failure.py`
-pub mod classify_api;
 pub mod classify_cli;
 pub mod classify_main;
 pub mod classify_source;

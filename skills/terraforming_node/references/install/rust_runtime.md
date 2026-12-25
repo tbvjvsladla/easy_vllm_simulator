@@ -190,58 +190,11 @@ bash skills/adversarial-benchmark/scripts/build_rust.sh --offline
 target 경로를 사용한다. 소스·lockfile·노드의 의존성 cache나 전역 Rust 설정을 지우지 않는다. 재빌드 뒤에도
 실패하면 그 원인을 반환하며, 일반 기동에서 자동 정리·재시도·Python 대체를 하지 않는다.
 
-B의 노드 식별자 호출에 필요한 `node_identity_resolve`도 같은 `build_rust.sh`가 정상 실행파일로 함께
-빌드한다. 새 PC와 sub에는 helper의 소스를 B 및 Q/T와 함께 전달하고 각 노드에서 컴파일한다.
-helper 부재 오류는 이 명시 빌드 경로로 복구한다. 기존 `node_identity.sh`는 installer의 source 및
-다른 소비자를 위한 호환 경로로 유지한다.
+B의 노드 식별자(`node_identity_resolve`), 토폴로지 해소(`topology_parity`·`topology_parity_api`), 반복·프리셋 조회(`repeat_axis`·`bench_preset` 및 `*_api`), 캠페인 기록기(`campaign_init`), Flag 게이트(`manifest_contract`), 스캐너(`scan_node`)는 모두 같은 `build_rust.sh`가 빌드하는 순수 Rust 실행파일이며, 턴 예산 검증기(`turn_budget`)는 `build_rust_packages.sh`가 빌드하는 메인 전용 크레이트(`adversarial-benchmark/rust-main`)다. 각 `.sh` 런처는 실행파일 부재·비실행 시 종료 상태 2와 빌드 안내로 멈추며 Python 대체나 암묵 빌드를 시작하지 않는다.
 
-토폴로지 해소도 같은 B 빌드에서 `topology_parity`·`topology_parity_api`를 일반 실행파일로 함께 만든다.
-`resolve_topology.sh`·`resolve_topology_api.sh`의 기본 호출은 이 노드에서 빌드한 Rust helper를 사용한다.
-helper가 없으면 명시 빌드 필요 오류로 반환하며, 일반 기동이 설치·컴파일·Python 대체를 시작하지 않는다.
-
-T의 `topology_parity` 판정은 Rust 라이브러리가 처리한다. 캠페인 판정은 해당 체크아웃의
-`campaign_init.sh`가 있을 때 수행한다. 퇴역한 Python 캠페인 파일만 있는 체크아웃은 상태 2로 거부한다.
-
-`resolve_topology.sh`·`resolve_topology_api.sh`에 `RESOLVE_TOPOLOGY_PYTHON`을 비어 있지 않게 지정하면 Python을 대신 실행하지 않고
-이름 붙은 설정 오류(퇴역한 경로)로 멈춘다. 새 PC에서 이 값을 채우지 않는다.
-
-반복 수와 프리셋의 캠페인 조회도 같은 B 빌드의 `repeat_axis`·`repeat_axis_api`·`bench_preset`·
-`bench_preset_api` 실행파일을 사용한다. 네 shell 진입점(`repeat_axis.sh`·`repeat_axis_api.sh`·`bench_preset.sh`·`bench_preset_api.sh`)은
-저장소 루트만 전달하고, 캠페인 조회는 공유 T(`role_contract::campaign`)가 같은 Rust 프로세스 안에서 답한다.
-체크아웃에 `terraforming_node/scripts/campaign_init.sh`가 정규 파일로 있으면 조회기가 설치된 것으로 본다.
-옛 설정 `REPEAT_AXIS_CAMPAIGN_ADAPTER`·`REPEAT_AXIS_PYTHON`·`REPEAT_AXIS_COMPAT_ADAPTER`와 그 adapter는 쓰지 않는다(값이 있어도 읽지 않는다 · plan_26111615).
-Rust 기본 경로의 오류가 발생하면 Python으로 재시도하지 않는다. 임시 검증 probe는 배포하지 않는다.
-
-`campaign_init.sh` 런처(옛 `campaign_init` 명령줄)는 같은 B 빌드의 `campaign_init` 실행파일로 모든 인자 형태를 처리한다.
-읽기 두 형태(`--active`, `--derive KIND [--cell|--sweep|--context|--campaign-id VALUE]...`)·모든 writer·수명 동사·`--selftest`·`-h`·사용 오류.
-어떤 형태도 Python을 시작하지 않는다. 호출부(`broad_search.sh`·`fetch_sub_docs.sh`)는 이 런처를 부른다. 런처는 실행파일이 없거나
-실행 불가면 종료 상태 2와 빌드 안내를 반환하고, 체크아웃 루트를 파생할 프로그램 위치 `CAMPAIGN_READ_COMPAT_OWNER`(기본 이 런처)를
-전달하며, 인터프리터 변수 `CAMPAIGN_READ_PYTHON`·`CAMPAIGN_READ_COMPAT_PYTHON`은 지운다. 네이티브 처리 중의 거절·미처리 예외·
-인코딩 실패·쓰기 실패는 Python으로 재시도하지 않는다. `CAMPAIGN_READ_ROUTE_OBSERVER=<파일>`은 실행마다 경로·결과·PID를 JSON 한 줄로
-업무 출력 밖에 남긴다.
-
-`manifest_contract.sh` 런처(옛 `manifest_contract` 명령줄 `[-h] [--topology T] [--repo R] [--require-flag] [--json] [--self-test]`)는
-같은 B 빌드의 `manifest_contract` 실행파일로 모든 형태(Flag 게이트 판정·`--self-test`·`-h`·사용 오류)를 처리하며 Python을 시작하지 않는다.
-호출부(`run_bench.sh`·`lite_bench.sh`의 Flag 게이트 두 지점)는 게이트 판정 전에 `MANIFEST_CONTRACT_VALIDATE_ONLY=1`로
-가용성을 한 번 확인하고, 런타임이 없으면 런처의 안내를 보이며 종료 상태 2를 전파한다(게이트 호출은 출력과 상태를 버리고 비0을
-모두 info-only 4로 읽으므로 부재가 "Flag 미발급"으로 가려지지 않게 한다). 런처는 traceback 프레임이 이름 붙일 프로그램 위치
-`MANIFEST_CONTRACT_COMPAT_OWNER`(기본 이 런처)만 전달하고 인터프리터 변수(`MANIFEST_CONTRACT_PYTHON`·`MANIFEST_CONTRACT_COMPAT_PYTHON`)는
-지운다. `MANIFEST_CONTRACT_ROUTE_OBSERVER=<파일>`이 실행마다 한 줄을 남긴다. 네이티브 처리가 시작된 뒤에는 재시도하지 않는다.
-거절·미처리 예외 traceback·인코딩/쓰기 실패는 네이티브가 답한다.
-프로세스 안 판정 사용자(`render_sub_env`·`publish_install_request`·`render_dockerfile`·claim predicates)는 Rust로 옮겨 공유 T
-`role_contract::manifest_gate`를 직접 링크하므로 이 실행파일을 부르지 않는다. 실행파일의 비공개 브리지(`MANIFEST_CONTRACT_BRIDGE`, 타입 그래프 JSON)는
-런처를 그대로 지나 실행파일에 닿으며, 지금 부르는 곳은 B 의 건강 probe `native_health_probes.sh`(manifest_tp 2건)다.
-노드에서 빌드한 ELF 를 복사해 배포하지 않는다.
-
-턴 예산 선언 검증기의 공개 CLI 는 `terraforming_node/scripts/turn_budget.sh` 런처 → 메인 전용 크레이트 `adversarial-benchmark/rust-main`(서브 배달 ✗ · `build_rust_packages.sh` 빌드)의 `turn_budget` 실행파일이다(순수 업무는 공유 T `role-contract::turn_budget`). 예전의 Python importer(`relay`·`bootstrap_canary`)는 Rust 로 옮겨 같은 T 라이브러리를 직접 링크하므로 이 실행파일을 거치지 않는다. 실행파일이 없거나 실행 불가면 런처가 상태 2 와 빌드 안내로 **먼저** 실패하며 Python 대체 경로는 없다. 소유자 경로 미설정·모델링되지 않은 텍스트 프로필은 업무 전에 보이는 제어 실패(상태 2)이고 `TURN_BUDGET_ROUTE_OBSERVER=<파일>` 이 실행마다 경로·PID 를 JSON 한 줄로 남긴다. 기본 스키마는 `TURN_BUDGET_OWNER_PATH`(기본 이 런처의 위치)의 어휘적 위 네 단계이며 호출마다 다시 읽는다. 실행파일의 비공개 브리지(`TURN_BUDGET_BRIDGE`)는 남아 있으나 그것을 부르던 Python 어댑터는 원본과 함께 지워졌다.
-
-`scan_node.sh` 런처는 같은 B 빌드의 `scan_node` 실행파일로 스캐너 전체를 처리한다: P1(순수 판정·manifest 조립·파일 판독, 공유 T `role-contract::scan_node`·`scan_node_manifest`·`scan_node_files`), P2 probe(`role-contract::scan_node_probe` · 실제 호스트 명령), 명령줄(옛 argparse 인터페이스 · `--emit-manifest` 게이트·인터커넥트 스캔·피어 검사), `--self-test`(`role-contract::scan_node_selftest`), 자기 검사 `--p1-self-check`(내장된 저장 raw · `build_rust.sh` 가 빌드 뒤 실행 · `verify_distribution` 의 `terraform_scan_p1_native_selfcheck`). `verify_distribution` 의 `terraform_scan_selftest_legacy` 도 같은 런처의 `--self-test` 다. 런처는 실행파일이 없거나 실행 불가·ELF 가 아니면 상태 2 와 빌드 안내로 **먼저** 실패하며 Python 경로·compat 원본 소유자는 없다. 실행파일 복사·일반 시작 중 암묵 빌드는 없다. 두 경계는 명시 인자다: 파일은 실제 OS, 시계는 시스템 로컬 시간대의 `%Y%m%d%H`(`localtime_r`). 업무가 던진 예외는 traceback 표지와 마지막 `Class: message` 줄만 낸다(프레임 미재현). 비공개 브리지(`SCAN_NODE_BRIDGE`)·`SCAN_NODE_ROUTE_OBSERVER` 는 실행파일에 남아 있으나 그것을 부르던 Python 어댑터는 지워졌고, 지금 프로세스 안 사용자(claim predicates)는 T 라이브러리를 직접 링크한다. 정책 문구 바인딩은 T·B Rust 소스(`scan_node_manifest.rs`·`scan_node_cli.rs`)를 읽는다.
-
-호출부의 가용성 확인: `CAMPAIGN_READ_VALIDATE_ONLY=1`은 런처의 조건부 환경 변수로, 같은 ELF·실행 비트 검사 뒤에
-네이티브·Python 업무 없이 0을 반환한다(값 1일 때만 · 다른 값과 모든 인자 형태는 종전 경로). 호출부 둘(`broad_search.sh`의
-`cell` 분기, `fetch_sub_docs.sh`)은 첫 캠페인 읽기·부작용(서빙·측정·서브 접속) 전에 이것을 한 번, stderr 를 버리지
-않고 호출하며 실패 상태를 그대로 전파한다. 런타임이 있으면 이후 업무 오류·대체 처리는 종전과 같다. 이는 가용성 확인이며
-건강 증명이 아니고, 실행파일 경로를 호출부에 복제하지 않는다.
+- **프로세스 안 공유 라이브러리**: `render_sub_env`·`publish_install_request`·`render_dockerfile`·`relay`·`bootstrap_canary`·정책 술어 등은 공유 T(`rust/role-contract`)를 직접 링크해 별도 CLI나 Python 브리지 없이 판정한다.
+- **호출부 가용성 확인**: `broad_search.sh`·`fetch_sub_docs.sh`는 `CAMPAIGN_READ_VALIDATE_ONLY=1`로, `run_bench.sh`·`lite_bench.sh`는 `MANIFEST_CONTRACT_VALIDATE_ONLY=1`로 첫 업무 실행 전 ELF 가용성을 1회 확인해 상태 2를 전파한다(가용성 확인이며 건강 증명이 아니다).
+- **비공개 건강 probe**: `build_rust.sh`는 빌드 직후 `native_health_probes.sh`와 `scan_node.sh --p1-self-check`를 수행한다. 노드에서 빌드한 ELF를 복사해 배포하지 않는다.
 
 역할 정책 T는 Q에만 의존하며, B와 U가 같은 정책 라이브러리를 사용한다. U 빌드는
 `node_role_contract`와 `upstream_role_api`를 포함한 일반 실행파일을 Cargo metadata에서 파생한다.
@@ -257,7 +210,7 @@ U를 배달받은 서브는 전체 terraforming 스킬을 받지 않아도 자�
 skills/upstream-version-watch/rust/runtime/target/release/node_role_contract --help
 ```
 
-이 직접 기동은 설치·빌드·Python 역할 판정으로 대체하지 않는다. Python bootstrap/import 경로는 없다(원본 역할 CLI 는 bf23f11e 에서 지워졌다).
+이 직접 기동은 설치·빌드·Python 역할 판정으로 대체하지 않는다.
 최초 install/check/build 는 역할 실행파일을 요구하지 않으며(`build_rust_packages.sh` 는 U 를 빌드한 뒤에야 `node_role_contract --help` 를 기동한다),
 역할 판정은 U 빌드 뒤에만 쓴다. 빌드 전 클론에서 런처는 상태 2 로 멈춘다(아래 「명령 순서와 ELF 의존」).
 

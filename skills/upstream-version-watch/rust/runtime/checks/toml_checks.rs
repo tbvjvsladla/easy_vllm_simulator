@@ -1,7 +1,6 @@
 //! TOML values and diagnostics through the library and JSONL operation.
 
 use agent_runtime_support::json::wire::Text;
-use upstream_runtime::api::render;
 use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
 use upstream_runtime::tomllib::projection::{observe_loads, SCOPE};
 use upstream_runtime::tomllib::service::{answer, OPERATION};
@@ -31,7 +30,7 @@ fn text_of(value: &Argument) -> String {
 }
 
 fn shown(value: &Argument) -> String {
-    render(value).expect("renderable")
+    value.dumps_ascii().expect("renderable")
 }
 
 fn field<'a>(record: &'a Argument, name: &str) -> &'a Argument {

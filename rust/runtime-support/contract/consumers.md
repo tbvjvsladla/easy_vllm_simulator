@@ -42,7 +42,7 @@
   5. 소스 본문·경로 결합: `git grep -n '\.claude/[^ ]*\.rs'`(시험 밖 src·스크립트)와 `include_str!`·`read_to_string(…\.rs`·`"<이름>.rs"` 훑기. 다른 코드가 하네스 `.rs`의 토큰·문구·경로에 묶인 자리다.
   6. 형제 실행체: `git grep -n 'current_exe'`에서 실행 파일 옆의 다른 bin을 찾아 부르는 자리.
   - 영속 데이터 독자 셋(resolved.json, 블랙박스 표본 CSV, manifest 줄 모양)과 줄 모양으로 YAML을 읽는 독자(`budget_preflight`)는 검토가 찾은 것을 손으로 확인해 `r4:` 행으로 더했다.
-- `docs/report/*`, `PORTING.md`, `notices/`, 빌드 스크립트(`build_rust*.sh`, `rust_bootstrap.sh`)는 소비자에서 뺐다(빌드 스크립트는 bin 목록을 나열할 뿐이다).
+- `docs/report/*`, `notices/`, 빌드 스크립트(`build_rust*.sh`, `rust_bootstrap.sh`)는 소비자에서 뺐다(빌드 스크립트는 bin 목록을 나열할 뿐이다).
 - 다른 크레이트·셸·훅·TS 소비자 행은 `checked`다. 나머지(같은 크레이트, 문서, 시험, 원장)는 `auto`다.
 
 ## 고정 표면의 주요 기계 계약
@@ -119,23 +119,9 @@
 - `.py` 이름의 실행 상수: hint-publisher `core.rs:32` `REL_EVIDENCE_PUBLISHER`(`evidence_publisher.py`)는 `core.rs:667-669` `owner_launcher`가 같은 자리의 `.sh`로 바꿔 실행한다.
   그래서 런처 경로 `policies/runtime/evidence_publisher.sh`가 `.py` 이름 옆에 있어야 한다(L1). 같은 꼴의 실행 상수는 `REL_RENDER_DOCKERFILE_PRE_PORT`(`core.rs:42`, 기존 행)뿐이다.
   role-contract·adversarial-benchmark의 `OWNER_REL`·`MODULE_REL` 등 `.py` 상수는 정체 비교(검토본 바이트 대조)와 `__file__` 흉내 경로로만 쓰고 실행하지 않는다. 행으로 적지 않았다.
-- 문서 교차 확인: 런처 16개는 어떤 추적 문서에도 이름이 없다(코드 소비자만 있다): `bench_reporting_api`, `blackbox_collect`, `blackbox_events`, `budget_preflight`, `check_spec_layout`,
-  `classify_cell_api`, `conformance_full_superset_lite_api`, `dataset_prep_api`, `hint_api`, `inline_json`, `inline_python_scan`, `lite_metrics_api`, `render_native_triplet`, `resolve_bench_tool_api`,
-  `resolve_guidellm_api`, `rope_scaling_translate`. 추적 MCP 서버 설정은 없다(`.mcp.json` 없음, 추적 파일의 MCP 언급은 CLAUDE.md:121 설치 규칙뿐).
-
-## entrypoints.tsv (결정론 진입점)
-
-- 열: `id`, `cmd`(M 루트에서 `bash -c`로 돈다), `class`(`M 가능`|`W 전용`), `note`(출처·bin·문서 교차 확인·c20 probe 결과). T `pyexec.sh`가 `M 가능` 행을 safe_run(strace) 아래에서
-  돌려 python 성공 execve를 센다(D17 ①). 종료 코드는 기록만 한다.
-- 행은 런처 127개마다 한 행(자기시험 런처는 자기시험 실행, 나머지는 `--help`, 도움말이 없는 `*_api` 10개는 `native-help`, `claim_predicates`는
-  `--list`), 요청서 26111719 §3의 W 게이트·pre-commit 훅·가드·`crate_allow check`·wiki-desk(Rust)·툴체인 런처의 실제 모드, 오케스트레이션·호스트·컨테이너 스크립트.
-- `M 가능`의 근거: c20이 M HEAD `000a9c79`의 쌍둥이(공유 클론, `target/`·`runtime` 연결)에서 모든 후보를 T safe_run으로 돌렸다. 격리 위반 0, 쌍둥이 작업 트리 변화 0,
-  python 성공 execve 0이었다. 실행 기록은 캠페인 c20 cell 폴더 `runs/probe*/`에 있다.
-- 여기서 `M 가능`은 "M에서 격리 위반 없이 돌고 M을 더럽히지 않는다"는 뜻이다(종료 0이 아니어도 된다. pyexec는 종료 코드를 판정하지 않는다). c19 `wgates.tsv`의 `M 가능`(M에서 종료 0)과
-  다르다: `verify_distribution`·`harness_verify`는 여기서 `M 가능`(M에서는 가지·shim 때문에 종료 1·4)이고 `wgates.tsv`에서는 `W 전용`이다.
-- `W 전용`: 실행하면 호스트·컨테이너·서브에 작용하는 스크립트 26개(`cmd`는 구문 확인 `bash -n`뿐, Python 기동은 `inline_python_scan`(정적)과 E2E strace가 센다)다.
-- 스킬·MCP·런처 교차 확인: 추적 MCP 서버 설정은 없다. 스킬 문서가 부르는 명령은 런처(`.sh`)로 연결되며 모두 표에 있다.
-  런처 16개는 문서에 이름이 없다(위 「런처와 환경 변수」).
+- 문서 교차 확인: 런처 12개는 어떤 추적 문서에도 이름이 없다(코드 소비자만 있다): `bench_reporting_api`, `blackbox_collect`, `blackbox_events`, `budget_preflight`, `check_spec_layout`,
+  `classify_cell_api`, `hint_api`, `inline_json`, `inline_python_scan`, `lite_metrics_api`, `render_native_triplet`,
+  `rope_scaling_translate`. 추적 MCP 서버 설정은 없다(`.mcp.json` 없음, 추적 파일의 MCP 언급은 CLAUDE.md:121 설치 규칙뿐).
 
 ## 소비자 없는 bin
 
@@ -151,7 +137,7 @@
 | 브랜치 레이어 원장 | `policies/branch_layer_ledger.json` | upstream `layer_ledger`(`src/layer_ledger.rs`, 정식 writer, plan U4. `append`·`merge`가 파일 전체를 다시 쓴다) | `sync_branches.sh`·`closing_sequence.sh`, tripwire(`policy-selftest/src/tripwires.rs`·`antipattern.rs`) | JSON, L2. 손편집 금지(요청서 §1). 항목의 스키마 밖 키 52개(`_reach`·`_execution_note`·`_note`·`_approval_source`) 보존 |
 | 아치 변종 원장 | `policies/arch_variant_ledger.json` | 사람 + upstream escalation | policy-audit `src/arch.rs:61`(JSON 로더), policy-predicates `src/claims_upstream.rs`, hint-publisher `src/artifacts/a1.rs`, recipe `src/recipe_set.rs` | JSON, L2 |
 | 스킬 간선·루트 등록부·claim 바인딩·정책 등록부 | `policies/{base_skill_edges,root_registry,claim_bindings}.json`, `policies/registry.yaml` | 사람(개정 plan) | policy-audit `src/cli.rs:92-101`(registry.yaml 도 JSON 로더), policy-selftest `src/tripwires.rs`(⑦ root registry·간선)·`src/suite.rs` | JSON, L2. 손대지 않음(요청서 §1) |
-| 노드 manifest | `output/<topology>/manifest.yaml`(메인 · 서브는 자기 노드의 같은 경로) | terraforming(인터뷰·스캔), 서브 `scan_node --assemble-sub-manifest`·`--confirm-sub-manifest`(서브 자기조립 · 메인은 쓰지 않는다), `library_access`(`library` 블록 텍스트, `library_access.rs::{main_library_block, sub_library_block}`) | YAML 로더: role-contract `src/load.rs:70`·`src/topology.rs:874`, terraforming `src/staleness_gate.rs:825`, hint-publisher `src/evidence/e1.rs:792`, upstream `src/manifest.rs:152`. **줄 모양 독자**(아래 줄): `node_identity.sh`, role-contract `identity.rs`·`identity_scan.rs`, wiki-desk `accessor.rs` | YAML(1.1 → 1.2, `yaml_inputs.tsv`), L2. 줄 모양은 아래 줄이 L1이다 |
+| 노드 manifest | `output/<topology>/manifest.yaml`(메인 · 서브는 자기 노드의 같은 경로) | terraforming(인터뷰·스캔), 서브 `scan_node --assemble-sub-manifest`·`--confirm-sub-manifest`(서브 자기조립 · 메인은 쓰지 않는다), `library_access`(`library` 블록 텍스트, `library_access.rs::{main_library_block, sub_library_block}`) | YAML 로더: role-contract `src/load.rs:70`·`src/topology.rs:874`, terraforming `src/staleness_gate.rs:825`, hint-publisher `src/payload.rs:628`, upstream `src/manifest.rs:152`. **줄 모양 독자**(아래 줄): `node_identity.sh`, role-contract `identity.rs`·`identity_scan.rs`, wiki-desk `accessor.rs` | YAML(1.1 → 1.2), L2. 줄 모양은 아래 줄이 L1이다 |
 | manifest 줄 모양 | 같은 파일 | 같음. writer가 YAML 직렬화기를 바꾸면 이 줄 모양이 바뀔 수 있다 | (`node_identity.sh` 는 2026-11-23 부터 `bb_host identity` 런처이고 해소 로직의 소유자는 role-contract `identity.rs` 하나다. 아래 `node_identity.sh:NN` 줄 번호는 옛 셸 본문의 것이다) `node_identity.sh:66`(`grep -E '^self_role:'` 첫 줄, 값의 주석·따옴표를 sed로 벗긴다)·`:92`(`grep -Ec '^[[:space:]]*-[[:space:]]*role:[[:space:]]*main([[:space:]]|#|$)'`, 정확히 1개)·`:107-137`(`ni_resolve_node_id` 해소 순서: 명시 `--node-id` → `self_role:` → 유일한 `- role: main` → 실패). role-contract `identity.rs`(그 셸 파이프라인의 바이트 이식, `:205-288`)·`identity_scan.rs`. wiki-desk `accessor.ts:42`(manifest **전체**를 `frontmatter.ts` `parseYaml` 부분집합 파서로 읽는다. 못 읽으면 `:81` throw), `:43-61`(`library` 블록) | **L1:** 최상위(들여쓰기 0) `self_role:` 줄, `- role: <slug>` 목록 항목 줄의 모양, `library` 블록 줄 모양(키 들여쓰기·JSON 문자열 인용). 그리고 파일 **전체**가 wiki-desk 부분집합 파서를 통과해야 한다. 모양이 바뀌면 서브가 main으로 해소되거나(로그 섞임) 접근자 해소가 throw한다 |
 | compose | `output/<topology>/docker-compose.yaml`(추적) | 사람·upstream 렌더 | docker compose, terraforming `harness_permission_probe.rs:214-216` `build_files`(하네스 YAML 로더) | YAML, `<<` 병합 사용, 변환층이 h15대로 병합 |
 | ssh 강제명령 | 메인 `~/.ssh/authorized_keys`의 `wiki-desk-gateway:<node_id>` 줄 | `library_access`(`library_access.rs::gateway_line`) | sshd → wiki-desk `rust/src/bin/wiki-desk-gateway.rs`(`--node`, `SSH_ORIGINAL_COMMAND`) | 줄 모양·표지 L1 |
@@ -235,7 +221,7 @@
 - 런타임 환경 모드(container|native)를 닫힌 값으로 두는 일과 그 판정·린트, upstream SKILL.md native 절은 `c35-runtime-mode`가 맡는다.
 - **parity `--self-check` 'strace-sees-python'(rs 허용목록 13행, c60):** strace 계수기가 실제 python 기동을 세는지 보려고 일부러 `python3 -c pass`를 띄운다.
   `pyexec0`는 이름 규칙으로 세므로 같은 이름의 대역(`python3`라는 이름의 다른 프로그램)도 센다. c60은 이 자기검사를 pyexec 범위 밖으로 빼거나
-  계수기 규칙을 바꾸는 쪽을 정해야 한다(`entrypoints.tsv` `parity_self_check` 행).
+  계수기 규칙을 바꾸는 쪽을 정해야 한다.
 
 ### wheelhouse 기동 4–12행의 분류 (c43c 입력)
 

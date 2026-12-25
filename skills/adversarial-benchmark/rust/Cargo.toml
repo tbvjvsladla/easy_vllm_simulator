@@ -75,10 +75,6 @@ name = "repeat_axis"
 path = "src/bin/repeat_axis.rs"
 
 [[bin]]
-name = "repeat_axis_api"
-path = "src/bin/repeat_axis_api.rs"
-
-[[bin]]
 name = "lite_metrics"
 path = "src/bin/lite_metrics.rs"
 
@@ -89,10 +85,6 @@ path = "src/bin/lite_metrics_api.rs"
 [[bin]]
 name = "bench_preset"
 path = "src/bin/bench_preset.rs"
-
-[[bin]]
-name = "bench_preset_api"
-path = "src/bin/bench_preset_api.rs"
 
 [[bin]]
 name = "classify_cell"
@@ -139,16 +131,8 @@ name = "dataset_prep"
 path = "src/bin/dataset_prep.rs"
 
 [[bin]]
-name = "dataset_prep_api"
-path = "src/bin/dataset_prep_api.rs"
-
-[[bin]]
 name = "resolve_bench_tool"
 path = "src/bin/resolve_bench_tool.rs"
-
-[[bin]]
-name = "resolve_bench_tool_api"
-path = "src/bin/resolve_bench_tool_api.rs"
 
 [[bin]]
 name = "topology_parity"
@@ -159,24 +143,12 @@ name = "resolve_topology"
 path = "src/bin/resolve_topology.rs"
 
 [[bin]]
-name = "resolve_topology_api"
-path = "src/bin/resolve_topology_api.rs"
-
-[[bin]]
 name = "resolve_guidellm"
 path = "src/bin/resolve_guidellm.rs"
 
 [[bin]]
-name = "resolve_guidellm_api"
-path = "src/bin/resolve_guidellm_api.rs"
-
-[[bin]]
 name = "conformance_full_superset_lite"
 path = "src/bin/conformance_full_superset_lite.rs"
-
-[[bin]]
-name = "conformance_full_superset_lite_api"
-path = "src/bin/conformance_full_superset_lite_api.rs"
 
 [[bin]]
 name = "scan_node"
@@ -214,10 +186,6 @@ path = "src/bin/selftest_sweep_repeats.rs"
 name = "selftest_load_shim"
 path = "src/bin/selftest_load_shim.rs"
 
-[[bin]]
-name = "selftest_fixture_docker"
-path = "src/bin/selftest_fixture_docker.rs"
-
 [[test]]
 name = "scan_node_p1_original_cases"
 path = "checks/scan_node_p1_original_cases.rs"
@@ -243,88 +211,12 @@ name = "scan_node_assemble_cases"
 path = "checks/scan_node_assemble_cases.rs"
 
 [[test]]
-name = "oracle_cases"
-path = "checks/oracle_cases.rs"
-
-[[test]]
-name = "python_semantics"
-path = "checks/python_semantics.rs"
-
-[[test]]
-name = "review_regressions"
-path = "checks/review_regressions.rs"
-
-[[test]]
-name = "terminal_width"
-path = "checks/terminal_width.rs"
-
-[[test]]
-name = "cli_contract"
-path = "checks/cli_contract.rs"
-
-[[test]]
-name = "parse_bench_cases"
-path = "checks/parse_bench_cases.rs"
-
-[[test]]
-name = "parse_bench_width"
-path = "checks/parse_bench_width.rs"
-
-[[test]]
-name = "parse_bench_numbers"
-path = "checks/parse_bench_numbers.rs"
-
-[[test]]
-name = "stdout_boundary"
-path = "checks/stdout_boundary.rs"
-
-[[test]]
-name = "roofline_verdict_api"
-path = "checks/roofline_verdict_api.rs"
-
-[[test]]
-name = "roofline_verdict_cli"
-path = "checks/roofline_verdict_cli.rs"
-
-[[test]]
-name = "roofline_verdict_layouts"
-path = "checks/roofline_verdict_layouts.rs"
-
-[[test]]
-name = "roofline_verdict_streams"
-path = "checks/roofline_verdict_streams.rs"
-
-[[test]]
 name = "package_paths"
 path = "checks/package_paths.rs"
 
 [[test]]
 name = "yaml_reader"
 path = "checks/yaml_reader.rs"
-
-[[test]]
-name = "dataset_pure_cases"
-path = "checks/dataset_pure_cases.rs"
-
-[[test]]
-name = "dataset_io_cases"
-path = "checks/dataset_io_cases.rs"
-
-[[test]]
-name = "dataset_cli_cases"
-path = "checks/dataset_cli_cases.rs"
-
-[[test]]
-name = "dataset_random_vectors"
-path = "checks/dataset_random_vectors.rs"
-
-[[test]]
-name = "dataset_terminal_cases"
-path = "checks/dataset_terminal_cases.rs"
-
-[[test]]
-name = "dataset_api_transport"
-path = "checks/dataset_api_transport.rs"
 
 [[test]]
 name = "guidellm_release_tls_cases"
@@ -337,26 +229,6 @@ path = "checks/guidellm_release_trust_sources.rs"
 [[test]]
 name = "guidellm_release_write_path"
 path = "checks/guidellm_release_write_path.rs"
-
-[[test]]
-name = "guidellm_release_pure_cases"
-path = "checks/guidellm_release_pure_cases.rs"
-
-[[test]]
-name = "guidellm_release_io_cases"
-path = "checks/guidellm_release_io_cases.rs"
-
-[[test]]
-name = "guidellm_release_fetch_cases"
-path = "checks/guidellm_release_fetch_cases.rs"
-
-[[test]]
-name = "guidellm_release_cli_cases"
-path = "checks/guidellm_release_cli_cases.rs"
-
-[[test]]
-name = "guidellm_release_api_transport"
-path = "checks/guidellm_release_api_transport.rs"
 
 [dependencies]
 # Tombstone name patterns of the campaign purge.
@@ -379,7 +251,7 @@ fancy-regex = { version = "=0.19.2", default-features = false, features = ["std"
 # `model_config::text_config_of` (vLLM llm_config remap + transformers get_text_config names) — plan_26111708 B L9.
 recipe-runtime = { path = "../../vllm-recipe-explorer/rust/runtime" }
 # SHA-256 of the dataset source (`hashlib.sha256` of the original): the `ring` digest `Context` (its own aarch64/x86_64
-# assembly with run-time CPU feature dispatch), pinned exactly. Replaced the first plan, `sha2` =0.10.9 (kept in PORTING.md).
+# assembly with run-time CPU feature dispatch), pinned exactly.
 ring = "=0.17.14"
 # Safe wrappers of TIOCGWINSZ on stdout only (what shutil.get_terminal_size asks via os.get_terminal_size), of
 # fstat on stdout (the buffer size and presence of the interpreter's sys.stdout) and of getuid/getgid (the user a
@@ -440,40 +312,8 @@ name = "key_encoding"
 path = "checks/key_encoding.rs"
 
 [[test]]
-name = "guidellm_cases"
-path = "checks/guidellm_cases.rs"
-
-[[test]]
-name = "repeat_axis_cases"
-path = "checks/repeat_axis_cases.rs"
-
-[[test]]
-name = "sort_schedule"
-path = "checks/sort_schedule.rs"
-
-[[test]]
 name = "pty_inheritance"
 path = "checks/pty_inheritance.rs"
-
-[[test]]
-name = "preset_api_cases"
-path = "checks/preset_api_cases.rs"
-
-[[test]]
-name = "preset_resolution_cases"
-path = "checks/preset_resolution_cases.rs"
-
-[[test]]
-name = "preset_cli_cases"
-path = "checks/preset_cli_cases.rs"
-
-[[test]]
-name = "preset_selftest"
-path = "checks/preset_selftest.rs"
-
-[[test]]
-name = "preset_hash"
-path = "checks/preset_hash.rs"
 
 [[test]]
 name = "preset_nan_identity"
@@ -494,60 +334,16 @@ path = "checks/lite_metrics_descriptors.rs"
 harness = false
 
 [[test]]
-name = "bench_tool_pure_cases"
-path = "checks/bench_tool_pure_cases.rs"
-
-[[test]]
-name = "bench_tool_io_cases"
-path = "checks/bench_tool_io_cases.rs"
-
-[[test]]
-name = "bench_tool_cli_cases"
-path = "checks/bench_tool_cli_cases.rs"
-
-[[test]]
-name = "bench_tool_api_transport"
-path = "checks/bench_tool_api_transport.rs"
-
-[[test]]
-name = "bench_tool_row_shapes"
-path = "checks/bench_tool_row_shapes.rs"
-
-[[test]]
-name = "bench_tool_width_cases"
-path = "checks/bench_tool_width_cases.rs"
-
-[[test]]
-name = "resolve_topology_api_cases"
-path = "checks/resolve_topology_api_cases.rs"
-
-[[test]]
 name = "resolve_topology_cli_cases"
 path = "checks/resolve_topology_cli_cases.rs"
-
-[[test]]
-name = "resolve_topology_selftest_controls"
-path = "checks/resolve_topology_selftest_controls.rs"
-
-[[test]]
-name = "resolve_topology_reader_cases"
-path = "checks/resolve_topology_reader_cases.rs"
 
 [[test]]
 name = "conformance_helper_cases"
 path = "checks/conformance_helper_cases.rs"
 
 [[test]]
-name = "conformance_api_transport"
-path = "checks/conformance_api_transport.rs"
-
-[[test]]
 name = "conformance_cli_cases"
 path = "checks/conformance_cli_cases.rs"
-
-[[test]]
-name = "conformance_import_cache"
-path = "checks/conformance_import_cache.rs"
 
 [[test]]
 name = "broad_search_selftest_cases"

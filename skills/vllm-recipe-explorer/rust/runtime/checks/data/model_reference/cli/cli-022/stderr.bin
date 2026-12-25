@@ -1,4 +1,0 @@
-usage: crosscheck_model_card.sh [-h] [--hf-repo-id HF_REPO_ID]
-                                [--ephemeral-estimate] [--json]
-                                [path]
-crosscheck_model_card.sh: error: unrecognized arguments: --unknown

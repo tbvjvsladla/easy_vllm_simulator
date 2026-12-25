@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,7 +11,7 @@ use upstream_runtime::http_direct::jsonl::{answer_with, OPERATION};
 use upstream_runtime::http_direct::{
     fetch_http_direct_text_with, FetchFailure, ProxyEnvironment, UreqDialer,
 };
-use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
+use upstream_runtime::tagged::{Argument, ArgumentMap};
 
 fn member<'a>(value: &'a Argument, key: &str) -> &'a Argument {
     match value {
@@ -203,106 +203,6 @@ fn ask(line: &str) -> Argument {
 
 fn ask_url(id: &str, url: &str) -> Argument {
     ask(&request_line(id, OPERATION, url))
-}
-
-struct ProgramRun {
-    records: Vec<Argument>,
-    status: std::process::ExitStatus,
-    stderr: Vec<u8>,
-}
-
-fn run_program(tag: &str, lines: &[String], environment: &[(Vec<u8>, Vec<u8>)]) -> ProgramRun {
-    use std::os::unix::ffi::OsStringExt;
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_upstream_http_direct_api"));
-    command
-        .arg("evaluate-jsonl")
-        .env_clear()
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    for (name, value) in environment {
-        command.env(
-            std::ffi::OsString::from_vec(name.clone()),
-            std::ffi::OsString::from_vec(value.clone()),
-        );
-    }
-    let mut child = command.spawn().expect("the normal program starts");
-    let pid = child.id();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(lines.join("\n").as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().expect("program output");
-    if let Ok(directory) = std::env::var("R35_REPAIR_LOG_DIR") {
-        let base = Path::new(&directory);
-        std::fs::write(base.join(format!("{tag}.pid")), format!("{pid}\n")).unwrap();
-        std::fs::write(
-            base.join(format!("{tag}.exit")),
-            format!("{:?}\n", output.status.code()),
-        )
-        .unwrap();
-        std::fs::write(base.join(format!("{tag}.stdout.bin")), &output.stdout).unwrap();
-        std::fs::write(base.join(format!("{tag}.stderr.bin")), &output.stderr).unwrap();
-        let shown: Vec<String> = environment
-            .iter()
-            .map(|(name, value)| {
-                let hex = |bytes: &[u8]| -> String {
-                    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-                };
-                format!("key_hex={} value_hex={}", hex(name), hex(value))
-            })
-            .collect();
-        std::fs::write(base.join(format!("{tag}.environment")), shown.join("\n")).unwrap();
-    }
-    let records = String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| loads(line).unwrap())
-        .collect();
-    ProgramRun {
-        records,
-        status: output.status,
-        stderr: output.stderr,
-    }
-}
-
-/// A supplement case runs through the production program when it names an actor environment (the saved original ran with it), else in process.
-#[test]
-fn the_normal_program_ignores_unrelated_non_unicode_environment_but_not_a_proxy() {
-    // N3: unrelated entries whose name and value are not valid UTF-8 must not abort the process.
-    let peer = Peer::raw(&[b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nab"]);
-    let line = request_line("env-nonunicode", OPERATION, &format!("{}/x", peer.base));
-    let environment = vec![
-        (b"VAL_AGENT_PUBLIC_HTTP_FIXTURE".to_vec(), vec![0xff]),
-        (b"UNRELATED\xffNAME".to_vec(), vec![0xfe, 0xff]),
-    ];
-    let run = run_program("env-nonunicode", &[line], &environment);
-    assert!(
-        run.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert!(run.stderr.is_empty());
-    assert_eq!(kind_of(&run.records[0]), "value");
-    assert_eq!(member(&run.records[0], "value").repr(), "['str', 'ab']");
-    assert_eq!(peer.finish().len(), 1);
-
-    // an http proxy variable is read from the real environment too, whatever bytes its value holds
-    let line = request_line("env-proxy", OPERATION, "http://127.0.0.1:9/x");
-    let environment = vec![
-        (b"UNRELATED\xffNAME".to_vec(), vec![0xff]),
-        (b"http_proxy".to_vec(), vec![0xff, 0xfe]),
-    ];
-    let run = run_program("env-proxy", &[line], &environment);
-    assert!(run.status.success());
-    assert!(run.stderr.is_empty());
-    assert_eq!(kind_of(&run.records[0]), "out_of_scope");
-    assert_eq!(
-        text_of(member(&run.records[0], "boundary")),
-        "proxy_environment"
-    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -558,53 +458,17 @@ fn a_declared_length_ends_the_body_without_waiting_for_the_peer_to_close() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// The normal program, as a subprocess with an empty environment.
-// ---------------------------------------------------------------------------------------------------------------------------
-
-#[test]
-fn the_normal_program_answers_json_lines_with_an_empty_environment() {
-    let peer = Peer::raw(&[b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n\xed\x95\x9c\xea\xb8\x80 \xc3\xa9 \xf0\x9f\x98\x80"]);
-    let lines = [
-        request_line("program-value", OPERATION, &format!("{}/x", peer.base)),
-        request_line("program-scheme", OPERATION, "https://127.0.0.1:9/x"),
-        request_line(
-            "program-op",
-            "resolve_torch_pin.fetch",
-            "http://127.0.0.1:9/x",
-        ),
-    ];
-    let run = run_program("program-empty-environment", &lines, &[]);
-    assert!(
-        run.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert!(run.stderr.is_empty());
-    let lines = run.records;
-    assert_eq!(lines.len(), 3);
-    assert_eq!(kind_of(&lines[0]), "value");
-    assert_eq!(
-        member(&lines[0], "value").repr(),
-        "['str', '\u{d55c}\u{ae00} \u{e9} \u{1f600}']"
-    );
-    assert_eq!(kind_of(&lines[1]), "out_of_scope");
-    assert_eq!(text_of(member(&lines[2], "type")), "RequestError");
-    assert_eq!(peer.finish().len(), 1);
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------
 // The production sources hold no baseline data and no way around the component.
 // ---------------------------------------------------------------------------------------------------------------------------
 
 #[test]
 fn production_sources_hold_no_saved_data_or_python_route() {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(directory.join("http_direct"))
+    let files: Vec<PathBuf> = std::fs::read_dir(directory.join("http_direct"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
-    files.push(directory.join("bin/upstream_http_direct_api.rs"));
-    assert!(files.len() >= 13);
+    assert!(files.len() >= 12);
     for file in files {
         let source = std::fs::read_to_string(&file).unwrap();
         // the unit-test modules inside a file are the test plane; only the production part is scanned

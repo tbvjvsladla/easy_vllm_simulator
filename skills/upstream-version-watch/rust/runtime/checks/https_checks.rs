@@ -14,12 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use upstream_runtime::fetch_https::jsonl::{answer_with, OPERATION};
 use upstream_runtime::fetch_https::{
-    fetch_https_text_of, fetch_https_text_with, FetchEnvironment, SCOPE,
+    fetch_https_text_of, fetch_https_text_with, FetchEnvironment,
 };
 use upstream_runtime::http_direct::{
     Dial, ErrorValue, FetchFailure, Link, ProxyEnvironment, TransportFailure, UreqDialer, Wire,
 };
-use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
+use upstream_runtime::tagged::{Argument, ArgumentMap};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_CONNECT_REPLY: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
@@ -282,76 +282,6 @@ fn kind_of(record: &Argument) -> String {
     text_of(member(record, "kind"))
 }
 
-/// What one run of a saved case is given: its URL, the proxy variable (the owned proxy) and the CA sources.
-fn path_bytes(path: &Path) -> Vec<u8> {
-    std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec()
-}
-
-struct ProgramRun {
-    records: Vec<Argument>,
-    status: std::process::ExitStatus,
-    stderr: Vec<u8>,
-}
-
-/// The normal program as a subprocess with exactly `environment`; its pid, first exit status, raw streams and environment are kept under
-/// `R35_TLS_LOG_DIR` when that (test-only) variable names a directory, as `<tag>.{pid,exit,stdout.bin,stderr.bin,environment}`.
-fn run_program(tag: &str, lines: &[String], environment: &[(Vec<u8>, Vec<u8>)]) -> ProgramRun {
-    use std::os::unix::ffi::OsStringExt;
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_upstream_https_api"));
-    command
-        .arg("evaluate-jsonl")
-        .env_clear()
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    for (name, value) in environment {
-        command.env(
-            std::ffi::OsString::from_vec(name.clone()),
-            std::ffi::OsString::from_vec(value.clone()),
-        );
-    }
-    let mut child = command.spawn().expect("the normal program starts");
-    let pid = child.id();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(lines.join("\n").as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().expect("program output");
-    if let Ok(directory) = std::env::var("R35_TLS_LOG_DIR") {
-        let base = Path::new(&directory);
-        std::fs::write(base.join(format!("{tag}.pid")), format!("{pid}\n")).unwrap();
-        std::fs::write(
-            base.join(format!("{tag}.exit")),
-            format!("{:?}\n", output.status.code()),
-        )
-        .unwrap();
-        std::fs::write(base.join(format!("{tag}.stdout.bin")), &output.stdout).unwrap();
-        std::fs::write(base.join(format!("{tag}.stderr.bin")), &output.stderr).unwrap();
-        let shown: Vec<String> = environment
-            .iter()
-            .map(|(name, value)| {
-                let hex = |bytes: &[u8]| -> String {
-                    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-                };
-                format!("key_hex={} value_hex={}", hex(name), hex(value))
-            })
-            .collect();
-        std::fs::write(base.join(format!("{tag}.environment")), shown.join("\n")).unwrap();
-    }
-    let records = String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| loads(line).unwrap())
-        .collect();
-    ProgramRun {
-        records,
-        status: output.status,
-        stderr: output.stderr,
-    }
-}
-
 fn environment_for(data: &TestData, proxy: Option<&str>) -> FetchEnvironment {
     FetchEnvironment {
         proxies: ProxyEnvironment::from_pairs(
@@ -609,88 +539,6 @@ fn the_tunnel_carries_the_logical_host_and_never_the_proxy_address() {
     );
 }
 
-#[test]
-fn the_normal_program_ignores_unrelated_non_unicode_environment_but_not_a_proxy() {
-    let data = test_data();
-    let peer = Peer::start(tls_plan(
-        &data,
-        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nab",
-    ));
-    let trust = vec![
-        (b"SSL_CERT_FILE".to_vec(), path_bytes(&data.trusted_ca)),
-        (b"SSL_CERT_DIR".to_vec(), path_bytes(&data.empty_ca_dir)),
-    ];
-    let mut environment = trust.clone();
-    environment.push((b"VAL_AGENT_PUBLIC_HTTP_FIXTURE".to_vec(), vec![0xff]));
-    environment.push((b"UNRELATED\xffNAME".to_vec(), vec![0xfe, 0xff]));
-    let line = request_line(
-        "env-nonunicode",
-        OPERATION,
-        &format!("https://{}/x", peer.address),
-    );
-    let run = run_program("env-nonunicode", &[line], &environment);
-    assert!(
-        run.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert!(run.stderr.is_empty());
-    assert_eq!(kind_of(&run.records[0]), "value");
-    assert_eq!(member(&run.records[0], "value").repr(), "['str', 'ab']");
-    assert_eq!(
-        peer.finish()
-            .iter()
-            .filter(|e| **e == Event::TlsReady)
-            .count(),
-        1
-    );
-
-    // a known proxy variable whose bytes are not UTF-8 is neither ignored nor used: the program refuses it by name and connects nowhere
-    let target = Peer::start(tls_plan(&data, b"unused"));
-    let mut environment = trust;
-    environment.push((b"https_proxy".to_vec(), vec![0xff, b':', b'1']));
-    environment.push((b"UNRELATED\xffNAME".to_vec(), vec![0xff]));
-    let line = request_line(
-        "env-proxy",
-        OPERATION,
-        &format!("https://{}/x", target.address),
-    );
-    let run = run_program("env-proxy", &[line], &environment);
-    assert!(run.status.success());
-    assert!(run.stderr.is_empty());
-    assert_eq!(kind_of(&run.records[0]), "out_of_scope");
-    assert_eq!(
-        text_of(member(&run.records[0], "boundary")),
-        "proxy_environment"
-    );
-    assert!(target.finish().is_empty());
-}
-
-#[test]
-fn the_normal_program_answers_json_lines_and_refuses_other_operations() {
-    let lines = [
-        request_line("program-scheme", OPERATION, "http://127.0.0.1:9/x"),
-        request_line(
-            "program-op",
-            "resolve_torch_pin.fetch_http_direct",
-            "https://127.0.0.1:9/x",
-        ),
-        request_line("program-arg", OPERATION, "https://127.0.0.1:9/x")
-            .replace("\"args_dto\"", "\"kwargs_dto\""),
-    ];
-    let run = run_program("program-empty-environment", &lines, &[]);
-    assert!(
-        run.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert!(run.stderr.is_empty());
-    assert_eq!(run.records.len(), 3);
-    assert_eq!(kind_of(&run.records[0]), "out_of_scope");
-    assert_eq!(text_of(member(&run.records[1], "type")), "RequestError");
-    assert_eq!(text_of(member(&run.records[0], "scope")), SCOPE);
-}
-
 // ---------------------------------------------------------------------------------------------------------------------------
 // The production sources hold no baseline data, no external process and no way around the verification.
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -698,13 +546,11 @@ fn the_normal_program_answers_json_lines_and_refuses_other_operations() {
 #[test]
 fn production_sources_hold_no_saved_data_or_verification_bypass() {
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(source.join("fetch_https"))
+    let files: Vec<PathBuf> = std::fs::read_dir(source.join("fetch_https"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
-    files.push(source.join("bin/upstream_https_api.rs"));
-    files.push(source.join("jsonl_program.rs"));
-    assert!(files.len() >= 8);
+    assert!(files.len() >= 6);
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
         // the unit-test modules inside a file are the test plane; only the production part is scanned

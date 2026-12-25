@@ -1,7 +1,6 @@
 # 블랙박스 호스트 안전체계의 Y/N 선택, L3 수행지시서와 자산 표
 
 > terraforming_node 스킬 reference, SKILL.md §2.6 · §2.6.1 · 옛 §4 호스트 안전체계 의 본문이다. SKILL.md(라우터)는 § 번호·제목·포인터만 든다.
-> 이관 전 원문: `git show dcb713a:skills/terraforming_node/SKILL.md`. 이 절차는 plan_26093022 Step 4에서 이관했다.
 
 ## 목차
 
@@ -110,13 +109,11 @@
   | `node_blackbox/mem_watchdog_eta.sh`(RAM · `blackbox_watchdog mem` 런처) · `thermal_watchdog.sh`(열·전력 · `blackbox_watchdog thermal` 런처, 둘 다 설치본은 `easy-vllm-bb-watchdog`·`easy-vllm-bb-tp-watchdog` 로 복사된 같은 ELF, 유닛이 하위 명령을 지정) · `blackbox_*.sh`(Rust) · `logs_lifecycle.sh`(Rust) · `regen_envelope.sh`(Rust) · `node_identity.sh` | **현행**, systemd 상시층·데이터 평면 | 설치자가 배치 |
   | `node_blackbox/agent_guard.sh`(Rust) | **현행**, 3단 응답의 1단(에이전트 예방 트리거 · 데몬 SIGKILL 보다 앞서 개입) | 서빙 중 에이전트 |
   | `node_blackbox/budget_renew_loop.sh` | **현행**, 상주 서빙의 예산 선언 갱신 사이드카(`blackbox_session renew-loop` 의 런처, 프로세스 argv 는 `exec -a` 로 이 파일 이름을 지닌다) | `single_serve_up.sh` · `multinode_serve_smoke.sh` |
-  | `node_blackbox/adversarial_stress.sh`(Rust · 원본 `.py` 보존) | **시험용 가압기**, 방어층 발동 시험(벤치마커 ✗) | 사람 지시 시험 |
-  | `node_blackbox/seed_from_journal.sh`(Rust · 원본 `.py` 보존) | **Phase 0 수확기**, 레거시 저널 → `docs/logs/<node>/seed/` | 안전체계 제거 전 1회 |
+  | `node_blackbox/adversarial_stress.sh`(Rust) | **시험용 가압기**, 방어층 발동 시험(벤치마커 ✗) | 사람 지시 시험 |
+  | `node_blackbox/seed_from_journal.sh`(Rust) | **Phase 0 수확기**, 레거시 저널 → `docs/logs/<node>/seed/` | 안전체계 제거 전 1회 |
   | `host_safety/mem_watchdog.sh` | ★ **같은 경로의 런처로 유지**, `mem_watchdog` 실행파일(`rust/src/hostsafety/mem_watchdog.rs`)의 런처이며 프로세스 argv 는 `exec -a` 로 이 파일 이름을 지닌다. **협역(harness-scoped) 워치독**. `policy:HOST_SAFETY_LAYERED_DEFENSE.C1` 이 요구하는 계층이며, `multinode_serve_smoke.sh:274-276` 이 이를 *canonical* 로 부르고 **부재 시 exit 2** 로 죽는다 | `run_trial` · `multinode_serve_smoke.sh` 가 자동 기동 |
   | `host_safety/install_host_safety.sh` | **현행**, `bb_host host-safety` 런처(memwatch 상시 유닛 · drop-caches+sudoers · earlyoom · SBSA 하드웨어 워치독의 유일한 설치 경로). `--manifest output/<topology>/manifest.yaml` 필수: 상시 유닛 임계는 `host_safety.mem_floor_mib`(기본값 없음 · `mem_watchdog` 도 임계 생략 시 exit 2), `gpu_memory_model` 미상·하한 `__REQUIRED__`·discrete 인데 `vram_margin_mib` 부재면 아무것도 바꾸지 않고 거부(exit 1) | §2.6 · HITL sudo |
   | VRAM 워치독 `blackbox_watchdog vram`(`rust/src/hostsafety/vram_watchdog.rs` · 설치본 `/usr/local/sbin/easy-vllm-vramwatch`) | **신설(plan_26120817 D6''') · 라이브 미검증(픽스처 합격만)**. **discrete 전용**: 설치기는 `gpu_memory_model: discrete` 일 때만 사본을 배치하고 unified 는 "미적용"을 출력한다(배치 ✗). 상주 유닛은 없다 — 예산이 서빙마다 정해지므로 서빙 쪽이 `--manifest <m> (--gmu <엔진 로그의 적용값> \| --budget-mib <B>) --budget-source <출처> (<filter> \| --pgid <N> --starttime <S>)` 로 기동한다(Docker single 서빙은 가드 예산과 출처를 받아 64자리 ID로 자동 기동하고 컨테이너 종료 시 회수한다). 트립 = 서빙 프로세스의 GPU별 `used_memory` 합 > 적용 예산 + `host_safety.vram_margin_mib`(규칙 b). 정상 전량 선할당(v0.34.0 미지정 gmu = extensible KV 1.0 / 그 밖 0.92)은 예산 안이라 발동하지 않는다. 타 프로세스 VRAM 증가(규칙 a)는 서빙이 피해자이므로 `FOREIGN-GROWTH` 기록만. 사살은 `mem_watchdog` 과 같은 경로(`docker kill` · `kill_pgid_at`). nvidia-smi 판독 불가 = 무장 거부(exit 1)·무장 중엔 `READ-FAIL`(통과 아님). 근거 인용은 모듈 문서. **WSL2(WDDM)**: 프로세스별 `used_memory`가 `[N/A]`라 규칙 (b)가 성립하지 않는다 → 무장 시 WDDM 노드 `/dev/dxg`가 있거나(목록이 비어도) 전 행 `[N/A]`이면 **규칙 (d) 장치 상한**(`memory.used ≥ total − host_safety.vram_device_headroom_mib`가 연속 debounce 폴 · 기본값 없음 · 귀속 불가 표기)으로 무장한다(2026-12-14 · `references/blackbox/wsl_scope.md` · 규칙 (d) 라이브 무장 확인 · 트립은 라이브 미관측) | Docker single 자동 기동 · 예산 승인 |
-  | `host_safety/host/vllm-drop-caches.sh` | **퇴역 후보(A19)**, 옛 sudoers 단일 경로 위임 헬퍼. 설치기는 이제 `vllm_drop_caches` 실행파일(인자 없는 단일 목적, 하위 명령 없음)을 `/usr/local/sbin/vllm-drop-caches` 로 바이트 복사한다. 이 셸은 호출 0건이라 런처 없이 내용만 남긴다(지우는 것은 승인 뒤) | — |
-  | `host_safety/install_netconsole.sh` · `systemd/easy-vllm-memwatch.service` | **퇴역 후보**, netconsole 은 `bb_host install` L2 의 내부 단계, memwatch 유닛은 설치기에 내장됐다(서브 배달 제외). 파일 삭제는 승인 뒤 | — |
   | 레거시 설치물(구 `plan_26073109` 이전 배치) | **승계됨** | 잔재는 `node_blackbox/purge_host_safety.sh --require-seed` 로 제거 |
 
   - 서브 materialization: 블랙박스 = `runtime/node_blackbox/` · 협역 워치독 = `runtime/host_safety/mem_watchdog.sh`(둘 다 `render_sub_env.sh` 가 배달).

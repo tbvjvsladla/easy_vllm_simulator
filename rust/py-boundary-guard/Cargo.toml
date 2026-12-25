@@ -64,7 +64,3 @@ syn = { version = "3.0.9", default-features = false, features = ["clone-impls", 
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 quote = { version = "1.0.47", default-features = false }
 serde_json = { version = "=1.0.154", default-features = false, features = ["std"] }
-
-[[bin]]
-name = "py_exec_trap"
-path = "src/bin/py_exec_trap.rs"

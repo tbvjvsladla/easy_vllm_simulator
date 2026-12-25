@@ -1,6 +1,5 @@
 //! Requirement parsing, diagnostics and public JSONL behaviour.
 
-use upstream_runtime::api::render;
 use upstream_runtime::requirement::service::{answer, evaluate_jsonl, OPERATION};
 use upstream_runtime::tagged::read as loads;
 use upstream_runtime::tagged::{Argument, ArgumentMap};
@@ -27,7 +26,7 @@ fn text_of(value: &Argument) -> String {
 }
 
 fn shown(value: &Argument) -> String {
-    render(value).expect("renderable")
+    value.dumps_ascii().expect("renderable")
 }
 
 fn request_line(id: &str, input_dto: &Argument, seed: u32) -> String {

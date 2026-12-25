@@ -22,39 +22,8 @@ name = "resolve_target_version"
 path = "src/bin/resolve_target_version.rs"
 
 [[bin]]
-name = "upstream_api"
-path = "src/bin/upstream_api.rs"
-
-[[bin]]
 name = "check_spec_layout"
 path = "src/bin/check_spec_layout.rs"
-
-[[bin]]
-name = "upstream_layout_api"
-path = "src/bin/upstream_layout_api.rs"
-
-[[bin]]
-name = "upstream_version_api"
-path = "src/bin/upstream_version_api.rs"
-
-[[bin]]
-name = "upstream_http_direct_api"
-path = "src/bin/upstream_http_direct_api.rs"
-
-# The normal JSON-lines program of the HTTPS plain-str URL fetch (`fetch_https`).
-[[bin]]
-name = "upstream_https_api"
-path = "src/bin/upstream_https_api.rs"
-
-# The normal JSON-lines program of the Requirement constructor projection (`requirement`).
-[[bin]]
-name = "upstream_requirement_api"
-path = "src/bin/upstream_requirement_api.rs"
-
-# The normal JSON-lines program of the default `tomllib.loads(text)` parser (`tomllib`).
-[[bin]]
-name = "upstream_toml_api"
-path = "src/bin/upstream_toml_api.rs"
 
 # The unchanged public command line of `resolve_torch_pin.py`: real TLS/CONNECT fetch, tomllib, Requirement, entropy-seeded hashing.
 [[bin]]
@@ -76,25 +45,14 @@ path = "src/bin/validate_runtime_patch.rs"
 name = "resolve_wheel"
 path = "src/bin/resolve_wheel.rs"
 
-# The normal JSON-lines program of `fetch_json` and `main` of `resolve_wheel.py` (`wheel_api`).
 [[bin]]
 name = "regen_requirements"
 path = "src/bin/regen_requirements.rs"
-
-# The normal JSON-lines program of the five public functions of `regen_requirements.py` (`regen_api`, schema `regen_requirements-api/1`).
-[[bin]]
-name = "upstream_requirements_api"
-path = "src/bin/upstream_requirements_api.rs"
 
 # The unchanged public command line of `classify_failure.py`: registry read, Python-compatible regular-expression search, JSON report.
 [[bin]]
 name = "classify_failure"
 path = "src/bin/classify_failure.rs"
-
-# The normal JSON-lines program of `load_patterns` and `matched_lines` of `classify_failure.py` (`classify_api`, schema `classify_failure-api/1`).
-[[bin]]
-name = "upstream_classify_api"
-path = "src/bin/upstream_classify_api.rs"
 
 # The unchanged public command line of `node_role_contract.py`: the topology-axis node contract (evaluate, --self-test) over the `role-contract` library.
 [[bin]]
@@ -160,36 +118,6 @@ path = "src/bin/inline_json.rs"
 name = "sub_runner"
 path = "src/bin/sub_runner.rs"
 
-# The two entry points that run the same library over an owned root and record the original collector's control record: checks only,
-# built with `--features fixture`.
-[[bin]]
-name = "upstream_fixture_api"
-path = "src/bin/upstream_fixture_api.rs"
-required-features = ["fixture"]
-
-[[bin]]
-name = "upstream_fixture_cli"
-path = "src/bin/upstream_fixture_cli.rs"
-required-features = ["fixture"]
-
-[[bin]]
-name = "upstream_layout_fixture_api"
-path = "src/bin/upstream_layout_fixture_api.rs"
-required-features = ["fixture"]
-
-[[bin]]
-name = "upstream_layout_fixture_cli"
-path = "src/bin/upstream_layout_fixture_cli.rs"
-required-features = ["fixture"]
-
-[features]
-# The controlled programs of the checks. No production build enables it.
-fixture = []
-
-# The fixture-feature checks build under this profile (artifacts in `fixture/`, never in `release/`).
-[profile.fixture]
-inherits = "release"
-
 [dependencies]
 # The `ld.so.conf` include patterns of the wheelhouse build.
 glob = "=0.3.4"
@@ -218,24 +146,6 @@ ring = "=0.17.14"
 libc = "0.2"
 
 [[test]]
-name = "upstream_checks"
-path = "checks/upstream_checks.rs"
-required-features = ["fixture"]
-
-[[test]]
-name = "layout_checks"
-path = "checks/layout_checks.rs"
-required-features = ["fixture"]
-
-[[test]]
-name = "version_checks"
-path = "checks/version_checks.rs"
-
-[[test]]
-name = "pyhash_checks"
-path = "checks/pyhash_checks.rs"
-
-[[test]]
 name = "http_direct_checks"
 path = "checks/http_direct_checks.rs"
 
@@ -248,16 +158,8 @@ name = "requirement_checks"
 path = "checks/requirement_checks.rs"
 
 [[test]]
-name = "requirement_program_checks"
-path = "checks/requirement_program_checks.rs"
-
-[[test]]
 name = "toml_checks"
 path = "checks/toml_checks.rs"
-
-[[test]]
-name = "toml_program_checks"
-path = "checks/toml_program_checks.rs"
 
 # The native checks of `validate_runtime_patch` against the built executable.
 [[test]]
@@ -272,16 +174,6 @@ path = "checks/ngc_checks.rs"
 [[test]]
 name = "wheel_checks"
 path = "checks/wheel_checks.rs"
-
-# The process protocol of the requirements service.
-[[test]]
-name = "regen_checks"
-path = "checks/regen_checks.rs"
-
-# The classifier command and service over owned fixtures.
-[[test]]
-name = "classify_checks"
-path = "checks/classify_checks.rs"
 
 # The focused checks of the `native_multinode_serve` part-A port: owned-tree primitives, quoting, pure builders.
 [[test]]

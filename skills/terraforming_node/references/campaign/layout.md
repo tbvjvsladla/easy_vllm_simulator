@@ -1,7 +1,6 @@
 # 캠페인 배치와 수명
 
 > terraforming_node 스킬 reference, workflow.md §배치와 수명 + docs.md §캠페인 워크스페이스 경로표. 캠페인 절차의 **정본**은 이 폴더다(workflow.md 는 불변식 · AGENTS.md 는 "왜").
-> 이관 전 원문: `git show dcb713a:rules/workflow.md` §캠페인 아티팩트 체인. 이 절차는 plan_26093022 Step 4에서 이관했다. 불변식은 workflow.md 에 남는다.
 
 
 > 왜: 여러 버전×모델을 순차로 도는 캠페인에서 단계 간 정보를 **대화 기억이 날랐다**. 세션이 끊기거나
