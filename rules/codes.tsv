@@ -102,7 +102,6 @@ exec	exit	rust_bootstrap.sh	3	Rust 미설치(install 안내)	fixed	-	skills/terr
 exec	exit	rust_bootstrap.sh	4	선행 도구 부재	fixed	-	skills/terraforming_node/scripts/rust_bootstrap.sh:30	-
 exec	exit	build_rust_packages.sh	4	선행 도구(mktemp) 부재 — 서브 정비 경로에서도 돈다	fixed	-	skills/terraforming_node/scripts/build_rust_packages.sh:60	-
 # ── py-boundary-guard
-exec	exit	py_exec_trap	97	하네스가 호스트 Python 을 띄움(거부 · 기록만 한다)	fixed	-	rust/py-boundary-guard/src/bin/py_exec_trap.rs:107	-
 exec	exit	crate_allow	2	입력 오류(추적 lock 0개·비UTF-8 인자·읽을 수 없는 lock 키 포함)	fixed	-	rust/py-boundary-guard/src/crate_allow/main.rs	-
 exec	exit	code_table_scan	1	표에 없는 값·낡은 행·형식 어긴 행 등 발견, 또는 --self-test 불일치	fixed	-	rust/py-boundary-guard/src/code_table_scan.rs	evs-rust-261122:h30
 # ── upstream-version-watch
@@ -564,7 +563,6 @@ terraforming_node	status	event	denial_class_missing	relay 원장 사건: 거부 
 terraforming_node	status	event	provisioning_missing	relay 원장 사건·복구 종류: 서브에 설치된 권한면이 메인 렌더(스테이징)와 다르거나 없다(c22 installed_config 차단) — 사람이 설치, 러너 회전 ✗(plan_26121207 Q12)	fixed	-	skills/terraforming_node/rust-main/src/relay/core.rs	-
 terraforming_node	status	event	held_step_unknown	relay 원장 사건: 서브가 보류했다는 step_id 가 지시의 단계 선언(산문이면 task)에 없다 — 리포트는 버리지 않는다(plan_26121207 Q5)	fixed	-	skills/terraforming_node/rust-main/src/relay/core.rs	-
 terraforming_node	status	event	held_closure_mismatch	relay 원장 사건: 보고된 보류 집합이 rm 보류 단계의 선언 의존 폐포와 다르다(plan_26121207 Q5)	fixed	-	skills/terraforming_node/rust-main/src/relay/core.rs	-
-campaign-inject	status	status	completed	주입 도구가 만드는 stale 리포트의 A2A TaskState(task-report 와 같은 낱말 · provenance=injected · 개발 전용)	fixed	-	rust/campaign-inject/src/lib.rs:72	-
 exec	exit	scoped_rm	3	held — 미등록 공간이거나 덮는 공간의 칸이 delete 미만: 아무것도 지우지 않음 · 단계 보류 → 사람 승인 → 원장 delete 부여 → 재발급 (plan_26121209 R2)	fixed	-	skills/terraforming_node/rust/src/scoped_rm.rs	-
 exec	exit	scoped_rm	4	forbidden — 시스템 바닥·작업공간(또는 그 위)·model-store(NAS) 루트: 아무것도 지우지 않음 · 승인 경로 없음 (plan_26121209 R2)	fixed	-	skills/terraforming_node/rust/src/scoped_rm.rs	-
 terraforming_node	verdict	verdict	held	scoped_rm 판정: 삭제 보류(사람 승인 대기) — 등록 외부 공간 사다리 (plan_26121209 R2)	fixed	-	skills/terraforming_node/rust/src/scoped_rm.rs	-

@@ -2,8 +2,7 @@
 
 - 정본: plan 26111805 「보존 계약」·「cell 세부」 c20, interview D1·D3·D4·D7·D8·D9·D16·D17, 사용자 결정 h9–h16.
 - 쓴 cell: c20-contract (base `ead7087d`, 3회차는 g-c0 검토 1회차, 4회차는 2회차 지적 반영). 읽는 cell: c21(계약 시험), c22(yaml_compat), c30~c60(이전·삭제).
-- 같은 폴더: `consumers.tsv`·`consumers.md`(고정 표면과 소비자), `entrypoints.tsv`(결정론 진입점),
-  `yaml_inputs.tsv`(YAML 1.1 의존 입력), `divergence_kinds.md`(divergence 의미 분류).
+- 같은 폴더: `consumers.tsv`·`consumers.md`(고정 표면과 소비자).
 - 크레이트 판·라이선스는 `rust/py-boundary-guard/crate_allowlist.tsv`가 정본이다. 이 문서는 어떤 크레이트를 어디에 쓰는지만 적는다.
 - 이 문서의 결정은 c20 검토(judgment)로 수용한다. 크레이트 판·라이선스는 h9로 승인됐다(`crate_allowlist.tsv` 85행과 허용 라이선스 집합).
   바꾸려면 c20을 다시 연다(c21도 다시 연다).
@@ -224,7 +223,7 @@ Recipe CLI JSON 예외(`evs-rust-261122:h87`, `evs-rust-261122:h88`, `evs-rust-2
 
 | 구성 | yaml-rust2 0.13.0 | 변환층(c30) 규칙 | 계약 |
 |---|---|---|---|
-| `yes/Yes/YES/no/No/NO/on/On/ON/off/Off/OFF` | 문자열(`:704-716` `from_str`의 bool은 `true/True/TRUE/false/False/FALSE`만) | 그대로 문자열 | 1.1 bool 의존 입력은 `yaml_inputs.tsv` 처분대로 이전(c22·wd-yaml)하거나 퇴역(c60) |
+| `yes/Yes/YES/no/No/NO/on/On/ON/off/Off/OFF` | 문자열(`:704-716` `from_str`의 bool은 `true/True/TRUE/false/False/FALSE`만) | 그대로 문자열 | 1.1 bool 의존 입력은 처분대로 이전(c22·wd-yaml)하거나 퇴역(c60) |
 | `True/TRUE/False/FALSE` | bool(`:706-707`) | 그대로 | 1.1과 값이 같다 |
 | `Null`·`NULL` | **문자열**(`:705` null은 빈 값·`~`·`null`만. `!!null`도 `~`·`null`만 `:173-176`) | plain·태그 없는 `Null`·`NULL`을 Null로 본다(core schema·PyYAML과 같다) | 변환층이 맞춘다 |
 | 앞자리 0 정수(`010`), `0o17`, `0x1A` | `010`은 10진 10, `0o`·`0x`는 정수(`:691-698`) | 그대로 | 1.1은 `010` = 8, `0o17` = 문자열. 하네스 로더 입력에서 0건 |
@@ -253,7 +252,7 @@ Recipe CLI JSON 예외(`evs-rust-261122:h87`, `evs-rust-261122:h88`, `evs-rust-2
 runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다. 소비 크레이트는 `yaml_rust2`를 직접 쓰지 않는다. 어느 단계든 걸리면 입력 오류(11)다.
 - "base"는 이전 PyYAML 6.0.3 SafeLoader 이식본이다. 당시 줄 번호는 원본 이식본(Git 이력), `yaml-rust2-0.13.0/src/{parser,scanner,yaml}.rs`(새 파서) 기준이다.
 - base와 다른 판정은 모두 divergence 행이다. 전에 받던 입력을 거부하면 `output`/`strictness`, 같은 입력의 값이 바뀌면 `output`/`yaml-1.2`다.
-- 현재 하네스 YAML 로더 입력(`yaml_inputs.tsv` `yaml_loader` yes, 추적 284·비추적 216)에서 이 절의 판정이 base와 갈리는 구성은 퇴역 픽스처(아래 「처분」 표)에만 있다.
+- 현재 하네스 YAML 로더 입력(추적 284·비추적 216)에서 이 절의 판정이 base와 갈리는 구성은 퇴역 픽스처(아래 「처분」 표)에만 있다.
   비특정 `!`·verbatim 태그·앵커 재정의·plain `=`·`from_str` 모양 차이·둘째 `<<`·태그 붙은 블록 스칼라·1.1 문자열 → 1.2 수는 0건이다(c20 cell 폴더 `runs/r4-sweep/yaml_tag_scan.{py,out}`).
 
 1. **입력:** 바이트를 UTF-8로 읽는다(실패 → 입력 오류). 맨 앞 U+FEFF 하나를 벗긴다. printable 집합 밖 문자는 입력 오류다.
@@ -335,7 +334,7 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
     - 4회차 퇴역 21개: CLI 골든은 기대 종료 코드를 2로 바꾼다. API 골든(`api87.json`)의 LM22·LM24는 `RETURNED`를 `RAISED`로 바꾼다.
     - 1회차 퇴역 10개(1.1 해소): 기대값을 새 파서의 값으로 바꾼다.
     - divergence `output`(의미 `strictness`, 1회차 10개는 `yaml-1.2`)을 올린다. 시험을 빼지 않으므로 `test_delta.tsv`는 없다.
-- 처분 결과(`yaml_inputs.tsv` `disposition`): 변환층 보존 7, 변환층 거부로 base 종료 코드 보존 16, 퇴역 21이다. 이미 퇴역이던 10개는 그대로다.
+- 처분 결과: 변환층 보존 7, 변환층 거부로 base 종료 코드 보존 16, 퇴역 21이다. 이미 퇴역이던 10개는 그대로다.
 
 | 처분 | 픽스처(base 기대) | 이유 |
 |---|---|---|
@@ -359,7 +358,7 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
 - 퇴역의 근거는 다음과 같다.
   - base 동작이 Python 충돌(Traceback, 종료 1)이거나, PyYAML만의 값(bytes·set·tuple·NaN·BigInt·순환)을 통과시킨 것이다.
   - 같은 성질은 c30 변환층 계약 시험(태그·비유한·범위 밖 정수·순환·중복 키 거부)과 보존 행 IO09가 지킨다.
-- 셈 방법: PyYAML 6.0.3 `compose_all`로 노드(태그·스타일·키)를 훑었다. 대상은 `yaml_inputs.tsv`에서 `yaml_loader`가 yes인 추적 282개와 비추적 216개다(오케스트레이터 스냅샷).
+- 셈 방법: PyYAML 6.0.3 `compose_all`로 노드(태그·스타일·키)를 훑었다. 대상은 하네스 YAML 로더가 읽는 추적 282개와 비추적 216개다(오케스트레이터 스냅샷).
   스크립트와 결과는 캠페인 c20 cell 폴더 `runs/r3-sweep/yaml_conv_scan.*`에 있다. compose 두 파일은 이 셈 뒤에 `yaml_loader`를 yes로 고쳤다.
   비추적 216개(manifest 4·캠페인 54·서빙 설정 157·bench preset 1)는 위 규칙에 하나도 걸리지 않는다. 추적 compose 두 파일은 병합 키만 쓴다.
 
@@ -370,22 +369,6 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
 - wiki-desk의 native frontmatter 파서는 `rust/src/frontmatter.rs`에 있으며 YAML 스칼라 동작은 `format_checks`가 검사한다.
   wiki-desk `checks/contract_checks.rs`(c21 a)는 YAML 1.1과 1.2가 같게 해소하는 스칼라만 고정한다(`:62-66` `plain_scalars_show_their_resolution`). 이 시험과 오라클 빌드/스모크는 A19까지 보존한다.
 - 오류: `ScanError`의 위치(줄·열)는 사람용 메시지(L3)로만 쓴다. PyYAML 문구·Traceback·`RecursionError` 흉내(이전 PyYAML 이식본의 프레임·호출 위치 표)는 버린다.
-
-### yaml_inputs.tsv (YAML 1.1 의존 입력 인벤토리)
-
-- 범위: M의 추적 YAML 355개(`git ls-files '*.yaml' '*.yml'`)와 메인 비추적 YAML 스냅샷 817개(오케스트레이터 스냅샷, 캠페인 c20 `bundle/w-untracked-yaml/`), 서브는 한 행(서브 몫, wd-yaml).
-- 열: `scope`(tracked|untracked|sub), `path`, `kind`(manifest·campaign·serving-config·bench-preset·certificate·compose·fixture·simlog·third-party 등),
-  `tokens16`(FORMAT.md 정의: 구 파서 `is_bool` 18개 중 `true`·`false`가 아닌 16개가 plain scalar로 쓰인 수, 키 포함), `bool_change`(그중 1.2에서 문자열이 되는
-  `yes/no/on/off` 12개 철자의 수), `other_change`(그 밖에 1.1 해소와 1.2 core schema 해소가 다른 plain scalar 수: 타임스탬프·병합 키·앞자리 0 수 등), `detail`, `parse`(1.1 파서로
-  토큰화한 결과: ok·yaml-error·not-utf8), `reader`(근거 경로), `yaml_loader`(하네스 YAML 로더가 읽으면 yes), `disposition`(이전|퇴역|손대지 않음|서브 몫), `owner_cell`, `reason`.
-- 셈 방법: 1.1 쪽은 PyYAML SafeLoader 토크나이저·해소기, 1.2 쪽은 core schema 정규식(yaml-rust2의 해소와 같은 규칙)으로 각 plain scalar를 해석해 비교했다. 따옴표 친 값은 세지 않는다.
-- 결과:
-  - 메인 비추적 817개 중 하네스 YAML 로더가 읽는 216개(manifest 4, 캠페인 54, 서빙 설정 157, bench preset 1)에 1.1 의존 토큰이 **0**이다.
-  - 16토큰이 있는 74개는 인증서 30(flat 파서, 4절 위), 외부 크레이트 CI 설정 43, 서브 회수 미러 1이다.
-  - 따라서 메인의 이전 대상은 없다. h11로 결정됐다: wd-yaml 메인 몫은 이전 0이고, 하네스가 YAML로 읽는 216개가 구·신 파서에서 같은 값인지 `yaml_compat compare3`로 대조만 한다. 서브 몫은 plan대로다.
-  - **wd-yaml 서브 몫 메모:** 서브 파일은 1.1 bool 토큰 대조에 더해 변환층 거부 부류에 걸리는지도 센다. 부류는 core 밖 태그, 비특정 `!` 스칼라, 비유한 실수, 범위 밖 정수, 중복 키, 순환 별칭, 앵커 재정의, 비문자열 키, 값 자리 `=`, 2개 이상 문서다.
-    걸리는 서브 파일이 있으면 서브 로더가 바뀌기 전에 사람에게 넘긴다. 메인 216개는 이 부류 0건이다(`runs/r3-sweep`·`runs/r4-sweep`).
-  - 추적 입력의 퇴역은 31개다(위 「추적 manifest_contract 픽스처의 처분」). compose 두 파일(`output/{single,multi}/docker-compose.yaml`)은 하네스 YAML 로더가 읽는다(`yaml_loader` yes). h15 병합으로 손대지 않는다.
 
 ## 6. py* 계층 대체 대응표
 
@@ -435,7 +418,7 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
   - 목록 밖 크레이트의 M 쪽 최초 온라인 fetch는 오케스트레이터가 한다. 빌더 cell은 오프라인(`--offline`)으로만 빌드한다.
   - W 쪽 fetch는 배달 때 워커가 한다. 별도 실행 기록을 남긴다(D2·D11 미러 캐시).
   - yaml-rust2와 그 의존 4개도 같은 규칙이다. c30 전에 오케스트레이터가 M에서 fetch한다(h9).
-- 다른 Python 의미 사본(policy-audit `pydate.rs`·`pyids.rs`, `pytext.rs` 4벌, role-contract `pyprofile.rs`, recipe `pyexpr.rs`, policy-selftest `pyast.rs`·`pjson.rs`,
+- 다른 Python 의미 사본(policy-audit `pydate.rs`·`pyids.rs`, `pytext.rs` 4벌, role-contract `pyprofile.rs`, recipe `pyexpr.rs`, policy-selftest `pjson.rs`,
   adversarial-benchmark `pyfs.rs`)도 py* 삭제 범위의 grep(`pyfree`)과 별도로 각 크레이트 cell이 정리한다. `pyfree` 검사의 정규식(`PyStr|py(call|dyn|…|yaml)`)은 이 이름들을 잡지 않는다.
 
 ## 8. 이전 순서 (path 소비자 12개)
@@ -465,4 +448,4 @@ path 의존 층(Cargo.toml `path =` 기준, 아래가 먼저):
 
 - `upstream-version-watch/rust/runtime/src/native_multinode/up.rs:4`의 모듈 문서는 "`blackbox_session.py` … Python that remains"라고 적지만, 세션 도구는 이미 Rust 런처다(`consumers.md` 「세션 도구」). 문서 줄만 낡았다.
 - `docs/benchmark/benchmark_*.yaml`(메인 92개, 그중 30개에 `e_search: no`, 3개에 `*_backend_mismatch: no`)은 YAML 로더가 아니라 flat 문자열 파서(`completion_gate.rs:499`)가 읽는다.
-  YAML 1.1 bool 의존 입력이 아니다(`yaml_inputs.tsv`).
+  YAML 1.1 bool 의존 입력이 아니다.

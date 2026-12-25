@@ -9,7 +9,7 @@
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 CHECKS="$(cd "${SELF%/*}" && pwd)"
-REPO="$(cd "$CHECKS/../../../.." && pwd)"
+REPO="$(cd "$CHECKS/../../.." && pwd)"
 # skill name assembled where a literal path would itself be a governed cross-reference (tripwire ⑩ / public surface)
 TN=terraforming_node
 
@@ -25,7 +25,7 @@ base() {
   D="$1"
   mkdir -p "$D"
   git init -q -b single-node "$D"
-  mkdir -p "$D/rules" "$D/policies/runtime" "$D/.githooks" "$D/skills/terraforming_node" \
+  mkdir -p "$D/.claude" "$D/rules" "$D/policies/runtime" "$D/.githooks" "$D/skills/terraforming_node" \
     "$D/skills/wiki-desk/scripts" "$D/skills/upstream-version-watch/scripts"
   printf '# fixture constitution\n이 저장소는 골든 픽스처이며 토폴로지 중립 문장만 담는다.\n' > "$D/AGENTS.md"
   printf '# workflow\n공통층 규칙 문장 하나.\n' > "$D/rules/workflow.md"
@@ -33,8 +33,11 @@ base() {
   printf '{"schema_version": 2, "policies": [{"policy_id": "REAL_ONE"}]}\n' > "$D/policies/registry.yaml"
   printf 'target/\n' > "$D/.gitignore"
   cat > "$D/policies/root_registry.json" <<'JSON'
-{"entries": [{"name": "AGENTS.md", "git": "tracked"}, {"name": ".claude", "git": "tracked"},
- {"name": ".gitignore", "git": "tracked"}, {"name": "docs", "git": "either"}],
+{"entries": [{"name": "AGENTS.md", "git": "tracked"}, {"name": ".claude", "git": "either"},
+ {"name": ".githooks", "git": "tracked"}, {"name": ".gitignore", "git": "tracked"},
+ {"name": "docs", "git": "either"}, {"name": "policies", "git": "tracked"},
+ {"name": "rules", "git": "tracked"}, {"name": "rust", "git": "either"},
+ {"git": "tracked", "name": "skills"}],
  "tombstones": [{"name": "tasks", "retired_utc": "2026-09-06", "successor": "campaigns/"}]}
 JSON
   printf '{"edges": []}\n' > "$D/policies/base_skill_edges.json"
@@ -117,8 +120,11 @@ build() {
     tw-tombstone)
       mkdir -p "$D/tasks"; printf 'x\n' > "$D/tasks/t.txt"
       cat > "$D/policies/root_registry.json" <<'JSON'
-{"entries": [{"name": "AGENTS.md", "git": "tracked"}, {"name": ".claude", "git": "tracked"},
- {"name": ".gitignore", "git": "tracked"}, {"name": "tasks", "git": "either"}],
+{"entries": [{"name": "AGENTS.md", "git": "tracked"}, {"name": ".claude", "git": "either"},
+ {"name": ".githooks", "git": "tracked"}, {"name": ".gitignore", "git": "tracked"},
+ {"name": "docs", "git": "either"}, {"name": "policies", "git": "tracked"},
+ {"name": "rules", "git": "tracked"}, {"name": "rust", "git": "either"},
+ {"git": "tracked", "name": "skills"}, {"name": "tasks", "git": "either"}],
  "tombstones": [{"name": "tasks", "retired_utc": "2026-09-06", "successor": "campaigns/"}, {"name": "config*.yaml"}]}
 JSON
       commit_all ;;

@@ -561,7 +561,7 @@ fn not_a_launch_request_a1_lines() {
     write(
         &r.0,
         "skills/x/rust/src/misc.rs",
-        "// Command::new(\"python3\") was the original\n/// `Command::new(\"python3\")` in a doc comment\nfn f() {\n    let a = \"python3 -c\";\n    let code = \"Command::new(\\\"python3\\\")\";\n    let _ = std::process::Command::new(\"bash\").args([\"-c\", \"echo python3 is gone\"]).status();\n    let _ = std::process::Command::new(\"docker\").args([\"exec\", \"c\", \"python3\", \"-c\", \"1\"]).status();\n    let _ = std::process::Command::new(env!(\"CARGO_BIN_EXE_py_exec_trap\")).status();\n    let _ = (a, code);\n}\n",
+        "// Command::new(\"python3\") was the original\n/// `Command::new(\"python3\")` in a doc comment\nfn f() {\n    let a = \"python3 -c\";\n    let code = \"Command::new(\\\"python3\\\")\";\n    let _ = std::process::Command::new(\"bash\").args([\"-c\", \"echo python3 is gone\"]).status();\n    let _ = std::process::Command::new(\"docker\").args([\"exec\", \"c\", \"python3\", \"-c\", \"1\"]).status();\n    let _ = std::process::Command::new(env!(\"CARGO_BIN_EXE_py_boundary_guard\")).status();\n    let _ = (a, code);\n}\n",
     );
     let (code, out, err) = run(&r.0);
     assert_eq!(code, 0, "{out}{err}");
