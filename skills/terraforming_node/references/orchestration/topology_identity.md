@@ -1,7 +1,6 @@
 # 오케스트레이션의 토폴로지 분기와 노드 정체성
 
 > terraforming_node 스킬 reference, SKILL.md §2.7.0 · §2.7.6 의 본문이다. SKILL.md(라우터)는 § 번호·제목·포인터만 든다.
-> 이관 전 원문: `git show dcb713a:skills/terraforming_node/SKILL.md`. 이 절차는 plan_26093022 Step 4에서 이관했다.
 
 ## 목차
 

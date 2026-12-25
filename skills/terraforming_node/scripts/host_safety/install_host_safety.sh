@@ -31,6 +31,6 @@ if [ "$magic" != $'\177ELF' ]; then
   printf '[host-safety] ERROR Rust 실행파일이 ELF 가 아니다: %s\n' "$BIN" >&2
   exit 126
 fi
-# The executable finds its sibling assets (mem_watchdog.sh, host/vllm-drop-caches.sh) from this path.
+# The executable finds its sibling assets (mem_watchdog.sh) from this path.
 export TERRAFORMING_OWNER_PATH="$SDIR/install_host_safety.sh"
 exec "$BIN" host-safety "$@"

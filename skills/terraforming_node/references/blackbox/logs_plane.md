@@ -1,7 +1,6 @@
 # 블랙박스의 기계판독 데이터 평면 `docs/logs/`
 
 > terraforming_node 스킬 reference, docs.md §기계판독 데이터 평면의 경로·포맷·수명 상세. 데이터 평면 규칙의 정본.
-> 이관 전 원문: `git show dcb713a:rules/docs.md`. 이 절차는 plan_26093022 Step 4에서 이관했다. 불변식은 docs.md 에 남는다.
 
 ## 기계판독 데이터 평면 — `docs/logs/` (8번째, 유일한 비-문서)
 

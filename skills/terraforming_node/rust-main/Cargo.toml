@@ -5,6 +5,7 @@ edition = "2021"
 description = "Main-only terraforming_node programs (A2A caller plane: relay, agent_control and providers, sub-env render, canary; library gateway issuance; install requests; session audit; staleness gate). Never delivered to a sub; depends on ../rust"
 publish = false
 autotests = false
+autobins = false
 
 # Delivery plane (plan_26120905 X3): `main` = never delivered to a sub. The sub render reads this table, not a list.
 [package.metadata.easy-vllm]
@@ -90,10 +91,6 @@ path = "checks/library_access_checks.rs"
 [[test]]
 name = "staleness_gate_goldens"
 path = "checks/staleness_gate_goldens.rs"
-
-[[test]]
-name = "caller_contract"
-path = "checks/caller_contract.rs"
 
 [[test]]
 name = "agent_control_native_events"

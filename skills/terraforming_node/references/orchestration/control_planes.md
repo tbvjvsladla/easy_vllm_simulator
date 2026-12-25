@@ -1,7 +1,6 @@
 # 오케스트레이션 — 노드 제어 규약(평면 A/B · 3범주 · B0–B3 · 권위 평면 · sync 평면)
 
 > terraforming_node 스킬 reference — SKILL.md §2.7 · §2.7.1–§2.7.5 의 본문이다. SKILL.md(라우터)는 § 번호·제목·포인터만 든다.
-> 이관 전 원문: `git show dcb713a:skills/terraforming_node/SKILL.md` (plan_26093022 Step 4 — 본문 바이트는 그대로 옮겼다).
 
 ## 2.7 노드 제어 규약 — 메인↔서브 평면·범주·권위 (정본 · 2026-08-15 이관)
 

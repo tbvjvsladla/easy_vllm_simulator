@@ -1,7 +1,6 @@
 # 캠페인 배정 계층, 전이 모드와 감독
 
 > terraforming_node 스킬 reference, workflow.md §배정 계층. 캠페인 절차의 **정본**은 이 폴더다(workflow.md 는 불변식 · AGENTS.md 는 "왜").
-> 이관 전 원문: `git show dcb713a:rules/workflow.md` §캠페인 아티팩트 체인. 이 절차는 plan_26093022 Step 4에서 이관했다. 불변식은 workflow.md 에 남는다.
 
 ### 배정 계층 · 전이 모드 · 감독 스텝 (2026-09-08 신설 · `plan_26090813` §4.1·§4.3)
 

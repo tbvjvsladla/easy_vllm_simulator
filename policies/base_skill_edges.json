@@ -6,13 +6,13 @@
       "caller": "policies/claim_bindings.json",
       "callee": "adversarial-benchmark/rust/src/campaign_validator.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 adversarial-benchmark/rust/src/campaign_validator.rs 가 잇는다(원본 terraforming_node/scripts/campaign_template_validator.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 adversarial-benchmark/rust/src/campaign_validator.rs 가 잇는다"
     },
     {
       "caller": "policies/claim_bindings.json",
       "callee": "adversarial-benchmark/rust/src/campaign_write.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 adversarial-benchmark/rust/src/campaign_write.rs 가 잇는다(원본 terraforming_node/scripts/campaign_init.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 adversarial-benchmark/rust/src/campaign_write.rs 가 잇는다"
     },
     {
       "caller": "policies/claim_bindings.json",
@@ -60,19 +60,19 @@
       "caller": "policies/claim_bindings.json",
       "callee": "terraforming_node/rust-main/src/agent_control.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/agent_control.rs 가 잇는다(원본 terraforming_node/scripts/agent_control.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/agent_control.rs 가 잇는다"
     },
     {
       "caller": "policies/claim_bindings.json",
       "callee": "terraforming_node/rust-main/src/library_access.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/library_access.rs 가 잇는다(원본 terraforming_node/scripts/library_access.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/library_access.rs 가 잇는다"
     },
     {
       "caller": "policies/claim_bindings.json",
       "callee": "terraforming_node/rust-main/src/render_sub_env.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/render_sub_env.rs 가 잇는다(원본 terraforming_node/scripts/render_sub_env.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/render_sub_env.rs 가 잇는다"
     },
     {
       "caller": "policies/claim_bindings.json",
@@ -294,13 +294,13 @@
       "caller": "policies/registry.yaml",
       "callee": "adversarial-benchmark/rust/src/campaign_validator.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 adversarial-benchmark/rust/src/campaign_validator.rs 가 잇는다(원본 terraforming_node/scripts/campaign_template_validator.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 adversarial-benchmark/rust/src/campaign_validator.rs 가 잇는다"
     },
     {
       "caller": "policies/registry.yaml",
       "callee": "adversarial-benchmark/rust/src/campaign_write.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 adversarial-benchmark/rust/src/campaign_write.rs 가 잇는다(원본 terraforming_node/scripts/campaign_init.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 adversarial-benchmark/rust/src/campaign_write.rs 가 잇는다"
     },
     {
       "caller": "policies/registry.yaml",
@@ -348,19 +348,19 @@
       "caller": "policies/registry.yaml",
       "callee": "terraforming_node/rust-main/src/agent_control.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/agent_control.rs 가 잇는다(원본 terraforming_node/scripts/agent_control.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/agent_control.rs 가 잇는다"
     },
     {
       "caller": "policies/registry.yaml",
       "callee": "terraforming_node/rust-main/src/library_access.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/library_access.rs 가 잇는다(원본 terraforming_node/scripts/library_access.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/library_access.rs 가 잇는다"
     },
     {
       "caller": "policies/registry.yaml",
       "callee": "terraforming_node/rust-main/src/render_sub_env.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/render_sub_env.rs 가 잇는다(원본 terraforming_node/scripts/render_sub_env.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/render_sub_env.rs 가 잇는다"
     },
     {
       "caller": "policies/registry.yaml",
@@ -678,7 +678,7 @@
       "caller": "rust/policy-distribution/src/checks.rs",
       "callee": "terraforming_node/scripts/agent_control.sh",
       "phase": "verification_plane",
-      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사 — plan_26111615 D4: ROOT_RELOCATION_REPLACEMENTS 의 후계 = Rust launcher/원본(원본 terraforming_node/scripts/agent_control.py)"
+      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사 — plan_26111615 D4: ROOT_RELOCATION_REPLACEMENTS 의 후계 = Rust launcher/원본"
     },
     {
       "caller": "rust/policy-distribution/src/checks.rs",
@@ -688,7 +688,7 @@
     },
     {
       "caller": "rust/policy-distribution/src/checks.rs",
-      "callee": "terraforming_node/scripts/host_safety/host/vllm-drop-caches.sh",
+      "callee": "terraforming_node/rust/src/bin/vllm_drop_caches.rs",
       "phase": "verification_plane",
       "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사"
     },
@@ -706,7 +706,7 @@
     },
     {
       "caller": "rust/policy-distribution/src/checks.rs",
-      "callee": "terraforming_node/scripts/host_safety/systemd/easy-vllm-memwatch.service",
+      "callee": "terraforming_node/rust/src/hostsafety/units.rs",
       "phase": "verification_plane",
       "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사"
     },
@@ -714,13 +714,13 @@
       "caller": "rust/policy-distribution/src/checks.rs",
       "callee": "terraforming_node/scripts/manifest_contract.sh",
       "phase": "verification_plane",
-      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사 — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/scripts/manifest_contract.sh 가 잇는다(원본 terraforming_node/scripts/manifest_contract.py)"
+      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사 — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/scripts/manifest_contract.sh 가 잇는다"
     },
     {
       "caller": "rust/policy-distribution/src/checks.rs",
       "callee": "terraforming_node/rust-main/src/provider_claude_code.rs",
       "phase": "verification_plane",
-      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사 — plan_26111615 D4: ROOT_RELOCATION_REPLACEMENTS 의 후계 = Rust launcher/원본(원본 terraforming_node/scripts/providers/claude_code.py)"
+      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사 — plan_26111615 D4: ROOT_RELOCATION_REPLACEMENTS 의 후계 = Rust launcher/원본"
     },
     {
       "caller": "rust/policy-distribution/src/checks.rs",
@@ -906,7 +906,7 @@
       "caller": "rust/policy-predicates/src/claims_hint.rs",
       "callee": "terraforming_node/scripts/node_role_contract.sh",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/scripts/node_role_contract.sh 가 잇는다(원본 terraforming_node/scripts/node_role_contract.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/scripts/node_role_contract.sh 가 잇는다"
     },
     {
       "caller": "rust/policy-predicates/src/claims_hint.rs",
@@ -936,7 +936,7 @@
       "caller": "rust/policy-predicates/src/claims_owner.rs",
       "callee": "terraforming_node/scripts/manifest_contract.sh",
       "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/scripts/manifest_contract.sh 가 잇는다(원본 terraforming_node/scripts/manifest_contract.py)"
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/scripts/manifest_contract.sh 가 잇는다"
     },
     {
       "caller": "rust/policy-predicates/src/claims_owner.rs",
@@ -1056,19 +1056,19 @@
       "caller": "rust/policy-predicates/src/claims_text.rs",
       "callee": "terraforming_node/rust-main/src/agent_control.rs",
       "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/agent_control.rs 가 잇는다(원본 terraforming_node/scripts/agent_control.py)"
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/agent_control.rs 가 잇는다"
     },
     {
       "caller": "rust/policy-predicates/src/claims_text.rs",
       "callee": "terraforming_node/rust-main/src/relay.rs",
       "phase": "verification_plane",
-      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사 — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/relay.rs 가 잇는다(원본 terraforming_node/scripts/relay.py)"
+      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사 — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/relay.rs 가 잇는다"
     },
     {
       "caller": "rust/policy-predicates/src/claims_text.rs",
       "callee": "terraforming_node/rust-main/src/render_sub_env.rs",
       "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/render_sub_env.rs 가 잇는다(원본 terraforming_node/scripts/render_sub_env.py)"
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/render_sub_env.rs 가 잇는다"
     },
     {
       "caller": "rust/policy-predicates/src/claims_text.rs",
@@ -1188,7 +1188,7 @@
       "caller": "rust/policy-predicates/src/claims_tf.rs",
       "callee": "adversarial-benchmark/rust/src/campaign_write.rs",
       "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 adversarial-benchmark/rust/src/campaign_write.rs 가 잇는다(원본 terraforming_node/scripts/campaign_init.py)"
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 adversarial-benchmark/rust/src/campaign_write.rs 가 잇는다"
     },
     {
       "caller": "rust/policy-predicates/src/claims_tf.rs",
@@ -1224,7 +1224,7 @@
       "caller": "rust/policy-predicates/src/claims_tf.rs",
       "callee": "terraforming_node/scripts/manifest_contract.sh",
       "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/scripts/manifest_contract.sh 가 잇는다(원본 terraforming_node/scripts/manifest_contract.py)"
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/scripts/manifest_contract.sh 가 잇는다"
     },
     {
       "caller": "rust/policy-predicates/src/claims_tf.rs",
@@ -1806,7 +1806,7 @@
       "caller": "rust/policy-selftest/src/suite.rs",
       "callee": "terraforming_node/scripts/agent_control.sh",
       "phase": "verification_plane",
-      "reason": "self-test 러너 — owner --self-test 호출·픽스처 복사·워치독 패리티 텍스트 대조 — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/scripts/agent_control.sh 가 잇는다(원본 terraforming_node/scripts/agent_control.py)"
+      "reason": "self-test 러너 — owner --self-test 호출·픽스처 복사·워치독 패리티 텍스트 대조 — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/scripts/agent_control.sh 가 잇는다"
     },
     {
       "caller": "rust/policy-selftest/src/suite.rs",

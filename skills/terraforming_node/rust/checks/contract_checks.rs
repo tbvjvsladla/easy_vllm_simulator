@@ -16,7 +16,7 @@
 //! - upstream `branch_sync_selftest.rs` (S6): `render_sub_env` stops with exit 5 and `TOPOLOGY_RULES_MISMATCH` on stderr
 //!   before any write, and reaches the manifest check (exit 3) when the rules match;
 //! - multinode_serve_smoke.sh: `regen_envelope --node-dir staleness --now --max-age-days` (merged output, warning only);
-//! - verify_node_blackbox.sh: `bb_capture_proven <OUT>` prints the carried proof or `null`;
+//! - verify_node_blackbox.sh: `hostsafety::verify::carried_proof` returns the carried proof JSON or `null`;
 //! - build_rust_packages.sh: `rust_package_check METADATA_JSON CRATE_DIR` exit 0 / 1 and its summary line;
 //! - install_node_blackbox.sh·verify_node_blackbox.sh: the installed daemon copies (`/usr/local/sbin/easy-vllm-bb-*`) run
 //!   without a launcher — the units' argv, cwd `/`, no owner path — and their `--self-test`;
@@ -39,11 +39,6 @@ use std::process::{Command, Output, Stdio};
 
 use json::Json;
 
-
-/// `skills/terraforming_node` (this crate is its `rust/`).
-fn skill() -> PathBuf {
-    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap()
-}
 
 /// A launcher (relative to the skill's `scripts/`) where this checkout holds it: the blackbox and host-safety launchers sit
 /// under their source on the main and under the sub install placement on a sub (`role_contract::repo_input::placed`).
@@ -127,12 +122,50 @@ fn launch(cwd: &Path, launcher: &str, args: &[&str]) -> Output {
     launch_with(&bin_dir(), cwd, launcher, args)
 }
 
-/// `env` from `PATH`, an ELF that prints the environment it is started with (the launchers start only ELF files).
+/// `launch` whose child runs with `PATH` = `tools` alone.
+fn launch_on_path(cwd: &Path, launcher: &str, args: &[&str], tools: &Path) -> Output {
+    Command::new(on_path("bash"))
+        .arg(launcher_path(launcher))
+        .args(args)
+        .env("TERRAFORMING_BIN_DIR", bin_dir())
+        .env_remove("TERRAFORMING_OWNER_PATH")
+        .env("PATH", tools)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// `declare-budget` asks `systemctl show easy-vllm-memwatch.service` for the watchdog's trip threshold. The child's `PATH`
+/// is a directory of the test holding a stand-in `systemctl` and nothing else, so no host unit is asked.
+fn fake_systemctl(dir: &Path, body: &str) {
+    install_script(&dir.join("systemctl"), &format!("#!/bin/sh\n{body}\n"));
+}
+
+/// Every node's `events/*.jsonl` lines, parsed.
+fn node_events(node: &Path) -> Vec<Json> {
+    let mut events = Vec::new();
+    for e in std::fs::read_dir(node.join("events")).unwrap().flatten() {
+        if e.path().extension().is_some_and(|x| x == "jsonl") {
+            for line in std::fs::read_to_string(e.path())
+                .unwrap()
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+            {
+                events.push(Json::parse(line).unwrap());
+            }
+        }
+    }
+    events
+}
+
+/// `env` from `PATH`, an executable ELF that prints the environment it is started with (the launchers start only ELF files).
 fn env_program() -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH").unwrap();
     std::env::split_paths(&path)
         .map(|d| d.join("env"))
-        .find(|p| p.is_file())
+        .find(|p| p.is_file() && std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0))
         .expect("env on PATH")
 }
 
@@ -479,16 +512,19 @@ fn sed_label(out: &str) -> Option<String> {
 }
 
 /// `blackbox_session --node-dir D …`, the serving-budget declaration of the serve and bench scripts.
+/// The node's watchdog unit cannot be queried here (the stand-in `systemctl` exits 1): the declaration goes through.
 #[test]
 fn blackbox_session_budget_declaration() {
     let s = scratch("session");
     let node = s.0.join("node");
     std::fs::create_dir_all(&node).unwrap();
     let n = node.to_str().unwrap();
+    let tools = s.0.join("tools");
+    fake_systemctl(&tools, "exit 1");
     let bs = |args: &[&str]| {
         let mut a = vec!["--node-dir", n];
         a.extend_from_slice(args);
-        launch(&s.0, "node_blackbox/blackbox_session.sh", &a)
+        launch_on_path(&s.0, "node_blackbox/blackbox_session.sh", &a, &tools)
     };
     let now = "2026-11-18T03:00:00Z";
     // budget-defaults --field ttl_s: ASCII digits only (run_trial_session.rs, budget_renew_loop.sh)
@@ -913,8 +949,8 @@ fn regen_envelope_staleness_runs() {
         .is_empty());
 }
 
-/// verify_node_blackbox.sh: `bb_capture_proven <OUT>` (no launcher) prints the carried `capture_proven` object, converts a
-/// schema-1 post record, and prints `null` for anything else; exit 0.
+/// `bb_host verify`: `hostsafety::verify::carried_proof` returns the carried `capture_proven` object, converts a
+/// schema-1 post record, and returns `null` for anything else.
 #[test]
 fn bb_capture_proven_carry_forward() {
     let s = scratch("proven");
@@ -928,13 +964,8 @@ fn bb_capture_proven_carry_forward() {
         if let Some(b) = body {
             write(&f, b);
         }
-        let out = Command::new(env!("CARGO_BIN_EXE_bb_capture_proven"))
-            .arg(&f)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(0));
-        Json::parse(&text(&out.stdout)).unwrap()
+        let line = terraforming_runtime::hostsafety::verify::carried_proof(&f);
+        Json::parse(&line).unwrap()
     };
     let doc = run(Some(
         r#"{"schema_version": 2, "capture_proven": {"proven_utc": "2026-11-01T00:00:00Z", "pass": 28, "fail": 0, "pending": 0}}"#,
@@ -946,6 +977,8 @@ fn bb_capture_proven_carry_forward() {
     ));
     assert_eq!(doc.keys(), ["proven_utc", "pass", "fail", "pending"]);
     assert_eq!(doc.at("proven_utc").str(), Some("2026-10-01T00:00:00Z"));
+    assert_eq!(doc.at("pass"), &Json::Num("2".into()));
+    assert_eq!(doc.at("pending"), &Json::Num("1".into()));
     assert_eq!(run(Some(r#"{"mode": "check"}"#)), Json::Null);
     assert_eq!(run(Some("not json")), Json::Null);
     assert_eq!(run(None), Json::Null);
@@ -961,7 +994,7 @@ fn rust_package_check_summary_and_failure() {
     write(&krate.join("Cargo.toml"), "[package]\nname = \"demo\"\n");
     std::fs::create_dir_all(krate.join("target/release")).unwrap();
     std::os::unix::fs::symlink(
-        env!("CARGO_BIN_EXE_bb_capture_proven"),
+        env!("CARGO_BIN_EXE_rust_package_check"),
         krate.join("target/release/demo_tool"),
     )
     .unwrap();
@@ -1685,4 +1718,421 @@ mod json {
             }
         }
     }
+}
+
+/// single_serve_up.sh, multinode_serve_smoke.sh and budget_renew_loop.sh stop on a refused `declare-budget` (non-zero
+/// exit) and read `serve_budget.env` and the `budget_declare_rejected` event: when the node's watchdog unit reports a
+/// trip threshold at or above the floor (here `easy-vllm-memwatch @vllm 999999 1` against floor 997000) the declaration
+/// is refused, the earlier `serve_budget.env` stays byte for byte, and the event names the refused label.
+#[test]
+fn blackbox_session_declare_is_refused_at_the_watchdog_trip() {
+    let s = scratch("session-trip");
+    let node = s.0.join("node");
+    std::fs::create_dir_all(&node).unwrap();
+    let n = node.to_str().unwrap();
+    let now = "2026-11-18T03:00:00Z";
+    let declare = |tools: &Path, label: &str| {
+        launch_on_path(
+            &s.0,
+            "node_blackbox/blackbox_session.sh",
+            &[
+                "--node-dir",
+                n,
+                "declare-budget",
+                "--mem-total-mib",
+                "1000000",
+                "--weights-mib",
+                "1000",
+                "--kv-mib",
+                "1000",
+                "--overhead-mib",
+                "1000",
+                "--ttl-s",
+                "600",
+                "--expected-load-s",
+                "60",
+                "--label",
+                label,
+                "--now",
+                now,
+            ],
+            tools,
+        )
+    };
+    let unreadable = s.0.join("tools-unreadable");
+    fake_systemctl(&unreadable, "exit 1");
+    let out = declare(&unreadable, "model-a");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let declared = std::fs::read(node.join("serve_budget.env")).unwrap();
+
+    let tripping = s.0.join("tools-tripping");
+    fake_systemctl(&tripping, "echo 'easy-vllm-memwatch @vllm 999999 1'");
+    let out = declare(&tripping, "model-b");
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read(node.join("serve_budget.env")).unwrap(),
+        declared,
+        "a refused declaration changes nothing"
+    );
+    let events = node_events(&node);
+    let rejected: Vec<&Json> = events
+        .iter()
+        .filter(|e| e.at("kind").str() == Some("budget_declare_rejected"))
+        .collect();
+    assert_eq!(rejected.len(), 1, "{events:?}");
+    assert_eq!(rejected[0].at("label").str(), Some("model-b"));
+
+    let fresh = s.0.join("fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let out = launch_on_path(
+        &s.0,
+        "node_blackbox/blackbox_session.sh",
+        &[
+            "--node-dir",
+            fresh.to_str().unwrap(),
+            "declare-budget",
+            "--mem-total-mib",
+            "1000000",
+            "--weights-mib",
+            "1000",
+            "--kv-mib",
+            "1000",
+            "--overhead-mib",
+            "1000",
+            "--ttl-s",
+            "600",
+            "--expected-load-s",
+            "60",
+            "--label",
+            "model-c",
+            "--now",
+            now,
+        ],
+        &tripping,
+    );
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert!(
+        !fresh.join("serve_budget.env").exists(),
+        "a refused declaration on a fresh node writes no budget file"
+    );
+}
+
+/// multinode_serve_smoke.sh writes `budget-skip --reason=--no-watchdog` (a value that starts with `--` is accepted only
+/// as `--opt=value`) and puts `--node-dir` before the subcommand. A usage error is exit 2 with nothing on stdout, `-h`
+/// is exit 0 with the usage on stdout, `--opt=value` works for the global option too.
+#[test]
+fn blackbox_session_command_line_forms() {
+    let s = scratch("session-cli");
+    let node = format!("--node-dir={}", s.0.display());
+    for args in [
+        vec!["--bogus"],
+        vec!["budget-status", "--node-dir", s.0.to_str().unwrap()],
+        vec![node.as_str(), "budget-status", "--bogus"],
+    ] {
+        let out = launch(&s.0, "node_blackbox/blackbox_session.sh", &args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(
+            text(&out.stdout),
+            "",
+            "{args:?}: a usage error prints nothing on stdout"
+        );
+    }
+    let out = launch(&s.0, "node_blackbox/blackbox_session.sh", &["-h"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).starts_with("usage:"),
+        "{}",
+        text(&out.stdout)
+    );
+    let out = launch(
+        &s.0,
+        "node_blackbox/blackbox_session.sh",
+        &[&node, "budget-status", "--now=2026-11-18T03:00:00Z"],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "undeclared, read through --opt=value: {}",
+        text(&out.stderr)
+    );
+    let out = launch(
+        &s.0,
+        "node_blackbox/blackbox_session.sh",
+        &[
+            &node,
+            "budget-skip",
+            "--reason=--no-watchdog",
+            "--label",
+            "l",
+            "--now",
+            "2026-11-18T03:00:00Z",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}
+
+#[test]
+fn eta_handles_missing_and_non_regular_envelopes() {
+    let s = scratch("eta-envelope");
+    let run = |node: &Path| {
+        launch(
+            &s.0,
+            "node_blackbox/blackbox_eta.sh",
+            &[
+                "--node-dir",
+                node.to_str().unwrap(),
+                "--set",
+                "abs_band_mib=9216",
+                "--explain",
+                "100",
+                "1",
+            ],
+        )
+    };
+
+    let missing = run(&s.0);
+    assert_eq!(missing.status.code(), Some(0), "{}", text(&missing.stderr));
+
+    let envelope = s.0.join("envelope.json");
+    let target = s.0.join("target");
+    std::os::unix::fs::symlink(&target, &envelope).unwrap();
+    let dangling = run(&s.0);
+    assert_eq!(
+        dangling.status.code(),
+        Some(0),
+        "{}",
+        text(&dangling.stderr)
+    );
+    assert_eq!(dangling.stdout, missing.stdout);
+
+    write(&target, "{}");
+    let regular_link = run(&s.0);
+    assert_eq!(
+        regular_link.status.code(),
+        Some(0),
+        "{}",
+        text(&regular_link.stderr)
+    );
+    assert_eq!(regular_link.stdout, missing.stdout);
+
+    let not_directory = run(&target);
+    assert_eq!(
+        not_directory.status.code(),
+        Some(0),
+        "{}",
+        text(&not_directory.stderr)
+    );
+    assert_eq!(not_directory.stdout, missing.stdout);
+
+    std::fs::remove_file(&target).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let directory_link = run(&s.0);
+    assert_eq!(
+        directory_link.status.code(),
+        Some(1),
+        "{}",
+        text(&directory_link.stderr)
+    );
+    assert!(text(&directory_link.stderr).contains("IsADirectoryError"));
+
+    std::fs::remove_file(&envelope).unwrap();
+    std::fs::create_dir(&envelope).unwrap();
+    let directory = run(&s.0);
+    assert_eq!(
+        directory.status.code(),
+        Some(1),
+        "{}",
+        text(&directory.stderr)
+    );
+    assert!(text(&directory.stderr).contains("IsADirectoryError"));
+}
+
+/// Without nvidia-smi on its PATH the collector still samples memory, but it says out loud that the GPU axis is off and
+/// why: the silent version left a WSL2 node's thermal watchdog reading an empty GPU column (2026-12-14 live finding).
+#[test]
+fn the_collector_says_when_the_gpu_axis_is_off() {
+    let s = scratch("nogpu");
+    let tools = s.0.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    for name in ["date", "sleep"] {
+        std::os::unix::fs::symlink(on_path(name), tools.join(name)).unwrap();
+    }
+    let node = s.0.join("node");
+    std::fs::create_dir_all(&node).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_blackbox_collect"))
+        .args([
+            "--node-dir",
+            node.to_str().unwrap(),
+            "--interval",
+            "1",
+            "--max-samples",
+            "1",
+            "--no-kmsg",
+        ])
+        .current_dir("/")
+        .env_remove("TERRAFORMING_OWNER_PATH")
+        .env_remove("TERRAFORMING_BIN_DIR")
+        .env("PATH", &tools)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("[collect] GPU 축 비활성") && err.contains(tools.to_str().unwrap()),
+        "{err}"
+    );
+}
+
+/// A `TERRAFORMING_BIN_DIR` without the launcher's executable is exit 127 with nothing on stdout: the callers read an empty
+/// stdout as "no answer" and exit 127 as "the tool is not installed".
+#[test]
+fn launchers_refuse_an_absent_bin_with_exit_127_and_nothing_on_stdout() {
+    let s = scratch("absent-bin");
+    let empty = s.0.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    for launcher in LAUNCHERS {
+        let path = launcher_path(launcher);
+        assert!(path.is_file(), "{launcher}");
+        let out = Command::new("bash")
+            .arg(&path)
+            .arg("--help")
+            .env("TERRAFORMING_BIN_DIR", &empty)
+            .env_remove("TERRAFORMING_OWNER_PATH")
+            .current_dir(&s.0)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(127),
+            "{launcher}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(text(&out.stdout), "", "{launcher}");
+    }
+}
+
+/// single_serve_up.sh·multinode_serve_smoke.sh·run_trial_session.rs (plan_26120919 B2) read `share defaults --field
+/// host_side_mib` as digits and `--field host_side_source` as one provenance token, and single_serve_up.sh reads
+/// `share status --label L` with sed for `"kv_mib": N` and `"container": "C"` (exit 3 = no live share of that label). A
+/// declaration through the launcher with `--manifest` is then visible to that status read, and `share clear` removes it.
+#[test]
+fn blackbox_session_share_launcher_surface() {
+    let s = scratch("share");
+    let node = s.0.join("node");
+    std::fs::create_dir_all(&node).unwrap();
+    let n = node.to_str().unwrap();
+    let tools = s.0.join("tools");
+    fake_systemctl(&tools, "exit 1");
+    let manifest = s.0.join("manifest.yaml");
+    std::fs::write(&manifest, "host_safety:\n  mem_floor_mib: 10240\n  mem_floor_source: test\n").unwrap();
+    let bs = |args: &[&str]| launch_on_path(&s.0, "node_blackbox/blackbox_session.sh", args, &tools);
+    let mib = bs(&["share", "defaults", "--field", "host_side_mib"]);
+    let mib = text(&mib.stdout).trim().to_string();
+    assert!(!mib.is_empty() && mib.bytes().all(|b| b.is_ascii_digit()), "{mib:?}");
+    let src = text(&bs(&["share", "defaults", "--field", "host_side_source"]).stdout).trim().to_string();
+    assert!(src.starts_with("measured:") && !src.contains(' '), "{src:?}");
+    let now = "2026-12-09T00:00:00Z";
+    assert_eq!(bs(&["share", "status", "--node-dir", n, "--now", now, "--label", "m"]).status.code(), Some(3));
+    let out = bs(&[
+        "share", "declare", "--node-dir", n, "--label", "m", "--container", "m-serving", "--weights-mib", "8192",
+        "--weights-source", "formula:config", "--kv-mib", "12288", "--host-side-mib", &mib, "--host-side-source", &src,
+        "--mem-total-mib", "124608", "--manifest", manifest.to_str().unwrap(), "--ttl-s", "600", "--port", "8001",
+        "--now", now,
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    let st = bs(&["share", "status", "--node-dir", n, "--now", now, "--label", "m"]);
+    assert_eq!(st.status.code(), Some(0));
+    let body = text(&st.stdout);
+    assert!(body.contains("\"kv_mib\": 12288") && body.contains("\"container\": \"m-serving\""), "{body}");
+    assert_eq!(bs(&["share", "clear", "--node-dir", n, "--label", "m", "--now", now]).status.code(), Some(0));
+    assert_eq!(bs(&["share", "status", "--node-dir", n, "--now", now, "--label", "m"]).status.code(), Some(3));
+}
+
+/// plan_26120919 B3 — two models on one node, through the launcher the teardowns call: declare A, declare B, take A down
+/// (its renew loop is the one `share select-procs --container A` picks from the live `ps`; `share release A`) → B's share,
+/// the node declaration and B's loop survive; take B down → the node declaration goes with the last share.
+#[test]
+fn two_coresident_models_one_down_keeps_the_other_protected() {
+    let s = scratch("coresident");
+    let node = s.0.join("node");
+    std::fs::create_dir_all(&node).unwrap();
+    let n = node.to_str().unwrap();
+    let tools = s.0.join("tools");
+    fake_systemctl(&tools, "exit 1");
+    let manifest = s.0.join("manifest.yaml");
+    std::fs::write(&manifest, "host_safety:\n  mem_floor_mib: 10240\n  mem_floor_source: test\n").unwrap();
+    let m = manifest.to_str().unwrap();
+    let bs = |args: &[&str]| launch_on_path(&s.0, "node_blackbox/blackbox_session.sh", args, &tools);
+    let now = "2026-12-09T00:00:00Z";
+    std::fs::write(node.join("serve_budget.env"), "floor_mib=50000\nexpires_epoch=2000000000\nlabel=serve-b\n").unwrap();
+    for model in ["a", "b"] {
+        let c = format!("{model}-serving");
+        let out = bs(&[
+            "share", "declare", "--node-dir", n, "--label", model, "--container", &c, "--weights-mib", "8192",
+            "--weights-source", "formula:config", "--kv-mib", "8192", "--host-side-mib", "6144", "--host-side-source",
+            "measured:t", "--mem-total-mib", "124608", "--manifest", m, "--ttl-s", "600", "--now", now,
+        ]);
+        assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    }
+    let co = bs(&["share", "coresident", "--node-dir", n, "--label", "b", "--now", now]);
+    assert_eq!((co.status.code(), text(&co.stdout)), (Some(0), "a\n".to_string()));
+    let loop_of = |container: &str| {
+        Command::new(on_path("bash"))
+            .args(["-c", &format!("exec -a {}/budget_renew_loop.sh {} -c 'sleep 30; :' x renew-loop --container {container}", s.0.display(), on_path("bash").display())])
+            .spawn()
+            .unwrap()
+    };
+    let (mut la, mut lb) = (loop_of("a-serving"), loop_of("b-serving"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let ps = Command::new(on_path("ps")).args(["-eo", "pid=", "-o", "args="]).output().unwrap();
+    let mut sel = Command::new(on_path("bash"))
+        .arg(launcher_path("node_blackbox/blackbox_session.sh"))
+        .args(["share", "select-procs", "--script", "budget_renew_loop.sh", "--container", "a-serving"])
+        .env("TERRAFORMING_BIN_DIR", bin_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(sel.stdin.as_mut().unwrap(), &ps.stdout).unwrap();
+    let picked = text(&sel.wait_with_output().unwrap().stdout);
+    let (pa, pb) = (la.id().to_string(), lb.id().to_string());
+    let _ = (la.kill(), lb.kill(), la.wait(), lb.wait());
+    assert_eq!(picked.lines().collect::<Vec<_>>(), vec![pa.as_str()], "only A's loop is selected (B's {pb} survives)");
+    assert_eq!(bs(&["share", "release", "--node-dir", n, "--label", "a", "--now", now]).status.code(), Some(0));
+    assert_eq!(bs(&["share", "status", "--node-dir", n, "--now", now, "--label", "b"]).status.code(), Some(0));
+    assert_eq!(bs(&["share", "status", "--node-dir", n, "--now", now, "--label", "a"]).status.code(), Some(3));
+    assert!(node.join("serve_budget.env").exists(), "B is still protected by the node declaration");
+    assert_eq!(bs(&["share", "release", "--node-dir", n, "--label", "b", "--now", now]).status.code(), Some(0));
+    assert!(!node.join("serve_budget.env").exists(), "the last share takes the node declaration with it");
+    let kinds: Vec<String> = node_events(&node)
+        .iter()
+        .filter_map(|e| e.at("kind").str().map(str::to_string))
+        .filter(|k| k.starts_with("budget_clear") || k.starts_with("share_"))
+        .collect();
+    assert_eq!(kinds, ["share_declare", "share_declare", "share_clear", "budget_clear_deferred", "share_clear", "budget_clear"]);
 }

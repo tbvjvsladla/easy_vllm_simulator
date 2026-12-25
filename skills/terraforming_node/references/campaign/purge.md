@@ -1,7 +1,6 @@
 # 캠페인 purge 게이트, 종결과 수명 전이
 
 > terraforming_node 스킬 reference, workflow.md §purge 게이트. 캠페인 절차의 **정본**은 이 폴더다(workflow.md 는 불변식 · AGENTS.md 는 "왜").
-> 이관 전 원문: `git show dcb713a:rules/workflow.md` §캠페인 아티팩트 체인. 이 절차는 plan_26093022 Step 4에서 이관했다. 불변식은 workflow.md 에 남는다.
 
 ### purge 게이트 — 지우기 전에 증거가 docs 평면에 도착했는가
 

@@ -67,8 +67,6 @@ exec	exit	blackbox_session	5	예산 갱신 실패(renew-loop · budget_renew_loo
 exec	exit	bb_host	1	실행 전제·설치·제거·검사 실패(전역 1, c4 r1-6)	fixed	-	skills/terraforming_node/rust/src/hostsafety/verify.rs:185;h30 결정 12	evs-rust-261122:h30
 exec	exit	bb_host	2	모르는 인자·잘못된 옵션 등 CLI 입력 오류(전역 2, K09·K10)	fixed	-	skills/terraforming_node/rust/src/hostsafety.rs:112;h30 결정 12	evs-rust-261122:h30
 exec	exit	bb_host	3	verify crash test 거부(전제 불충족)	fixed	-	skills/terraforming_node/rust/src/hostsafety/verify.rs:208	-
-exec	exit	install_netconsole.sh	1	실행 전제 또는 netconsole 적재 확인 실패(전역 1, K11)	fixed	-	skills/terraforming_node/scripts/host_safety/install_netconsole.sh:117	evs-rust-261122:h30
-exec	exit	install_netconsole.sh	2	모르는 인자(전역 2, K09)	fixed	-	skills/terraforming_node/scripts/host_safety/install_netconsole.sh:26	evs-rust-261122:h30
 exec	exit	node_identity	2	CLI 사용법·입력 오류(bb_host identity, 전역 2)	fixed	-	skills/terraforming_node/rust/src/hostsafety.rs:112;h30 결정 12	evs-rust-261122:h30
 exec	exit	regen_envelope	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c4-terraforming	skills/terraforming_node/rust/src/regen_envelope.rs	evs-rust-261122:h30
 exec	exit	regen_envelope	3	envelope 키 불일치·재생성 검증 오류의 옛 코드 — 1 로 통일(E2)	retired	c4-terraforming	skills/terraforming_node/rust/src/regen_envelope.rs	evs-rust-261122:h32

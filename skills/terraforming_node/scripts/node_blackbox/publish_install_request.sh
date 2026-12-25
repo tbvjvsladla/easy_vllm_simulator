@@ -1,5 +1,5 @@
 #!/bin/bash
-# `publish_install_request.py` through the node-local Rust executable (`terraforming_node/rust-main`, binary `publish_install_request`). Same command line, exit
+# `publish_install_request` through the node-local Rust executable (`terraforming_node/rust-main`, binary `publish_install_request`). Same command line, exit
 # codes, text and files as the original. Installation and build are explicit operations (`build_rust_packages.sh`); a missing
 # or non-executable binary is an explicit error (127 if missing, 126 if unusable, with build guidance) before anything else happens. There is no Python
 # route and no silent start of another program.
@@ -26,6 +26,6 @@ if [ "$magic" != $'\177ELF' ]; then
   printf '[publish_install_request] ERROR Rust 실행파일이 ELF 가 아니다: %s\n' "$BIN" >&2
   exit 126
 fi
-# `__file__` of the program this one stands for (its location, never user intent): the sibling `publish_install_request.py` path.
+# Canonical owner path exported for checkout-root resolution (never user intent): `publish_install_request.sh`.
 export TERRAFORMING_OWNER_PATH="$SDIR/publish_install_request.sh"
 exec "$BIN" "$@"

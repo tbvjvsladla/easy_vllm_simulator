@@ -1,7 +1,6 @@
 # A2A 제어명령, 턴제 릴레이와 러너 사다리
 
 > terraforming_node 스킬 reference, SKILL.md §2.7.7 · §2.7.7a · §2.7.11 의 본문이다. SKILL.md(라우터)는 § 번호·제목·포인터만 든다.
-> 이관 전 원문: `git show dcb713a:skills/terraforming_node/SKILL.md`. 이 절차는 plan_26093022 Step 4에서 이관했다.
 
 ## 목차
 

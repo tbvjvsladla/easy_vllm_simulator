@@ -5,7 +5,6 @@
 
 
 > terraforming_node 스킬 reference, SKILL.md §2 · §2.1–§2.5 · §2.7.10 의 본문이다. SKILL.md(라우터)는 § 번호·제목·포인터만 든다.
-> 이관 전 원문: `git show dcb713a:skills/terraforming_node/SKILL.md`. 이 절차는 plan_26093022 Step 4에서 이관했다.
 
 ## 목차
 
@@ -218,7 +217,7 @@ hint clone/git/common-dir은 명시 관측·기존 승인에 결속한 `--hint-w
 
 Codex 설치 기본값은 main/sub 모두 `default_permissions = ":danger-full-access"`이며 별도 역할 프로필과
 bwrap/AppArmor 설치를 요구하지 않는다. bwrap 기동 실패는 실제 선택·legacy override·신뢰 로딩을 먼저
-진단한다. 설정 진단 request 경로는 `templates/requests/codex_linux_sandbox.md`다.
+진단한다.
 운영자 설치 완료·실제 native 권한·A2A 왕복·캠페인 Full/hint는 서로 별개의 완료 조건이다.
 
 ### 서브 에이전트 활성화 · manifest 자기조립 흐름 (신설 2026-11-22 · `evs-rust-261122` b0a-sub-manifest-fix · Flag 변경 승인 `evs-rust-261122:h1`)

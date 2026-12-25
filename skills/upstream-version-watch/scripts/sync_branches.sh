@@ -176,14 +176,14 @@ ROOT_RELOCATION_REPLACEMENTS=(
     policies/runtime/evidence_publisher.sh
     policies/runtime/harness_verify.sh
     skills/hint-publisher/scripts/hint.sh
-    skills/terraforming_node/scripts/host_safety/host/vllm-drop-caches.sh
+    skills/terraforming_node/rust/src/bin/vllm_drop_caches.rs
     skills/terraforming_node/scripts/host_safety/install_host_safety.sh
     skills/terraforming_node/scripts/host_safety/mem_watchdog.sh
     policies/runtime/policy_registry.sh
     skills/terraforming_node/rust-main/src/provider_claude_code.rs
     skills/upstream-version-watch/scripts/smoke_clone.sh
     skills/upstream-version-watch/scripts/sync_branches.sh
-    skills/terraforming_node/scripts/host_safety/systemd/easy-vllm-memwatch.service
+    skills/terraforming_node/rust/src/hostsafety/units.rs
     skills/hint-publisher/templates/hint-branch-README.md
 )
 #   두 hint 행의 후계는 발행기의 단일 진입 `hint.sh` 와 hint 브랜치 안내문 틀이다. tombstone(옛 루트 경로)은 그대로다.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# `check_sub_hint_equip.py` through the node-local Rust executable (`terraforming_node/rust`, binary `check_sub_hint_equip`). Same command line, exit
+# `check_sub_hint_equip` through the node-local Rust executable (`terraforming_node/rust`, binary `check_sub_hint_equip`). Same command line, exit
 # codes, text and files as the original. Installation and build are explicit operations (`build_rust_packages.sh`); a missing
 # or non-executable binary is an explicit error (127 if missing, 126 if unusable, with build guidance) before anything else happens. There is no Python
 # route and no silent start of another program.
@@ -23,6 +23,6 @@ if [ "$magic" != $'\177ELF' ]; then
   printf '[check_sub_hint_equip] ERROR Rust 실행파일이 ELF 가 아니다: %s\n' "$BIN" >&2
   exit 126
 fi
-# `__file__` of the program this one stands for (its location, never user intent): the sibling `check_sub_hint_equip.py` path.
+# Canonical owner path exported for checkout-root resolution (never user intent): `check_sub_hint_equip.sh`.
 export TERRAFORMING_OWNER_PATH="$SDIR/check_sub_hint_equip.sh"
 exec "$BIN" "$@"

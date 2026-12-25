@@ -54,14 +54,14 @@ pub const LOCAL_REPLACEMENTS: [&str; 17] = [
     "policies/runtime/evidence_publisher.sh",
     "policies/runtime/harness_verify.sh",
     "skills/hint-publisher/scripts/hint.sh",
-    "skills/terraforming_node/scripts/host_safety/host/vllm-drop-caches.sh",
+    "skills/terraforming_node/rust/src/bin/vllm_drop_caches.rs",
     "skills/terraforming_node/scripts/host_safety/install_host_safety.sh",
     "skills/terraforming_node/scripts/host_safety/mem_watchdog.sh",
     "policies/runtime/policy_registry.sh",
     "skills/terraforming_node/rust-main/src/provider_claude_code.rs",
     "skills/upstream-version-watch/scripts/smoke_clone.sh",
     "skills/upstream-version-watch/scripts/sync_branches.sh",
-    "skills/terraforming_node/scripts/host_safety/systemd/easy-vllm-memwatch.service",
+    "skills/terraforming_node/rust/src/hostsafety/units.rs",
     "skills/hint-publisher/templates/hint-branch-README.md",
 ];
 pub const SUB_TOMBSTONES: [&str; 9] = [

@@ -1,6 +1,6 @@
 #!/bin/bash
 # The `selftest_campaign_lifecycle` suite through its node-local Rust executable (`terraforming_node/rust-main`, binary `selftest_campaign_lifecycle`; the
-# port of `selftest_campaign_lifecycle.py`, plan_26111615). Offline fixtures only. Installation and build are explicit operations
+# Rust selftest). Offline fixtures only. Installation and build are explicit operations
 # (`build_rust_packages.sh`); a missing or non-executable binary is an explicit error (127 if missing, 126 if unusable, with build guidance). There is no
 # Python route.
 set -euo pipefail
