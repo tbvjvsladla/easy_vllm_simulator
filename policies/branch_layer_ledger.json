@@ -94,6 +94,107 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612252145-single-to-multi-readme-overhaul",
+      "utc": "2026-12-25T12:45:00Z",
+      "departure": "single-node",
+      "departure_commit": "c745030531d91fd5e9e643a5b60236e9c38a6155",
+      "approved_by": "user (approved task evllm-readme-kami-261225213000)",
+      "approved_utc": "2026-12-25T12:27:00Z",
+      "_reach": "multi-node vs single-node@c745030531d9 공통층 동기화 (README.md 전면 개정 및 Kami-Ko SVG 9종 교체)",
+      "classification": [
+        {
+          "file": "README.md",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/adversarial-benchmark-gate.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/benchmark-verdict.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/build-track-judge.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/campaign-chain.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/campaign-long-e2e.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/hint-tokenomics-flow.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/outer-inner-harness.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/recipe-explorer-loop.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/recipe-explorer-patterns.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/skill-ecosystem.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/skill-pipeline.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/terraforming-node.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/upstream-build-track.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/wiki-desk-recursive-loop.svg",
+          "verdict": "common_promote",
+          "reason": "양 브랜치 공통 GitHub README.md 및 Kami-Ko 시각화 SVG 자산 동기화",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
