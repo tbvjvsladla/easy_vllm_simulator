@@ -10,7 +10,7 @@
 ## 태그 고르기
 
 ```bash
-git ls-remote --tags https://github.com/tbvjvsladla/easy_vllm_simulator.git 'refs/tags/hint/*'
+git ls-remote --tags https://github.com/<owner>/easy_vllm_simulator.git 'refs/tags/hint/*'
 ```
 
 코드 브랜치의 `HINTS.md` 목록에서는 태그별 결과도 볼 수 있습니다.
@@ -23,7 +23,7 @@ bash skills/hint-publisher/scripts/hint.sh match --vllm <버전> --model <모델
 ## 태그 받기
 
 ```bash
-git clone --depth 1 --branch '<태그>' https://github.com/tbvjvsladla/easy_vllm_simulator.git <폴더>
+git clone --depth 1 --branch '<태그>' https://github.com/<owner>/easy_vllm_simulator.git <폴더>
 ```
 
 `detached HEAD`라는 말이 나와도 정상입니다. git이 없으면 GitHub의 태그 목록에서 `Source code (zip)`을 받으세요(폴더가 한 겹 더 있습니다).

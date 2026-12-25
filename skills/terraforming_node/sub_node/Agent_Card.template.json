@@ -11,7 +11,7 @@
   ],
   "provider": {
     "organization": "easy-vllm (self-hosted, closed network)",
-    "url": "https://github.com/tbvjvsladla/easy_vllm"
+    "url": "https://github.com/<owner>/easy_vllm"
   },
   "version": "2.0.0",
   "documentationUrl": "rules/comms.md",
