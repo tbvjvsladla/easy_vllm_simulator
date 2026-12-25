@@ -48,6 +48,35 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612252026-single-to-multi-pii-anonymize",
+      "utc": "2026-12-25T11:26:00Z",
+      "departure": "single-node",
+      "departure_commit": "db0e68334552bcf9a674a1a917c326cadc8dfc5b",
+      "approved_by": "user (approved plan evllm-harness-diet-261225160615 HITL h2)",
+      "approved_utc": "2026-12-25T11:25:00Z",
+      "_reach": "multi-node vs single-node@db0e68334552 공통층 동기화 (c6 PII 4건 익명화)",
+      "classification": [
+        {
+          "file": "skills/adversarial-benchmark/scripts/lite_bench.sh",
+          "verdict": "common_promote",
+          "reason": "운영자 계정명 주석 익명화(tripwire 5 PII 정합)",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/hint-publisher/templates/hint-branch-README.md",
+          "verdict": "common_promote",
+          "reason": "공개 템플릿 원격 URL 소유자 플레이스홀더화(tripwire 5 PII 정합)",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/sub_node/Agent_Card.template.json",
+          "verdict": "common_promote",
+          "reason": "서브 AgentCard 템플릿 원격 URL 소유자 플레이스홀더화(tripwire 5 PII 정합)",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
