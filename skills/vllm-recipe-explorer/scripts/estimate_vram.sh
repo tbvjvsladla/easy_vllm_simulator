@@ -7,7 +7,7 @@ SDIR="$(cd "$SCRIPT_DIR" && pwd -P)"
 if [ "${EASY_VLLM_RECIPE_RUNTIME_ROOT+set}" = set ]; then
   runtime_root="$EASY_VLLM_RECIPE_RUNTIME_ROOT"
   if [ -z "$runtime_root" ]; then
-    printf '[estimate_vram] ERROR explicit upstream runtime root is empty\n' >&2
+    printf '[estimate_vram] ERROR explicit recipe runtime root is empty\n' >&2
     exit 2
   fi
 else

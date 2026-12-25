@@ -252,20 +252,20 @@ adversarial-benchmark	status	status	proposed	제안됨(사람 승인 전)	fixed	
 adversarial-benchmark	status	status	blocked	scan_node: 성능 미검증 등으로 차단(W10)	fixed	-	skills/adversarial-benchmark/rust/src/scan_node_cli.rs:1043	-
 adversarial-benchmark	status	status	returned	manifest_contract_bridge 답: 정상 반환	retired	-	skills/adversarial-benchmark/rust/checks/contract_checks_campaign.rs:678	-
 adversarial-benchmark	status	status	raised	manifest_contract_bridge 답: 오류로 끝남	retired	-	skills/adversarial-benchmark/rust/checks/contract_checks_campaign.rs:660	-
-adversarial-benchmark	status	status	unsupported	manifest_contract_bridge 답: 지원하지 않는 요청	retired	-	skills/adversarial-benchmark/rust/src/manifest_contract_bridge.rs:86	-
+adversarial-benchmark	status	status	unsupported	manifest_contract_bridge 답: 지원하지 않는 요청	retired	-	skills/adversarial-benchmark/rust/src/manifest_contract.rs:256	-
 adversarial-benchmark	status	status	safe	envelope 표준: 안전 구간	fixed	-	skills/adversarial-benchmark/rust/src/bench_shell/envelope.rs:75	-
 adversarial-benchmark	status	status	unreadable	읽을 수 없음	fixed	-	skills/adversarial-benchmark/rust/src/bench_shell/broad.rs:577	-
 adversarial-benchmark	status	status	verified	출처 검증됨(provenance-status)	fixed	-	skills/adversarial-benchmark/rust/checks/contract_checks.rs:1395	-
 adversarial-benchmark	status	sweep_status	complete	sweep map 완성	fixed	-	skills/adversarial-benchmark/rust/src/reporting_selftest.rs:100	-
 adversarial-benchmark	status	sweep_status	incomplete	sweep map 미완(숨기지 않고 표시)	fixed	-	skills/adversarial-benchmark/rust/checks/reporting_stream_cases.rs:68	-
 # ── 판정·상태값: hint-publisher · hints
-hint-publisher	verdict	verdict	PASS	측정·카탈로그 판정 통과(hint 페이로드 measurement.verdict 포함)	fixed	-	skills/hint-publisher/rust/src/catalog.rs:1185;rust/runtime-support/contract/consumers.md「A2A 와이어 형식」턴제 릴레이	-
-hint-publisher	verdict	verdict	REFUTE	루브릭 미달 반증(표시만)	fixed	-	skills/hint-publisher/rust/src/catalog.rs:1184	-
-hint-publisher	verdict	verdict	OBSERVATION-ONLY	관측만(판정 보류 NEEDS_RUBRIC 이 바뀐 이름)	fixed	-	skills/hint-publisher/rust/src/catalog.rs:1186	-
+hint-publisher	verdict	verdict	PASS	측정·카탈로그 판정 통과(hint 페이로드 measurement.verdict 포함)	fixed	-	skills/hint-publisher/rust/src/catalog.rs:148;rust/runtime-support/contract/consumers.md「A2A 와이어 형식」턴제 릴레이	-
+hint-publisher	verdict	verdict	REFUTE	루브릭 미달 반증(표시만)	fixed	-	skills/hint-publisher/rust/src/catalog.rs:148	-
+hint-publisher	verdict	verdict	OBSERVATION-ONLY	관측만(판정 보류 NEEDS_RUBRIC 이 바뀐 이름)	fixed	-	skills/hint-publisher/rust/src/catalog.rs:148	-
 hint-publisher	status	benchmark_mode	full	인증서 등급: full	fixed	-	schemas/work-manifest.schema.json	-
-hint-publisher	status	status	pushed	태그 push 함	fixed	-	skills/hint-publisher/rust/src/tag.rs:1619	-
-hint-publisher	status	status	dry-run	태그 push 시험 실행	fixed	-	skills/hint-publisher/rust/src/tag.rs:1607	-
-hint-publisher	status	status	already-on-remote	태그가 이미 원격에 있음	fixed	-	skills/hint-publisher/rust/src/tag.rs:1590	-
+hint-publisher	status	status	pushed	태그 push 함	fixed	-	skills/hint-publisher/rust/src/tag.rs:189	-
+hint-publisher	status	status	dry-run	태그 push 시험 실행	fixed	-	skills/hint-publisher/rust/src/cli.rs:45	-
+hint-publisher	status	status	already-on-remote	태그가 이미 원격에 있음	fixed	-	skills/hint-publisher/rust/src/tag.rs:163	-
 hints	verdict	verdict	PASS	카탈로그 셀 판정 통과	fixed	-	hints/index.json:1254	-
 hints	verdict	verdict	REFUTE	카탈로그 셀 판정 반증	fixed	-	hints/index.json:1363	-
 hints	verdict	verdict	—	카탈로그 셀 판정 없음(측정 판정이 없는 셀)	fixed	-	hints/index.json:23	-

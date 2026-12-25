@@ -8,9 +8,9 @@ set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
 SDIR="$(cd "$SDIR_RAW" && pwd -P)"
-# A Sub carries this launcher at runtime/node_blackbox/ (render_sub_env); its executables are those of the delivered
-# terraforming crate built on the Sub (build_rust_packages.sh) — the same place as on the main node.
-case "$SDIR" in */runtime/node_blackbox) BB_RUST="$SDIR/../../skills/terraforming_node/rust-main/target/release"; BB_BUILD="$SDIR/../../skills/terraforming_node/scripts/build_rust_packages.sh" ;; *) BB_RUST="$SDIR/../../rust-main/target/release"; BB_BUILD="$SDIR/../build_rust_packages.sh" ;; esac
+# Main-only launcher (`terraforming_node/rust-main`, never delivered to a Sub).
+BB_RUST="$SDIR/../../rust-main/target/release"
+BB_BUILD="$SDIR/../build_rust_packages.sh"
 BIN="${TERRAFORMING_BIN_DIR:-$BB_RUST}/publish_install_request"
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[publish_install_request] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2

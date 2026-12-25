@@ -1,5 +1,5 @@
-//! The downgrade-vocabulary owner `adversarial-benchmark` `classify_cell` (Rust), reached exactly as the original's
-//! `classify_cell_native.py` transport reaches it: `bash classify_cell_api.sh constants` and one `evaluate-jsonl`
+//! The downgrade-vocabulary owner `adversarial-benchmark` `classify_cell` (Rust), reached via the native
+//! launcher transport: `bash classify_cell_api.sh constants` and one `evaluate-jsonl`
 //! request per call. No rule of the owner is copied here.
 
 use crate::json::{dict, dumps_ascii, get_str, obj, s, text, V};
@@ -8,8 +8,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-pub const NATIVE_REL: &str = "skills/adversarial-benchmark/scripts/classify_cell_native.py";
-const LAUNCHER_REL: &str = "skills/adversarial-benchmark/scripts/classify_cell_api.sh";
+pub const LAUNCHER_REL: &str = "skills/adversarial-benchmark/scripts/classify_cell_api.sh";
 
 fn run(repo: &Path, argv: &[&str], payload: Option<&str>) -> Result<String, String> {
     let mut cmd = Command::new("bash");
@@ -45,7 +44,7 @@ pub struct Owner {
     repo: std::path::PathBuf,
 }
 
-/// Loads the owner (the original's import of `classify_cell_native.py`, which reads the constants at import).
+/// Loads the owner constants through `classify_cell_api.sh`.
 pub fn load(repo: &Path) -> Result<Owner, String> {
     let raw = run(repo, &["constants"], None)?;
     let doc = serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string())?;

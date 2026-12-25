@@ -1398,13 +1398,7 @@
       "caller": "rust/policy-publisher/src/classify.rs",
       "callee": "adversarial-benchmark/scripts/classify_cell_api.sh",
       "phase": "runtime_operational",
-      "reason": "강등 어휘(DOWNGRADE_REASONS·bench_mode)의 단일 소유자에서 늦게 적재 — 적재 실패는 fail-closed — plan_26111615 Rust 이식: 같은 간선을 adversarial-benchmark/scripts/classify_cell_api.sh 가 잇는다(원본 adversarial-benchmark/scripts/classify_cell_native.py)"
-    },
-    {
-      "caller": "rust/policy-publisher/src/classify.rs",
-      "callee": "adversarial-benchmark/scripts/classify_cell_native.py",
-      "phase": "runtime_operational",
-      "reason": "강등 어휘(DOWNGRADE_REASONS·bench_mode)의 단일 소유자에서 늦게 적재 — 적재 실패는 fail-closed"
+      "reason": "강등 어휘(DOWNGRADE_REASONS·bench_mode)의 단일 소유자에서 늦게 적재 — 적재 실패는 fail-closed — plan_26111615 Rust 이식: 같은 간선을 adversarial-benchmark/scripts/classify_cell_api.sh 가 잇는다"
     },
     {
       "caller": "rust/policy-publisher/src/publisher.rs",

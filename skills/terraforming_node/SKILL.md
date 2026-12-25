@@ -219,7 +219,8 @@ ib_write_bw 오케스트레이션 · 호스트 안전체계 Y/N 설명·승인(�
 | `scripts/node_blackbox/adversarial_stress.py` | §2.6 | — | 퇴역 경로. 현행 진입점은 `scripts/node_blackbox/adversarial_stress.sh`다. |
 | `scripts/node_blackbox/node_identity.sh` | §2.7.6 | ✓ | node_id 해소(실패하면 죽는다 · `bb_host identity` 런처, `--resolve --repo --node-id`) |
 | `scripts/node_blackbox/`(런타임: `blackbox_session.sh` · `budget_renew_loop.sh` · `blackbox_eta.sh` · `regen_envelope.sh` · `blackbox_thermal.sh` · `mem_watchdog_eta.sh`(`blackbox_watchdog mem`) · `thermal_watchdog.sh`(`blackbox_watchdog thermal`) · `agent_guard.sh`, `.sh` 는 Rust 실행파일 런처, 워치독 런처는 `exec -a` 로 프로세스 argv 에 자기 이름을 남긴다) | §2.6 | ✓ | `references/blackbox/host_safety.md` |
-| `scripts/node_blackbox/`(설치: `install_node_blackbox.sh` · `verify_node_blackbox.sh` · `purge_host_safety.sh`, `bb_host install`·`verify`·`purge` 런처, 본체 `rust/src/hostsafety/` · `publish_install_request.sh`) | §2.6 · §2.6.1 | ✓ | HITL sudo |
+| `scripts/node_blackbox/`(설치: `install_node_blackbox.sh` · `verify_node_blackbox.sh` · `purge_host_safety.sh`, `bb_host install`·`verify`·`purge` 런처, 본체 `rust/src/hostsafety/`) | §2.6 · §2.6.1 | ✓ | HITL sudo |
+| `scripts/node_blackbox/publish_install_request.sh` | §2.6.1 | — | 메인 전용(`rust-main`, `publish_install_request` 런처) · HITL sudo 설치 요청서 발행 |
 | `skills/terraforming_node/scripts/host_safety/` | §2.6 | ✓ | 협역 워치독 `mem_watchdog.sh`(`mem_watchdog` 실행파일의 런처) · 호스트 안전 설치자 `install_host_safety.sh`(`bb_host host-safety` 런처, memwatch 상시 유닛·drop-caches+sudoers·earlyoom·SBSA 하드웨어 워치독) |
 
 - 배달 크레이트가 읽는 저장소 입력은 손 목록이 아니라 **소스에서 파생**한다(plan_26120905 X2). 읽는 자리가 `RepoInput::runtime`(배달) 또는 `RepoInput::main_only`(메인 단독)로 선언하고, 렌더가 배달 크레이트를 토큰 스캔해 선언·`include_str!` 대상을 배달 집합에 넣는다. 선언 없이 서브 트리에 없는 추적 경로 리터럴을 쓰면 렌더가 침묵 누락으로 fail-closed 한다(허용목록 ✗ · 메인 전용 코드는 `plane = "main"` 크레이트로 옮긴다).
