@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="720" viewBox="0 0 1480 720" role="img" aria-labelledby="noa-t noa-d">
+  <title id="noa-t">노드 오케스트레이터 A2A 통신 아키텍처 — 메인 오케스트레이터, 3평면 채널, 서브 원격 워커</title>
+  <desc id="noa-d">메인노드(terraforming-main)의 relay.sh, agent_control.sh, ProviderAdapter·ProviderCapabilities·ProviderRegistry 3종 어댑터(claude_code, codex_cli, agy), 통합 Transport(SSH_HARDENING, flock, setsid 워치독)가 제어면(SSH)·회수면(구조화 관측과 문서)·고속 데이터면(RDMA)으로 서브노드(terraforming-runtime)의 워커 권한 평면, 방향성 permission_drift, space_gate, bootstrap_canary 및 Ray 분산 서빙과 통신하는 구조를 나타낸다.</desc>
+  <rect width="1480" height="720" rx="22" fill="#f5f4ed"/>
+  <g font-family="Pretendard, sans-serif" fill="#141413">
+    <!-- Header -->
+    <text x="48" y="48" font-size="16" font-weight="600" fill="#6b6a64">TERRAFORMING_NODE · A2A NODE ORCHESTRATOR</text>
+    <text x="48" y="88" font-size="28" font-weight="700" fill="#141413">메인 ↔ 서브 노드 오케스트레이터 A2A 통신 · 어댑터 · 권한 경계</text>
+
+    <!-- Left Panel: Main Node (Orchestrator) -->
+    <rect x="48" y="114" width="474" height="476" rx="16" fill="#faf9f5" stroke="#1b365d" stroke-width="1.8"/>
+    <rect x="68" y="132" width="212" height="32" rx="7" fill="#1b365d"/>
+    <text x="174" y="154" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">메인노드 · 오케스트레이터</text>
+    <text x="292" y="154" font-size="16" font-weight="600" fill="#504e49" font-family="D2Coding, monospace">terraforming-main</text>
+
+    <!-- M1: Relay & Ladder -->
+    <rect x="68" y="178" width="434" height="90" rx="12" fill="#eef2f6" stroke="#1b365d" stroke-width="1.6"/>
+    <text x="86" y="206" font-size="17" font-weight="700" fill="#1b365d">① 릴레이 · 러너 사다리</text>
+    <text x="86" y="232" font-size="16" fill="#141413" font-family="D2Coding, monospace">relay.sh → agent_control.sh</text>
+    <text x="86" y="256" font-size="16" fill="#3d3d3a">세션 리볼버 · classify_runner_failure 회전</text>
+
+    <!-- Arrow M1 -> M2 -->
+    <line x1="285" y1="268" x2="285" y2="290" stroke="#1b365d" stroke-width="2.2"/>
+    <path d="M279 283l6 7 6-7" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- M2: Provider Abstraction & 3 Adapters -->
+    <rect x="68" y="292" width="434" height="146" rx="12" fill="#faf9f5" stroke="#3b5d85" stroke-width="1.6"/>
+    <text x="86" y="320" font-size="17" font-weight="700" fill="#1b365d">② 추상화 계층 · 3종 어댑터</text>
+    <text x="86" y="346" font-size="16" fill="#3d3d3a">ProviderAdapter · Capabilities · Registry</text>
+    <rect x="86" y="360" width="128" height="34" rx="8" fill="#eef2f6" stroke="#1b365d" stroke-width="1.2"/>
+    <text x="150" y="383" font-size="16" font-weight="700" text-anchor="middle" fill="#1b365d" font-family="D2Coding, monospace">claude_code</text>
+    <rect x="221" y="360" width="128" height="34" rx="8" fill="#eef2f6" stroke="#1b365d" stroke-width="1.2"/>
+    <text x="285" y="383" font-size="16" font-weight="700" text-anchor="middle" fill="#1b365d" font-family="D2Coding, monospace">codex_cli</text>
+    <rect x="356" y="360" width="128" height="34" rx="8" fill="#eef2f6" stroke="#1b365d" stroke-width="1.2"/>
+    <text x="420" y="383" font-size="16" font-weight="700" text-anchor="middle" fill="#1b365d" font-family="D2Coding, monospace">agy</text>
+    <text x="86" y="422" font-size="16" fill="#504e49">HTTP 429·인증·rc 127만 회전 (rc 255/미지 ✗)</text>
+
+    <!-- Arrow M2 -> M3 -->
+    <line x1="285" y1="438" x2="285" y2="460" stroke="#1b365d" stroke-width="2.2"/>
+    <path d="M279 453l6 7 6-7" fill="none" stroke="#1b365d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- M3: Unified Transport -->
+    <rect x="68" y="462" width="434" height="108" rx="12" fill="#1e1e1e"/>
+    <text x="86" y="490" font-size="16" font-weight="700" fill="#9cdcfe" font-family="D2Coding, monospace">③ 통합 Transport (transport.rs)</text>
+    <text x="86" y="518" font-size="16" fill="#d4d4d4" font-family="D2Coding, monospace">SSH_HARDENING · flock(rc 75) · setsid</text>
+    <text x="86" y="546" font-size="16" fill="#d4d4d4" font-family="D2Coding, monospace">Framed | Passthrough | ClaudeLegacy</text>
+
+    <!-- Center Column: 3 Communication Planes -->
+    <!-- Plane 1: Control Plane (SSH, Main -> Sub) -->
+    <line x1="522" y1="196" x2="552" y2="196" stroke="#1b365d" stroke-width="2.6"/>
+    <path d="M545 190l7 6-7 6" fill="none" stroke="#1b365d" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="556" y="128" width="368" height="136" rx="12" fill="#eef2f6" stroke="#1b365d" stroke-width="1.8"/>
+    <text x="576" y="158" font-size="17" font-weight="700" fill="#1b365d">① 제어면 (SSH · 하향 위임)</text>
+    <text x="576" y="188" font-size="16" fill="#141413">· A2A 위임 키 검증 · 원격 deadline 회수</text>
+    <text x="576" y="216" font-size="16" fill="#3d3d3a">· <tspan font-family="D2Coding, monospace">sync_to_sub.sh</tspan> 오버레이 배달</text>
+    <text x="576" y="244" font-size="16" fill="#504e49">· <tspan font-family="D2Coding, monospace">rust/</tspan>만 배달 (<tspan font-family="D2Coding, monospace">rust-main/</tspan> 미전송)</text>
+    <line x1="924" y1="196" x2="954" y2="196" stroke="#1b365d" stroke-width="2.6"/>
+    <path d="M947 190l7 6-7 6" fill="none" stroke="#1b365d" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Plane 2: Retrieval Plane (Docs & Structured Observation, Sub -> Main) -->
+    <line x1="958" y1="354" x2="928" y2="354" stroke="#504e49" stroke-width="2.4" stroke-dasharray="6 4"/>
+    <path d="M935 348l-7 6 7 6" fill="none" stroke="#504e49" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="556" y="284" width="368" height="140" rx="12" fill="#faf9f5" stroke="#504e49" stroke-width="1.8" stroke-dasharray="6 4"/>
+    <text x="576" y="314" font-size="17" font-weight="700" fill="#504e49">② 회수면 (문서 · 구조화 관측)</text>
+    <text x="576" y="344" font-size="16" fill="#141413">· <tspan font-family="D2Coding, monospace">NormalizedObservation</tspan> 정규화</text>
+    <text x="576" y="372" font-size="16" fill="#3d3d3a">· <tspan font-family="D2Coding, monospace">stream-json · jsonl · pure-bash</tspan></text>
+    <text x="576" y="400" font-size="16" fill="#504e49">· <tspan font-family="D2Coding, monospace">tasks/&lt;id&gt;.json · docs/</tspan> 상향만</text>
+    <line x1="556" y1="354" x2="526" y2="354" stroke="#504e49" stroke-width="2.4" stroke-dasharray="6 4"/>
+    <path d="M533 348l-7 6 7 6" fill="none" stroke="#504e49" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Plane 3: High-Speed Data Plane (RDMA, Bidirectional) -->
+    <line x1="526" y1="510" x2="552" y2="510" stroke="#2c5e4f" stroke-width="3.2"/>
+    <path d="M533 504l-7 6 7 6" fill="none" stroke="#2c5e4f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M545 504l7 6-7 6" fill="none" stroke="#2c5e4f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="556" y="444" width="368" height="132" rx="12" fill="#faf9f5" stroke="#2c5e4f" stroke-width="2.0"/>
+    <text x="576" y="474" font-size="17" font-weight="700" fill="#2c5e4f">③ 고속 데이터면 (RDMA · NCCL)</text>
+    <text x="576" y="504" font-size="16" fill="#141413">· RoCE v2 · IB · GPUDirect RDMA</text>
+    <text x="576" y="532" font-size="16" fill="#3d3d3a">· 물리→PCIe→Link→RoCE→GDR→NCCL</text>
+    <text x="576" y="560" font-size="16" font-weight="600" fill="#9a4b35">· 대역 미달 시 fail-closed 즉시 중단</text>
+    <line x1="928" y1="510" x2="954" y2="510" stroke="#2c5e4f" stroke-width="3.2"/>
+    <path d="M935 504l-7 6 7 6" fill="none" stroke="#2c5e4f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M947 504l7 6-7 6" fill="none" stroke="#2c5e4f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Right Panel: Sub Node (Remote Worker) -->
+    <rect x="958" y="114" width="474" height="476" rx="16" fill="#faf9f5" stroke="#3b5d85" stroke-width="1.8"/>
+    <rect x="978" y="132" width="188" height="32" rx="7" fill="#3b5d85"/>
+    <text x="1072" y="154" font-size="16" font-weight="700" text-anchor="middle" fill="#faf9f5">서브노드 · 원격 워커</text>
+    <text x="1178" y="154" font-size="16" font-weight="600" fill="#504e49" font-family="D2Coding, monospace">terraforming-runtime</text>
+
+    <!-- S1: Worker Permission Plane -->
+    <rect x="978" y="178" width="434" height="126" rx="12" fill="#eef2f6" stroke="#3b5d85" stroke-width="1.6"/>
+    <text x="996" y="206" font-size="17" font-weight="700" fill="#1b365d">① 워커 권한 평면 (사람 설치 전용)</text>
+    <text x="996" y="234" font-size="16" fill="#141413" font-family="D2Coding, monospace">.claude/settings.local.json</text>
+    <text x="996" y="260" font-size="16" fill="#141413" font-family="D2Coding, monospace">.codex/{config.toml,rules/sub.rules}</text>
+    <text x="996" y="286" font-size="16" fill="#141413" font-family="D2Coding, monospace">.agents/agy-settings.local.json</text>
+
+    <!-- Arrow S1 -> S2 -->
+    <line x1="1195" y1="304" x2="1195" y2="326" stroke="#3b5d85" stroke-width="2.2"/>
+    <path d="M1189 319l6 7 6-7" fill="none" stroke="#3b5d85" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- S2: Directional Drift & Runtime Guards -->
+    <rect x="978" y="328" width="434" height="124" rx="12" fill="#faf9f5" stroke="#8a6320" stroke-width="1.6"/>
+    <text x="996" y="356" font-size="17" font-weight="700" fill="#8a6320">② 방향성 드리프트 · 실행 경계</text>
+    <text x="996" y="384" font-size="16" fill="#141413">· <tspan font-family="D2Coding, monospace">compare_claude · codex · agy</tspan></text>
+    <text x="996" y="410" font-size="16" fill="#3d3d3a">· <tspan font-family="D2Coding, monospace">wider &gt; differs &gt; narrower &gt; match</tspan></text>
+    <text x="996" y="436" font-size="16" fill="#504e49">· <tspan font-family="D2Coding, monospace">space_gate · scoped_rm · isolated_agy</tspan></text>
+
+    <!-- Arrow S2 -> S3 -->
+    <line x1="1195" y1="452" x2="1195" y2="474" stroke="#2c5e4f" stroke-width="2.2"/>
+    <path d="M1189 467l6 7 6-7" fill="none" stroke="#2c5e4f" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- S3: Canary & Distributed Serving -->
+    <rect x="978" y="476" width="434" height="94" rx="12" fill="#faf9f5" stroke="#2c5e4f" stroke-width="1.6"/>
+    <text x="996" y="504" font-size="17" font-weight="700" fill="#2c5e4f">③ 카나리 검증 · 자율 서빙</text>
+    <text x="996" y="532" font-size="16" fill="#141413">· <tspan font-family="D2Coding, monospace">bootstrap_canary</tspan> (3종 로컬 + SSH 왕복)</text>
+    <text x="996" y="556" font-size="16" fill="#3d3d3a">· Ray worker 분산 서빙 · 로컬 Git 전용</text>
+
+    <!-- Bottom Invariant Strip -->
+    <rect x="48" y="608" width="1384" height="84" rx="14" fill="#faf9f5" stroke="#d8d6cd" stroke-width="1.4"/>
+    <text x="72" y="640" font-size="16" fill="#141413"><tspan font-weight="700" fill="#1b365d">불변식 ① 런타임 경계:</tspan> 오프라인 Rust ELF 단일 실행(zero-Python · zero-jq) — <tspan font-family="D2Coding, monospace">terraforming-main</tspan>(메인)과 <tspan font-family="D2Coding, monospace">terraforming-runtime</tspan>(서브) 물리 분리</text>
+    <text x="72" y="672" font-size="16" fill="#141413"><tspan font-weight="700" fill="#9a4b35">불변식 ② Fail-Closed:</tspan> <tspan font-family="D2Coding, monospace">wider/differs</tspan> 드리프트 · 대역 미달 · lock 충돌(<tspan font-family="D2Coding, monospace">rc 75</tspan>) 즉시 차단 — 무단 스캔 · 코드 회수 · 자가권한확장 금지</text>
+  </g>
+</svg>

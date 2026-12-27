@@ -149,13 +149,32 @@ HW 스캔은 반드시 사용자의 HITL(Human-In-The-Loop) 승인을 거쳐 수
 
 ### 1-3. 멀티노드 A2A 하네스 — 제어면 · 회수면 · 고속 데이터면
 
-멀티노드 분산 환경에서는 `terraforming_node`가 **행동 규정**, **환경·인터페이스**, **안전 불변식** 세 층의 상위 하네스를 기동합니다. 메인노드(오케스트레이터)와 서브노드(원격 워커)는 [A2A(Agent2Agent)](https://a2a-protocol.org/latest/specification/) 구조를 본떠 SSH로 제어 명령을 전달하고 워커가 자율 수행한 결과를 문서로 회수합니다.
+멀티노드 분산 환경에서는 `terraforming_node`가 **행동 규정**, **환경·인터페이스**, **안전 불변식** 세 층의 상위 하네스를 기동합니다. 메인노드(오케스트레이터)와 서브노드(원격 워커)는 [A2A(Agent2Agent)](https://a2a-protocol.org/latest/specification/) 구조를 본떠 SSH로 제어 명령을 전달하고 워커가 자율 수행한 결과를 구조화 관측과 문서로 회수합니다.
+
+<img src="./assets/node-orchestrator-a2a.svg" alt="노드 오케스트레이터 A2A 통신 아키텍처 — 메인노드(terraforming-main)의 relay.sh, agent_control.sh, ProviderAdapter·ProviderCapabilities·ProviderRegistry 3종 어댑터(claude_code, codex_cli, agy), 통합 Transport(SSH_HARDENING, flock, setsid 워치독)가 제어면(SSH)·회수면(NormalizedObservation과 문서)·고속 데이터면(RDMA)으로 서브노드(terraforming-runtime)의 워커 권한 평면, 방향성 permission_drift, space_gate, bootstrap_canary 및 Ray 분산 서빙과 통신하는 구조" width="100%">
 
 | 하네스 계층 | 멀티노드 구성 요소 |
 |---|---|
 | **행동 규정** | 서브 페르소나(`CLAUDE.md`/`AGENTS.md`)는 얇게 유지 — *무엇을 만들지*만 전달하고 *어떻게 만들지*는 워커 자율에 맡김 |
 | **환경·인터페이스** | `manifest.yaml`의 `nodes[]`·`interconnect`, 서브 워크스페이스 렌더·배달(`sync_to_sub.sh`), 능력카드, `tasks/<id>.json`("파일=세션"), 문서 기반 상향 회수 |
-| **안전 불변식** | A2A 위임 키 검증, 성능 게이트 fail-closed, 동질성 하드블록, 스코프드 권한, 무단 스캔·코드 회수 금지, 경로 자동 신설 금지 |
+| **안전 불변식** | A2A 위임 키 검증, 성능 게이트 fail-closed, 동질성 하드블록, 스코프드 권한·방향성 드리프트 차단, 무단 스캔·코드 회수 금지, 경로 자동 신설 금지 |
+
+#### 노드 오케스트레이터 통신 계층 (어댑터 · 통합 전송 · 구조화 회수)
+
+메인노드의 제어·위임 경로는 `relay.sh` → `agent_control.sh` 단일 진입점에서 **추상화 계층(`ProviderAdapter` · `ProviderCapabilities` · `ProviderRegistry`)** 과 **통합 `Transport`(`transport.rs`)** 를 거쳐 서브노드와 통신합니다. 전체 제어·회수 런타임은 Python과 `jq`에 의존하지 않는 **오프라인 Rust ELF**로 동작합니다.
+
+| 계층 | 담당 모듈 | 동작 방식 및 안전 경계 |
+|---|---|---|
+| **추상화 · 어댑터** | `provider/{mod,common}.rs`, `provider_{claude_code,codex_cli,agy}.rs` | `claude_code`(v1) · `codex_cli`(v2) · `agy`(v2)를 공통 trait과 10개 capability로 통합. 오케스트레이터·릴레이·카나리는 provider 이름 분기 대신 capability와 trait 메서드만 조회 |
+| **러너 사다리 회전** | `relay.sh`, `classify_runner_failure` | HTTP 429·인증 오류·`rc 127`(바이너리 부재) 같은 **실행자 평면 실패**에서만 다음 슬롯으로 회전. `rc 255`(SSH 전송 실패)와 미지 오류·권한 거부는 회전하지 않고 fail-closed 중단 |
+| **통합 Transport** | `transport.rs` | `SSH_HARDENING`(`-F /dev/null`, `BatchMode=yes`, `StrictHostKeyChecking=yes`, 포트/에이전트 포워딩 차단), 비차단 작업공간 락 `flock`(`output/.a2a-worker.lock`, 충돌 시 `rc 75`), `setsid` 원격 데드라인 워치독(`Framed` · `Passthrough` · `ClaudeLegacy`, `SIGTERM` → 유예 → `SIGKILL`) |
+| **구조화 회수** | `NormalizedObservation`, `c22_live_capture.sh` | 각 하네스의 `stream-json`·`jsonl` 원시 이벤트를 공통 도구 실행/거부 이벤트로 정규화하고, C22 실증 캡처도 `jq` 없는 순수 Bash JSON 파서로 수집. 메인으로 회수하는 대상은 `tasks/<id>.json`과 `docs/`로 제한 |
+
+#### 메인·서브 런타임 분리 및 양 노드 권한 드리프트 경계
+
+- **크레이트 물리 분리**: 메인 전용 오케스트레이터(`terraforming-main`, `rust-main/`)와 서브 배달 런타임(`terraforming-runtime`, `rust/`)을 별도 크레이트로 분리합니다. `sync_to_sub.sh` 오버레이 배달은 `rust/`만 서브로 전송하고 `rust-main/`은 내려보내지 않으며, 서브 저장소는 `origin` 원격이 없는 로컬 Git 전용으로 유지합니다.
+- **방향성 권한 드리프트 검증**: 서브 워커의 3종 권한 파일(`.claude/settings.local.json`, `.codex/{config.toml,rules/sub.rules}`, `.agents/agy-settings.local.json`)은 사람이 직접 설치합니다. `harness_permission_probe.sh --permission-drift`가 `compare_claude` · `compare_codex_lines` · `compare_agy`로 스테이징 대비 방향성 드리프트(`wider > differs > narrower > match`)를 판정해 `wider`·`differs`를 fail-closed 차단합니다.
+- **실행 경계와 왕복 카나리**: 서브에서는 `space_gate` PreToolUse 훅과 `scoped_rm` 삭제 단일 출구, 격리 검증용 `isolated_agy`가 파일 변경 경계를 지킵니다. `bootstrap_canary`는 3종 이너 하네스의 로컬 실행과 메인→서브 SSH 왕복 위임이 실제 설정 위에서 성립하는지 실증 확인합니다.
 
 인터커넥트 대역폭이 합격선에 못 미치면 에이전트는 `manifest.yaml`을 생성하지 않고 **fail-closed로 즉시 중단**합니다. 검증되지 않은 분산 링크로 서빙을 강행하다가 야간 OOM으로 노드가 멈추는 사고를 코드 단계에서 차단합니다.
 
