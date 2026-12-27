@@ -213,7 +213,9 @@ Claude Code auto mode 분류기가 `--permission-profile :danger-full-access` �
 
 ## Antigravity CLI 설치와 검증
 
-메인에서는 `space_ledger.sh --render-main-staging`이 `permission_staging/main/`에 Claude 설정과 AGY 파일을 생성하고 Git HEAD의 Codex 설정과 규칙을 복사한다. 서브에서는 메인이 렌더한 `permission_staging/<topology>/`를 사용한다. 사람이 기존 설정과 차이를 검토한 뒤 스테이징의 `agy/agy-settings.local.json`과 `agy/hooks.json`을 각각 `.agents/agy-settings.local.json`과 `.agents/hooks.json`에 설치한다. 기존 훅을 임의로 덮어쓰지 않는다. 두 파일을 대조하고 설치한 훅에서 `space_gate`가 실행되는지 확인한다.
+`agy`는 저장소 로컬 설정을 자동 발견하지 않으므로 대화형 세션은 `bash scripts/e2e.sh agy`(내부적으로 `--settings .agents/agy-settings.local.json` 전달), 비대화 위임은 `--settings .agents/agy-settings.local.json` 명시 인자를 정식 진입점으로 사용한다. 초기 클론의 `scripts/init_harness.sh`와 테라포밍 스테이징 정본(`sub_node/agy-settings.template.json`)은 모두 `agentMode: "accept-edits"`, `toolPermission: "always-proceed"`, `enableTerminalSandbox: false`, `allowNonWorkspaceAccess: true`, `artifactReviewPolicy: "always-proceed"` 및 도메인·파괴적 Git `permissions.deny`(`permissions.ask` 없음)를 동일 스키마로 생성한다.
+
+메인에서는 `space_ledger.sh --render-main-staging`이 `permission_staging/main/`에 Claude 설정과 AGY 파일(서브 전용 local-Git-only 4건만 제외하고 파괴적 Git 및 현재 UID 홈 하네스 경로 보호를 유지)을 생성하고 Git HEAD의 Codex 설정과 규칙을 복사한다. 서브에서는 메인이 렌더한 `permission_staging/<topology>/`를 사용한다. 사람이 기존 설정과 차이를 검토한 뒤 스테이징의 `agy/agy-settings.local.json`과 `agy/hooks.json`을 각각 `.agents/agy-settings.local.json`과 `.agents/hooks.json`에 설치한다. 기존 훅을 임의로 덮어쓰지 않는다. 두 파일을 대조하고 설치한 훅에서 `space_gate`가 실행되는지 확인한다.
 
 `harness_permission_probe.sh --permission-drift --workspace "$PWD" --topology main`으로 메인을 검사한다. 서브에서는 `main`을 현재 토폴로지로 바꾼다. 미설치 파일은 종료 코드가 0이어도 설치 요청으로 남긴다.
 

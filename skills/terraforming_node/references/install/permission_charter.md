@@ -1,12 +1,12 @@
 # 권한 헌장
 
-메인에서 Claude Code의 `allow`·`deny`·`ask` 또는 Codex의 `.rules` 줄을 추가·삭제·수정할 때 적용한다.
+메인에서 Claude Code의 `allow`·`deny`·`ask`, Codex의 `.rules`, 또는 Antigravity CLI(`agy`)의 `agy-settings.template.json` 규칙을 추가·삭제·수정할 때 적용한다.
 설치와 검증 순서는 [하네스 실행환경 §2.5.2](harness_environment.md)를 따른다.
 
 ## 변경 절차
 
 1. 변경 작업마다 최신 공식 문서에서 규칙 문법·우선순위·로드 조건을 확인한다. 확인 시각(UTC), 조회 URL과
-   리다이렉트 목적지, `claude --version`과 `codex --version` 결과를 testlog에 적는다. 이전 조사에
+   리다이렉트 목적지, `claude --version`, `codex --version`, `agy --version` 결과를 testlog에 적는다. 이전 조사에
    의존한 오프라인 작업은 그 조사 시각과 근거를 적는다.
 2. 적용 범위와 대상 정본을 확인한다. allow를 작성하기 전에 managed deny와 겹치는지 대조한다.
    서브의 `SUB_GIT_LOCAL_ONLY.C4`에 닿는 deny 변경은 별도 승인을 받고 진행한다.
@@ -56,6 +56,16 @@ codex-cli 0.172.0이다.
   집행되는지를 묻는다. 공식 문서만으로는 판정할 수 없다. s6에서 실측하고, 집행이 확인되지
   않으면 Codex 증거를 diff 판정으로 남겨 사용자에게 알린다.
   [Rules](https://learn.chatgpt.com/docs/agent-configuration/rules)
+- Antigravity CLI(`agy`)는 2026-12-27T10:30Z 공식 문서 조회 및 `agy 1.6.3`/`1.6.4` 검증 기준이다.
+  - 규칙 우선순위는 `deny > ask > allow`이며, `toolPermission: "always-proceed"`에서도 `deny`는 즉시 차단하고 `ask`는 확인을 요구한다(헤드리스 `-p`에서는 `auto-denied`, 서브에이전트에서는 `Alt+J` 대기 및 60초 타임아웃 위험이 있으므로 저장소 정본에는 `permissions.ask`를 두지 않고 금지선만 `permissions.deny`에 둔다).
+  - `agy`는 저장소 로컬 설정 파일을 자동 발견하지 않고 전역 `~/.gemini/antigravity-cli/settings.json` 또는 세션 전용 `--settings <파일>`만 읽는다(`"$schema"` 등 미등록 최상위 키는 `--settings`에서 거부된다). 따라서 대화형은 `bash scripts/e2e.sh agy`, 비대화 위임은 `--settings .agents/agy-settings.local.json`을 필수 진입점으로 사용한다.
+  - `agentMode: "auto"`는 개인 계정 및 Linux userns 기반 터미널 샌드박스 가능 호스트 전용이며 Workspace/Enterprise 계정이나 비-userns 컨테이너에서는 `default`로 폴백한다. 정본 `sub_node/agy-settings.template.json`과 `scripts/init_harness.sh`는 `agentMode: "accept-edits"`, `toolPermission: "always-proceed"`, `enableTerminalSandbox: false`, `allowNonWorkspaceAccess: true`, `artifactReviewPolicy: "always-proceed"`를 공통 기본으로 두고 외부 쓰기 경계는 `.agents/hooks.json`의 `space_gate` `PreToolUse` 훅과 `permissions.deny`로 집행한다.
+  - `--dangerously-skip-permissions`는 어떤 경로에서도 허용하지 않으며, 전역 `~/.gemini/antigravity-cli/settings.json`은 자동 수정하지 않는다.
+  [Permissions](https://antigravity.google/docs/permissions.md) ·
+  [Settings](https://antigravity.google/docs/settings.md) ·
+  [Sandbox](https://antigravity.google/docs/sandbox.md) ·
+  [CLI reference](https://antigravity.google/docs/cli/reference.md) ·
+  [Headless mode](https://antigravity.google/docs/cli/headless.md)
 
 ## 함께 검토할 고정점
 

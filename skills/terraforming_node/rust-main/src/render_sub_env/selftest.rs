@@ -471,10 +471,26 @@ fn body(ctx: &Ctx) -> Res<bool> {
             let managed_text = String::from_utf8_lossy(&read_bytes(&pj(&o, &format!("{staged}/{STAGED_MANAGED_SETTINGS}")))?).into_owned();
             let gate = managed_text.contains(&agent_runtime_support::serde_json::to_string(&hook_cmd).unwrap_or_default())
                 && strs_at(&managed, &["permissions", "deny"]).contains(&format!("Edit(/{ws}/output/registered_external_spaces.yaml)"));
-            let c = kit && statics && no_marker && no_space && common && no_write && codex_ok && gate;
+            let agy_bytes = read_bytes(&pj(&o, &format!("{staged}/agy/agy-settings.local.json")))?;
+            let agy: Value = agent_runtime_support::serde_json::from_slice(&agy_bytes)
+                .map_err(|e| Fail::Raise(Raised::new("json.decoder.JSONDecodeError", &e.to_string())))?;
+            let agy_dn: Vec<&str> = agy["permissions"]["deny"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let agy_ok = agy.get("agentMode") == Some(&Value::String("accept-edits".into()))
+                && agy.get("toolPermission") == Some(&Value::String("always-proceed".into()))
+                && agy.get("enableTerminalSandbox") == Some(&Value::Bool(false))
+                && agy.get("allowNonWorkspaceAccess") == Some(&Value::Bool(true))
+                && agy.get("artifactReviewPolicy") == Some(&Value::String("always-proceed".into()))
+                && agy["permissions"].get("ask").is_none()
+                && ["command(rm *)", "command(git push --force)", "command(git push *)", "write_file(/etc/*)"]
+                    .iter()
+                    .all(|r| agy_dn.contains(r));
+            let c = kit && statics && no_marker && no_space && common && no_write && codex_ok && gate && agy_ok;
             println!(
-                "  [{}] 권한 평면 {topo}: 빌드킷경로분리={} Web·hints정적={} 마커제거={} 공간부재={} 공통보존={} Write(path)부재={} Codex프로필={} space_gate={}",
-                pf(c), tf(kit), tf(statics), tf(no_marker), tf(no_space), tf(common), tf(no_write), tf(codex_ok), tf(gate)
+                "  [{}] 권한 평면 {topo}: 빌드킷경로분리={} Web·hints정적={} 마커제거={} 공간부재={} 공통보존={} Write(path)부재={} Codex프로필={} space_gate={} agy자율={}",
+                pf(c), tf(kit), tf(statics), tf(no_marker), tf(no_space), tf(common), tf(no_write), tf(codex_ok), tf(gate), tf(agy_ok)
             );
             each_ok &= c;
         }
