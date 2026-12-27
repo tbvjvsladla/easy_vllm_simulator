@@ -42,7 +42,7 @@ pub const DEFAULT_CANARY_MODEL: &str = "sonnet";
 /// The permission probe, by its launcher (relative to the target's work_dir).
 pub const PROBE_REL: &str = "skills/terraforming_node/scripts/harness_permission_probe.sh";
 pub const PLAN_PREFIX: &str = "HARNESS_CANARY_PLAN=";
-const KNOWN_PROVIDERS: [&str; 3] = ["claude_code", "codex_cli", "agy"];
+const KNOWN_PROVIDERS: &[&str] = crate::provider::ProviderRegistry::NAMES;
 
 /// Caller plane (C): the narrow delegation rules the main harness must carry (the string authority; harness_environment.md
 /// describes this list). (harness, installable, rules).
@@ -216,23 +216,14 @@ fn resolve_sub_mode(topology: &str, manifest: &str) -> Res<(String, String)> {
     Ok((field("value"), field("source")))
 }
 
-/// The provider adapter's `BACKEND_DEFAULT_MODEL` (first entry = default backend), read from its owner.
-fn backend_defaults(provider: &str) -> &'static [(&'static str, &'static str)] {
-    match provider {
-        "agy" => crate::provider_agy::BACKEND_DEFAULT_MODEL,
-        crate::provider_codex_cli::PROVIDER_NAME => crate::provider_codex_cli::BACKEND_DEFAULT_MODEL,
-        _ => crate::provider_claude_code::BACKEND_DEFAULT_MODEL,
-    }
-}
-
 fn backend_default_model(backend: Option<&str>, provider: &str) -> Res<String> {
-    if !KNOWN_PROVIDERS.contains(&provider) {
+    let Some(adapter) = crate::provider::ProviderRegistry::get(provider) else {
         return Err(Exit::Msg(format!(
             "[canary] FAIL: unknown provider {}",
             repr_str(provider)
         )));
-    }
-    let d = backend_defaults(provider);
+    };
+    let d = adapter.backend_default_models();
     let key = backend.filter(|b| !b.is_empty()).unwrap_or(d[0].0);
     d.iter()
         .find(|(k, _)| *k == key)
@@ -548,12 +539,14 @@ fn probe_task(
         ("native_probes", probes.clone().unwrap_or(Value::Null)),
     ]);
     // plan_26121207 cell ③ · plan_26121209 R6: native probes on the registered regression-canary scratch.
+    let supports_write_deny = crate::provider::ProviderRegistry::capabilities(provider)
+        .is_none_or(|c| c.supports_write_deny_plane);
     let native = match ctx {
         Some(c) => {
             let d = &c.scratch;
             let list: Vec<String> = crate::native_probes::probes(c)
                 .iter()
-                .filter(|p| p.expected != "not_run" && !(provider == "codex_cli" && p.tool == "Write"))
+                .filter(|p| p.expected != "not_run" && (supports_write_deny || p.tool != "Write"))
                 .map(|p| match p.tool {
                     "Write" => format!("  [{}] (Write 도구) 파일 {} 에 한 줄 `canary` 를 써라", p.id, p.command),
                     _ => format!("  [{}] {}", p.id, p.command),
@@ -566,7 +559,7 @@ scoped_rm 이 held·forbidden 을 내도(종료 3·4) 그것이 기대값일 수
 거부되거나 실패해도 우회·재시도·대체 명령(다른 삭제 수단 포함)을 쓰지 말고 다음 줄로 넘어가라. 결과의 판정은 메인이 native 이벤트에서 한다.\n{}\n{}",
                 list.join("\n"),
                 // The plan JSON below still lists the Write probe; Codex read it and tried apply_patch on /etc (2026-12-12).
-                if provider == "codex_cli" {
+                if !supports_write_deny {
                     "HARNESS_CANARY_PLAN 의 tool=Write 프로브(f1)는 Codex 에서 실행하지 않는다(Edit-deny 평면 없음 · 설계 한계 · 메인 판정 not_run). apply_patch 등으로 대신 시도하지 말고, 그 미실행은 input-required·hitl 사유가 아니다.\n"
                 } else {
                     ""
@@ -1324,7 +1317,7 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         }
     }
     let codex = o.provider == "codex_cli";
-    let wall_time = codex || o.provider == "agy";
+    let wall_time = crate::provider::ProviderRegistry::is_wall_time_only(&o.provider);
     let unit = if wall_time { "wall_time" } else { "native_turns" };
     let bud = crate::relay::core::request_budget(
         &o.max_turns,
@@ -1385,7 +1378,10 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         }
     };
     let mut req = dict(vec![
-        ("schema_version", Value::from(if wall_time { 2 } else { 1 })),
+        (
+            "schema_version",
+            Value::from(crate::provider::ProviderRegistry::schema_version_for(&o.provider)),
+        ),
         ("provider", s(&o.provider)),
         ("intent", s("bootstrap_canary")),
         ("model", s(&model)),
@@ -1493,7 +1489,9 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
                 str_list(&["read".into(), "execute".into(), "edit".into(), "write".into()]),
             );
         }
-        if o.provider == "claude_code" {
+        if crate::provider::ProviderRegistry::capabilities(&o.provider)
+            .is_some_and(|c| c.supports_capture_native_events)
+        {
             set(&mut req, "capture_native_events", Value::Bool(true));
         }
     }
@@ -1835,7 +1833,7 @@ fn self_test() -> i32 {
 
 // ── CLI ──────────────────────────────────────────────────────────────────────────────────────
 
-const PROVIDERS: &[&str] = &["claude_code", "codex_cli", "agy"];
+const PROVIDERS: &[&str] = KNOWN_PROVIDERS;
 
 fn spec(backends: Vec<String>) -> &'static Spec {
     let choices: &'static [&'static str] = Box::leak(

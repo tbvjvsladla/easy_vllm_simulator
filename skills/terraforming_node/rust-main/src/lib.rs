@@ -17,6 +17,7 @@ pub mod audit_ssh;
 pub mod bootstrap_canary;
 mod c22_permissions;
 pub mod library_access;
+pub mod provider;
 pub mod provider_claude_code;
 pub mod native_probes;
 pub mod permission_surface;
@@ -30,5 +31,6 @@ pub mod space_ledger_cli;
 pub mod staleness_gate;
 pub mod sub_supervision;
 pub mod sub_write_roots;
+pub mod transport;
 // Rust self-test suites of the retired scripts/selftest_*.py programs (plan_26111615 pass 3).
 pub mod selftests;

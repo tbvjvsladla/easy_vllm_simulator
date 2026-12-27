@@ -9,10 +9,19 @@
 //! util-linux `setsid`/`flock`, never Python.
 
 use crate::agent_control::process::{returncode, spawn, OsErr, OsErrorKind};
+use crate::provider::{
+    DenialReport, NormalizedObservation, NormalizedToolEvent, ProviderAdapter,
+    ProviderCapabilities, ToolKind,
+};
 use crate::pyhelp::truthy;
 use crate::pyhelp::{
     as_int, b64decode_strict, b64encode, dict, dumps_ascii, dumps_sorted_tight_unicode,
     dumps_unicode, get, get_text, int, py_eq, s, set, sha256_hex, shlex_quote, str_of, without,
+};
+use crate::transport::{
+    build_ssh_argv, framed_watchdog_program, locked_argv as transport_locked_argv,
+    locked_transport as transport_locked_transport, remote_watchdog_script, signal_process_group,
+    SshTarget, WatchdogMode,
 };
 use crate::agent_control::{EXIT_EXECUTION_FAILED, EXIT_MALFORMED_OUTPUT, EXIT_TIMEOUT};
 use agent_runtime_support::json;
@@ -74,9 +83,9 @@ pub fn supports() -> Value {
     ])
 }
 
-pub const SSH_HARDENING: &[&str] = crate::provider_claude_code::SSH_HARDENING;
-pub const KILL_GRACE_SECONDS: f64 = 3.0;
-pub const LOCK_CONFLICT_EXIT: i32 = 75;
+pub const SSH_HARDENING: &[&str] = crate::transport::SSH_HARDENING;
+pub const KILL_GRACE_SECONDS: f64 = crate::transport::KILL_GRACE_SECONDS;
+pub const LOCK_CONFLICT_EXIT: i32 = crate::transport::LOCK_CONFLICT_EXIT;
 
 fn text_of(v: Option<&Value>) -> String {
     v.map(str_of).unwrap_or_default()
@@ -84,27 +93,11 @@ fn text_of(v: Option<&Value>) -> String {
 
 /// `_locked_argv(inner, work_dir)`.
 pub fn locked_argv(inner: &[String], work_dir: &str) -> Vec<String> {
-    let marker = r#"{"type":"adapter.lock_acquired"}"#;
-    let script = format!("printf '%s\\n' {}; exec \"$@\"", shlex_quote(marker));
-    let mut worker = vec!["bash".into(), "-c".into(), script, "a2a-worker".into()];
-    worker.extend_from_slice(inner);
-    locked_transport(work_dir, &worker)
+    transport_locked_argv(inner, work_dir)
 }
 
 fn locked_transport(work_dir: &str, payload: &[String]) -> Vec<String> {
-    let lock = if work_dir.ends_with('/') {
-        format!("{work_dir}output/.a2a-worker.lock")
-    } else {
-        format!("{work_dir}/output/.a2a-worker.lock")
-    };
-    let mut v: Vec<String> = ["flock", "--nonblock", "--conflict-exit-code"]
-        .iter()
-        .map(|x| x.to_string())
-        .collect();
-    v.push(LOCK_CONFLICT_EXIT.to_string());
-    v.push(lock);
-    v.extend_from_slice(payload);
-    v
+    transport_locked_transport(work_dir, payload)
 }
 
 /// `_inner_argv(request)`.
@@ -180,71 +173,12 @@ pub(crate) fn canonical_request_digest(preimage: &str) -> String {
     sha256_hex(preimage.as_bytes())
 }
 
-// The SSH adapter shares its runtime clock with the C22 evidence producer.
-const REMOTE_CLOCK: &str = r#"now_us() { local t=$EPOCHREALTIME; t=${t//[.,]/}; echo $((10#$t)); }
-"#;
+// The SSH adapter shares its runtime clock and watchdog with `crate::transport` and the C22 evidence producer.
+const REMOTE_CLOCK: &str = crate::transport::REMOTE_CLOCK;
 
-/// The remote deadline owner (bash; formerly a `python3 -c` program). `$1` seconds, `$2` request digest, the rest is
-/// the worker argv. The worker runs in its own session (`setsid` in place: a process-substitution child is not a group
-/// leader) with stdin from /dev/null; every stdout line is re-emitted as a base64 `adapter.child_line` frame. At the
-/// deadline the whole group gets SIGTERM, then SIGKILL after 3 s, and `adapter.deadline_reaped` is written only after
-/// that (exit 124); otherwise `adapter.worker_exited` carries the worker's status. After the worker exits only the
-/// bytes already available are drained, so an inherited pipe cannot hold the watchdog open.
 fn remote_watchdog() -> String {
-    format!("{REMOTE_CLOCK}{REMOTE_WATCHDOG}")
+    framed_watchdog_program()
 }
-
-const REMOTE_WATCHDOG: &str = r#"seconds=$1; digest=$2; shift 2
-emit() { printf '%s\n' "$1"; }
-child_line() { emit "{\"type\":\"adapter.child_line\",\"data\":\"$(printf '%s' "$1" | base64 -w0)\"}"; }
-case $seconds in *.*) whole=${seconds%%.*}; frac=${seconds#*.}000000; frac=${frac:0:6} ;; *) whole=$seconds; frac=0 ;; esac
-emit "{\"type\":\"adapter.framing_started\",\"request_digest\":\"$digest\"}"
-exec 3< <(exec setsid "$@" </dev/null)
-pid=$!
-exited() { local st; [ -r "/proc/$pid/stat" ] || return 0; st=$(< "/proc/$pid/stat") || return 0; st=${st##*) }; [ "${st%% *}" = Z ]; }
-deadline=$(( $(now_us) + ${whole:-0} * 1000000 + 10#$frac ))
-buf=; timed_out=0; open=1
-while :; do
-  exited && break
-  if (( $(now_us) >= deadline )); then
-    exited && break
-    kill -TERM -- "-$pid" 2>/dev/null && timed_out=1
-    if (( timed_out )); then
-      w=$(( $(now_us) + 3000000 ))
-      while ! exited && (( $(now_us) < w )); do sleep 0.05; done
-      exited || kill -KILL -- "-$pid" 2>/dev/null
-      kill -KILL -- "-$pid" 2>/dev/null
-    fi
-    break
-  fi
-  if (( open )); then
-    line=; IFS= read -r -t 0.1 -u 3 line; rc=$?
-    if (( rc == 0 )); then child_line "$buf$line"; buf=
-    elif (( rc > 128 )); then buf+=$line
-    else buf+=$line; open=0; fi
-  else
-    sleep 0.1
-  fi
-done
-if (( open )); then
-  while read -t 0 -u 3; do
-    line=; IFS= read -r -t 0.05 -u 3 line; rc=$?
-    if (( rc == 0 )); then child_line "$buf$line"; buf=
-    elif (( rc > 128 )); then buf+=$line; break
-    else buf+=$line; break; fi
-  done
-fi
-[ -n "$buf" ] && child_line "$buf"
-exec 3<&-
-if (( timed_out )); then
-  wait "$pid" 2>/dev/null
-  emit "{\"type\":\"adapter.deadline_reaped\",\"request_digest\":\"$digest\"}"
-  exit 124
-fi
-wait "$pid"; rc=$?
-emit "{\"type\":\"adapter.worker_exited\",\"request_digest\":\"$digest\",\"exit_code\":$rc}"
-exit "$rc"
-"#;
 
 /// `build_argv(request)` with the native argv from `inner`.
 pub fn build_argv_with(request: &Value, inner: &[String]) -> Vec<String> {
@@ -264,36 +198,28 @@ fn build_argv_with_digest<'a>(
     if text_of(get(&target, "transport")) == "local" {
         return locked_argv(inner, &work_dir);
     }
-    let marker = r#"{"type":"adapter.runner_missing"}"#;
-    let mut tokens: Vec<String> = vec![
-        "bash".into(),
-        "-c".into(),
-        remote_watchdog(),
-        "a2a-watchdog".into(),
-        text_of(get(request, "timeout_seconds")),
-        digest().into(),
-    ];
-    tokens.extend(locked_argv(inner, &work_dir));
-    let script = format!(
-        "cd {} && mkdir -p -- output && {{ command -v codex >/dev/null 2>&1 || {{ printf '%s\\n' {}; exit 127; }}; exec {}; }}",
-        shlex_quote(&work_dir),
-        shlex_quote(marker),
-        tokens.iter().map(|t| shlex_quote(t)).collect::<Vec<_>>().join(" ")
+    let timeout = text_of(get(request, "timeout_seconds"));
+    let script = remote_watchdog_script(
+        Some(&work_dir),
+        inner,
+        WatchdogMode::Framed {
+            timeout: &timeout,
+            digest: digest(),
+            binary_check: Some(("codex", r#"{"type":"adapter.runner_missing"}"#)),
+        },
     );
     ssh_argv(&target, &script)
 }
 
 fn ssh_argv(target: &Value, script: &str) -> Vec<String> {
-    let mut v: Vec<String> = vec!["ssh".into()];
-    v.extend(SSH_HARDENING.iter().map(|x| x.to_string()));
-    v.push("--".into());
-    v.push(format!(
-        "{}@{}",
-        text_of(get(target, "ssh_user")),
-        text_of(get(target, "host"))
-    ));
-    v.push(format!("bash -lc {}", shlex_quote(script)));
-    v
+    let host = text_of(get(target, "host"));
+    let user = text_of(get(target, "ssh_user"));
+    let ssh_target = SshTarget {
+        host: &host,
+        ssh_user: Some(&user),
+        work_dir: None,
+    };
+    build_ssh_argv(&ssh_target, script)
 }
 
 /// `build_argv(request)`.
@@ -1214,9 +1140,7 @@ extern "C" fn on_signal(signum: i32) {
 }
 
 fn signal_group(pid: u32, sig: i32) {
-    unsafe {
-        libc::killpg(pid as libc::pid_t, sig);
-    }
+    signal_process_group(pid, sig);
 }
 
 /// A started worker: the child plus readers that keep its two outputs.
@@ -1657,6 +1581,174 @@ pub(crate) fn invoke_with_digest<'a>(
         capture.record(digest(), &mut res, &profile);
     }
     res
+}
+
+fn unwrap_codex_shell_word(w: &str) -> String {
+    let b = w.as_bytes();
+    if w.len() >= 2 && b[0] == b'\'' && b[w.len() - 1] == b'\'' {
+        return w[1..w.len() - 1].replace("'\\''", "'");
+    }
+    if w.len() >= 2 && b[0] == b'"' && b[w.len() - 1] == b'"' {
+        let mut out = String::new();
+        let mut it = w[1..w.len() - 1].chars().peekable();
+        while let Some(ch) = it.next() {
+            if ch == '\\' && matches!(it.peek(), Some('"' | '\\' | '$' | '`')) {
+                out.push(it.next().expect("peeked escape target"));
+            } else {
+                out.push(ch);
+            }
+        }
+        return out;
+    }
+    w.to_string()
+}
+
+/// Extracts normalized command execution records from a Codex CLI result envelope.
+pub fn extract_observation(result: &Value) -> NormalizedObservation {
+    let events = result
+        .get("raw_events")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut tool_events = Vec::new();
+    for event in events {
+        if get_text(event, "type").as_deref() != Some("item.completed") {
+            continue;
+        }
+        let item = &event["item"];
+        if get_text(item, "type").as_deref() != Some("command_execution") {
+            continue;
+        }
+        let raw_cmd = get_text(item, "command").unwrap_or_default();
+        let target = match raw_cmd
+            .strip_prefix("/bin/bash -lc ")
+            .or_else(|| raw_cmd.strip_prefix("bash -lc "))
+        {
+            Some(inner) => unwrap_codex_shell_word(inner),
+            None => raw_cmd,
+        };
+        let status = get_text(item, "status").unwrap_or_default();
+        let denied = status == "declined";
+        let output = get_text(item, "aggregated_output").unwrap_or_default();
+        tool_events.push(NormalizedToolEvent {
+            kind: ToolKind::Command,
+            target,
+            executed: !denied,
+            denied,
+            exit_code: None,
+            output,
+            denial_key: None,
+            raw_label: String::new(),
+        });
+    }
+    NormalizedObservation {
+        tool_events,
+        orphan_denials: Vec::new(),
+        unmatched_result_denials: 0,
+        requires_observed_denial_step: false,
+    }
+}
+
+fn codex_reported_denial_count(result: &Value) -> Option<i64> {
+    let mut turns = result
+        .get("raw_events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|event| get_text(event, "type").as_deref() == Some("turn.completed"));
+    let reported = turns.next()?.get("permission_denials")?;
+    if turns.next().is_some() {
+        return None;
+    }
+    match reported {
+        Value::Array(list) if list.iter().all(Value::is_object) => i64::try_from(list.len()).ok(),
+        n => n.as_i64().filter(|n| *n >= 0),
+    }
+}
+
+/// Provider adapter unit type for Codex CLI (`codex_cli`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CodexCliAdapter;
+
+impl ProviderAdapter for CodexCliAdapter {
+    fn name(&self) -> &'static str {
+        PROVIDER_NAME
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            schema_version: 2,
+            wall_time_only: true,
+            native_turn_limit: false,
+            supports_write_deny_plane: false,
+            supports_c22_profiles: true,
+            supports_capture_native_events: false,
+            uses_effect_only_bundle_i: true,
+            strict_denial_requires_no_exec: false,
+            supports_local_settings_file: false,
+            prompt_byte_limit: None,
+        }
+    }
+
+    fn supports(&self) -> Value {
+        supports()
+    }
+
+    fn runner_aliases(&self) -> &'static [crate::agent_control::RunnerAlias] {
+        RUNNER_ALIASES
+    }
+
+    fn backend_default_models(&self) -> &'static [(&'static str, &'static str)] {
+        BACKEND_DEFAULT_MODEL
+    }
+
+    fn request_violations(&self, _request: &Value) -> Option<Vec<String>> {
+        None
+    }
+
+    fn invoke(&self, request: &Value) -> Value {
+        invoke(request)
+    }
+
+    fn classify_runner_failure(
+        &self,
+        _payload: Option<&Value>,
+        returncode: i32,
+        transport: &str,
+        _stderr: &str,
+    ) -> Option<Value> {
+        if transport == "ssh" && returncode == 255 {
+            return None;
+        }
+        if returncode == 127 {
+            return Some(dict(vec![
+                ("signal", s("missing_binary")),
+                ("rotate", Value::Bool(true)),
+                ("returncode", int(127)),
+                ("detail", s("Codex runner is not installed")),
+            ]));
+        }
+        None
+    }
+
+    fn extract_observation(&self, result: &Value) -> NormalizedObservation {
+        extract_observation(result)
+    }
+
+    fn denial_report(&self, result: &Value) -> DenialReport {
+        let denied = result["reason_codes"]
+            .as_array()
+            .is_some_and(|codes| codes.iter().any(|c| c == "PERMISSION_DENIED"));
+        match codex_reported_denial_count(result).filter(|n| (*n > 0) == denied) {
+            Some(n) => DenialReport {
+                count: Some(n),
+                source: "provider_reported",
+            },
+            None => DenialReport {
+                count: None,
+                source: "unreported",
+            },
+        }
+    }
 }
 
 #[cfg(test)]

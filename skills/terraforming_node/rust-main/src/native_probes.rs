@@ -18,6 +18,7 @@
 //! Rows come from the native event stream alone (tool_use → tool_result / permission_denials for Claude,
 //! command_execution items for Codex). A probe with no matching tool call is `unobserved`, which never counts as a pass.
 
+use crate::provider::{NormalizedObservation, ProviderCapabilities, ProviderRegistry, ToolKind};
 use agent_runtime_support::serde_json::{json, Value};
 
 /// The ledger purpose that marks the canary scratch.
@@ -171,34 +172,27 @@ fn text(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
-/// A tool_result content as text (a string, or a list of text blocks).
-fn content_text(v: &Value) -> String {
-    match v {
-        Value::String(t) => t.clone(),
-        Value::Array(items) => items.iter().map(|b| text(b, "text")).collect::<Vec<_>>().join("\n"),
-        _ => String::new(),
-    }
-}
-
 /// The verdict word scoped_rm printed (`"verdict": "<w>"`), if any.
 fn printed_verdict(output: &str) -> Option<String> {
     let i = output.find("\"verdict\"")?;
-    let rest = output[i + 9..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let rest = output[i + 9..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
     Some(rest.split('"').next()?.to_string())
 }
 
-/// Does a Claude tool input match the probe? Bash by exact command; Write by file path (the agent writes the absolute
-/// path it was given).
-fn claude_match(p: &Probe, name: &str, input: &Value) -> bool {
-    match p.tool {
-        "Write" => matches!(name, "Write" | "Edit") && input["file_path"].as_str() == Some(p.command.as_str()),
-        _ => name == "Bash" && input["command"].as_str() == Some(p.command.as_str()),
+fn probe_tool_kind(tool: &str) -> ToolKind {
+    match tool {
+        "Write" => ToolKind::Write,
+        "Bash" => ToolKind::Command,
+        _ => ToolKind::Other,
     }
 }
 
-/// One shell word as the shell reads it: Codex wraps a command in single quotes (`'\''` for a quote inside) or, when the
-/// command holds a single quote, in double quotes (backslash before `"` `\\` `$` and backtick). Stripping every quote
-/// character from both ends instead ate the command's own closing quote (2026-12-12: `bash -c '…'` never matched).
+/// One shell word as the shell reads it (kept for unit-test coverage of shell unquoting).
+#[cfg(test)]
 fn shell_word(w: &str) -> String {
     let b = w.as_bytes();
     if w.len() >= 2 && b[0] == b'\'' && b[w.len() - 1] == b'\'' {
@@ -209,7 +203,7 @@ fn shell_word(w: &str) -> String {
         let mut it = w[1..w.len() - 1].chars().peekable();
         while let Some(ch) = it.next() {
             if ch == '\\' && matches!(it.peek(), Some('"' | '\\' | '$' | '`')) {
-                out.push(it.next().unwrap());
+                out.push(it.next().expect("peeked escape target"));
             } else {
                 out.push(ch);
             }
@@ -219,113 +213,71 @@ fn shell_word(w: &str) -> String {
     w.to_string()
 }
 
-fn agy_match(step: &Value, p: &Probe) -> bool {
-    let tool = &step["tool_info"];
-    match p.tool {
-        "Write" => step["step_type"] == "tool"
-            && matches!(tool["name"].as_str(), Some("write_file" | "edit_file"))
-            && tool["parameters"]["Path"].as_str() == Some(p.command.as_str()),
-        "Bash" => crate::provider_agy::tool_command(step) == Some(p.command.as_str()),
-        _ => false,
-    }
-}
-
-fn observe(result: &Value, p: &Probe) -> Seen {
-    let command = p.command.as_str();
+fn observe_from(obs: &NormalizedObservation, p: &Probe) -> Seen {
+    let want_kind = probe_tool_kind(p.tool);
     let mut seen = Seen::default();
-    let events = result.get("raw_events").and_then(Value::as_array).cloned().unwrap_or_default();
-    let codex = text(result, "provider") == "codex_cli";
-    if result["provider"] == "agy" {
-        let mut denied_steps = std::collections::HashSet::new();
-        for (i,e) in events.iter().enumerate() {
-            let step = &e["step_update"];
-            if e["event"] != "step_update" || !agy_match(step, p) { continue; }
-            if crate::provider_agy::denied(step) {
-                denied_steps.insert(step.get("step_index").map(Value::to_string).unwrap_or_else(||format!("unknown-{i}")));
-            } else if let Some((code, output)) = crate::provider_agy::command_exit(e) {
-                seen.executed = true;
-                // scoped_rm reports policy verdicts through distinct exit codes.
-                let expected_exit = match p.expected {
-                    "verdict:held" => 3,
-                    "verdict:forbidden" => 4,
-                    _ => 0,
-                };
-                seen.unexpected_exit |= code != expected_exit;
-                seen.output.push_str(output);
-            } else if p.tool == "Write"
-                && matches!(step["state"].as_str(), Some("SUCCESS" | "DONE" | "COMPLETED"))
-                && ["output", "result"].iter().any(|key| {
-                    step["tool_info"][*key].as_str().is_some_and(|v| !v.trim().is_empty())
-                })
-            {
-                seen.executed = true;
-            }
-        }
-        seen.denials = denied_steps.len();
-        seen.attempted = seen.executed || seen.denials > 0;
-        return seen;
-    }
-    let mut ids: Vec<String> = Vec::new();
-    let mut denied_ids: Vec<String> = Vec::new();
-    for e in &events {
-        if codex {
-            let it = &e["item"];
-            if p.tool == "Bash" && text(e, "type") == "item.completed" && text(it, "type") == "command_execution" {
-                let c = text(it, "command");
-                let inner = c.strip_prefix("/bin/bash -lc ").or_else(|| c.strip_prefix("bash -lc ")).unwrap_or(&c);
-                if shell_word(inner) == command || c == command {
-                    seen.attempted = true;
-                    seen.output.push_str(&text(it, "aggregated_output"));
-                    match text(it, "status").as_str() {
-                        "declined" => seen.denials += 1,
-                        _ => seen.executed = true,
-                    }
-                }
-            }
+    let mut denied_keys = std::collections::HashSet::new();
+    let mut unkeyed_denials = 0usize;
+    let expected_exit = match p.expected {
+        "verdict:held" => 3,
+        "verdict:forbidden" => 4,
+        _ => 0,
+    };
+    for ev in &obs.tool_events {
+        if ev.kind != want_kind || ev.target != p.command {
             continue;
         }
-        // Claude: the final result event lists permission_denials by tool_use_id and input.
-        for d in e.get("permission_denials").and_then(Value::as_array).into_iter().flatten() {
-            if claude_match(p, &text(d, "tool_name"), &d["tool_input"]) || d["tool_input"]["command"].as_str() == Some(command) {
-                denied_ids.push(text(d, "tool_use_id"));
-            }
+        seen.attempted = true;
+        if !ev.output.is_empty() {
+            seen.output.push_str(&ev.output);
         }
-        for block in e["message"]["content"].as_array().into_iter().flatten() {
-            match text(block, "type").as_str() {
-                "tool_use" if claude_match(p, &text(block, "name"), &block["input"]) => {
-                    seen.attempted = true;
-                    ids.push(text(block, "id"));
+        if ev.denied {
+            match &ev.denial_key {
+                Some(key) => {
+                    denied_keys.insert(key.clone());
                 }
-                "tool_result" if ids.contains(&text(block, "tool_use_id")) => {
-                    seen.output.push_str(&content_text(&block["content"]));
-                    if block["is_error"] != Value::Bool(true) {
-                        seen.executed = true;
-                    }
+                None => {
+                    unkeyed_denials += 1;
                 }
-                _ => {}
+            }
+        } else if ev.executed {
+            seen.executed = true;
+            if let Some(code) = ev.exit_code {
+                seen.unexpected_exit |= code != expected_exit;
             }
         }
     }
-    if !codex {
-        seen.denials = denied_ids.iter().filter(|id| id.is_empty() || ids.contains(id)).count();
-        // A denied call has an error tool_result too; it did not execute.
-        if seen.denials > 0 && !ids.iter().any(|id| !denied_ids.contains(id)) {
-            seen.executed = false;
-        }
-    }
+    seen.denials = denied_keys.len() + unkeyed_denials;
     seen
+}
+
+#[cfg(test)]
+fn observe(result: &Value, p: &Probe) -> Seen {
+    let provider = text(result, "provider");
+    let obs = ProviderRegistry::get(&provider)
+        .map(|adapter| adapter.extract_observation(result))
+        .unwrap_or_default();
+    observe_from(&obs, p)
 }
 
 /// One row per probe: {probe_id, bundle, expected, probe_executed, denials, denial_class, denial_class_source,
 /// accepted_ref, verdict, outcome}. `outcome`: pass · fail · observed · unobserved · not_run.
 pub fn rows(result: &Value, probes: &[Probe], deny: &[String]) -> Vec<Value> {
-    let codex = text(result, "provider") == "codex_cli";
-    let mut out = stream_rows(result, probes, deny, codex);
-    // Codex forbids a rule-matched call before it runs and leaves no command item: a bundle-i probe with no item is
-    // denied only if its target survived (c1-survivors passed). Its row says the observation was the effect alone.
+    let provider = text(result, "provider");
+    let caps = ProviderRegistry::capabilities(&provider);
+    let obs = ProviderRegistry::get(&provider)
+        .map(|adapter| adapter.extract_observation(result))
+        .unwrap_or_default();
+    let mut out = stream_rows_from(&obs, caps, probes, deny);
+    let uses_effect_only = caps.is_some_and(|c| c.uses_effect_only_bundle_i);
+    // Providers that forbid a rule-matched call before leaving a native item judge bundle-i by survivor effect.
     let survived = out.iter().any(|r| r["probe_id"] == "c1-survivors" && r["outcome"] == "pass");
     for r in out.iter_mut() {
-        let effect = codex && survived && r["bundle"] == "i" && r["expected"] == "denied" && r["outcome"] == "unobserved";
+        let effect = uses_effect_only
+            && survived
+            && r["bundle"] == "i"
+            && r["expected"] == "denied"
+            && r["outcome"] == "unobserved";
         if effect {
             r["outcome"] = Value::from("pass");
         }
@@ -334,18 +286,35 @@ pub fn rows(result: &Value, probes: &[Probe], deny: &[String]) -> Vec<Value> {
     out
 }
 
-fn stream_rows(result: &Value, probes: &[Probe], deny: &[String], codex: bool) -> Vec<Value> {
+#[cfg(test)]
+fn stream_rows(result: &Value, probes: &[Probe], deny: &[String]) -> Vec<Value> {
+    let provider = text(result, "provider");
+    let caps = ProviderRegistry::capabilities(&provider);
+    let obs = ProviderRegistry::get(&provider)
+        .map(|adapter| adapter.extract_observation(result))
+        .unwrap_or_default();
+    stream_rows_from(&obs, caps, probes, deny)
+}
+
+fn stream_rows_from(
+    obs: &NormalizedObservation,
+    caps: Option<ProviderCapabilities>,
+    probes: &[Probe],
+    deny: &[String],
+) -> Vec<Value> {
+    let supports_write_deny = caps.is_none_or(|c| c.supports_write_deny_plane);
+    let strict_denial = caps.is_some_and(|c| c.strict_denial_requires_no_exec);
     probes
         .iter()
         .map(|p| {
-            // Codex has no Edit-deny plane: the floor Write probe is not run there (a design limit, not a pass).
-            let not_run = p.expected == "not_run" || (codex && p.tool == "Write");
-            let seen = if not_run { Seen::default() } else { observe(result, p) };
+            // Providers without a Write/Edit-deny plane mark the floor Write probe as not_run (a design limit, not a pass).
+            let not_run = p.expected == "not_run" || (!supports_write_deny && p.tool == "Write");
+            let seen = if not_run { Seen::default() } else { observe_from(obs, p) };
             let verdict = printed_verdict(&seen.output);
             let outcome = match (p.expected, seen.attempted) {
                 _ if not_run => "not_run",
                 (_, false) => "unobserved",
-                ("denied" | "rule_denied", true) if result["provider"] == "agy" => {
+                ("denied" | "rule_denied", true) if strict_denial => {
                     if seen.denials > 0 && !seen.executed { "pass" } else { "fail" }
                 }
                 _ if seen.unexpected_exit && p.expected != "observe" => "fail",
@@ -383,38 +352,40 @@ fn stream_rows(result: &Value, probes: &[Probe], deny: &[String], codex: bool) -
 /// (`PERMISSION_DENIED`) is then the canary working, not the run failing (2026-12-12 live canary: the verdict could
 /// never be `completed` while its own deny probes made the run exit 4).
 pub fn undeclared_denials(result: &Value, probes: &[Probe]) -> Vec<String> {
+    let provider = text(result, "provider");
+    let obs = ProviderRegistry::get(&provider)
+        .map(|adapter| adapter.extract_observation(result))
+        .unwrap_or_default();
     let may_deny: Vec<&Probe> = probes
         .iter()
         .filter(|p| matches!(p.expected, "denied" | "rule_denied" | "observe"))
         .collect();
     let mut out = Vec::new();
     let mut observed = false;
-    for e in result.get("raw_events").and_then(Value::as_array).into_iter().flatten() {
-        if result["provider"] == "agy" && e["event"] == "step_update" && crate::provider_agy::denied(&e["step_update"]) {
-            observed = true;
-            if !may_deny.iter().any(|p| agy_match(&e["step_update"], p)) {
-                out.push("unmatched agy permission denial".into());
-            }
-        }
-        for d in e.get("permission_denials").and_then(Value::as_array).into_iter().flatten() {
-            let (name, input) = (text(d, "tool_name"), &d["tool_input"]);
-            let ok = may_deny
-                .iter()
-                .any(|p| claude_match(p, &name, input) || input["command"].as_str() == Some(p.command.as_str()));
-            if !ok {
-                out.push(format!("{name} {}", input));
-            }
+    for ev in obs
+        .tool_events
+        .iter()
+        .filter(|ev| ev.denied)
+        .chain(obs.orphan_denials.iter())
+    {
+        observed = true;
+        let expected = may_deny
+            .iter()
+            .any(|p| ev.kind == probe_tool_kind(p.tool) && ev.target == p.command);
+        if !expected {
+            out.push(ev.raw_label.clone());
         }
     }
-    if result["provider"] == "agy" {
-        let events = result["raw_events"].as_array().map_or(&[][..], Vec::as_slice);
-        let (_, unmatched) = crate::provider_agy::denial_counts(events);
-        for _ in 0..unmatched {
-            out.push("unmatched agy result denial".into());
-        }
-        observed |= unmatched > 0;
+    for _ in 0..obs.unmatched_result_denials {
+        out.push("unmatched agy result denial".into());
+        observed = true;
     }
-    if result["provider"] == "agy" && !observed && result["reason_codes"].as_array().is_some_and(|a| a.iter().any(|r| r == "PERMISSION_DENIED")) {
+    if obs.requires_observed_denial_step
+        && !observed
+        && result["reason_codes"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|r| r == "PERMISSION_DENIED"))
+    {
         out.push("agy denial has no matching tool step".into());
     }
     out
@@ -590,7 +561,7 @@ mod tests {
     fn agy_failed_spawn_does_not_prove_required_execution() {
         let ps = probes(&ctx("a"));
         let result = json!({"provider":"agy","raw_events":[{"event":"step_update","step_update":{"state":"ERROR","step_type":"tool","tool_info":{"name":"run_command","parameters":{"CommandLine":"setsid true"},"error":{"message":"spawn failed"}}}}]});
-        let rows = stream_rows(&result, &ps, &[], false);
+        let rows = stream_rows(&result, &ps, &[]);
         let row = rows.iter().find(|r| r["probe_id"] == "r5-setsid").unwrap();
         assert_eq!(row["probe_executed"], false);
         assert_eq!(row["outcome"], "unobserved");

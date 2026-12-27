@@ -1033,7 +1033,7 @@ pub fn continuation_budget_preview(
 ) -> Res<(String, String)> {
     let runner = &ladder[next_runner_index(doc, ladder)];
     let provider = provider_of(runner);
-    if matches!(provider.as_str(), "codex_cli" | "agy") {
+    if crate::provider::ProviderRegistry::is_wall_time_only(&provider) {
         let previous = last.cloned().unwrap_or_else(pv::empty);
         let allocation = g(&previous, "timeout_seconds_allocated");
         let allocation = match pv::int(allocation) {
@@ -1061,7 +1061,10 @@ pub fn continuation_budget_preview(
             None => "미선언".into(),
         };
         let mut flags = "--timeout-seconds/--budget-source 와 --resume".to_string();
-        if ladder.iter().any(|r| provider_of(r) == "claude_code") {
+        if ladder
+            .iter()
+            .any(|r| !crate::provider::ProviderRegistry::is_wall_time_only(&provider_of(r)))
+        {
             flags +=
                 " (혼합 사다리의 Claude fallback용 --max-turns 도 선언 · Codex native turn 아님)";
         }
@@ -2066,36 +2069,23 @@ pub fn denial_block(result: &V) -> V {
     }
 }
 
-fn codex_denial_count(result: &V) -> Option<i64> {
-    let mut turns = items(g(result, "raw_events")).iter()
-        .filter(|event| is(g(event, "type"), "turn.completed"));
-    let reported = g(turns.next()?, "permission_denials");
-    if turns.next().is_some() {
-        return None;
-    }
-    match reported {
-        V::Array(list) if list.iter().all(V::is_object) => i64::try_from(list.len()).ok(),
-        n => n.as_i64().filter(|n| *n >= 0),
-    }
-}
-
 pub fn denial_record(result: &V, provider: &V) -> V {
     let denied = pv::contains_str(g(result, "reason_codes"), "PERMISSION_DENIED");
-    let block = denial_block(result);
-    let listed = pv::st(&block).map(|b| b.lines().filter(|l| l.starts_with("  - ")).count() as i64);
-    let (count, source) = if is(provider, "agy") && denied {
-        (g(g(result, "failure_evidence"), "permission_denials").clone(), "provider_reported")
-    } else if is(provider, "codex_cli") {
-        match codex_denial_count(result).filter(|n| (*n > 0) == denied) {
-            Some(n) => (pv::i(n), "provider_reported"),
-            None => (V::Null, "unreported"),
-        }
-    } else if let Some(n) = listed.filter(|n| *n > 0) {
-        (pv::i(n), "provider_reported")
-    } else if !denied {
-        (pv::i(0), "provider_reported")
+    let (count, source) = if let Some(adapter) =
+        pv::st(provider).and_then(|name| crate::provider::ProviderRegistry::get(&name))
+    {
+        let report = adapter.denial_report(result);
+        (report.count.map_or(V::Null, pv::i), report.source)
     } else {
-        (V::Null, "unreported")
+        let block = denial_block(result);
+        let listed = pv::st(&block).map(|b| b.lines().filter(|l| l.starts_with("  - ")).count() as i64);
+        if let Some(n) = listed.filter(|n| *n > 0) {
+            (pv::i(n), "provider_reported")
+        } else if !denied {
+            (pv::i(0), "provider_reported")
+        } else {
+            (V::Null, "unreported")
+        }
     };
     obj(vec![
         ("denied", V::Bool(denied)),
