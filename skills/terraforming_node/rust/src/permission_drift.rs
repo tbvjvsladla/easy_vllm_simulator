@@ -137,7 +137,7 @@ fn is_deprecated_agy_glob(rule: &str) -> bool {
 
 fn agy_string_set(perms: Option<&Value>, key: &str) -> Result<BTreeSet<String>, ()> {
     match perms.and_then(|p| p.get(key)) {
-        None | Some(Value::Null) => Ok(BTreeSet::new()),
+        None => Ok(BTreeSet::new()),
         Some(Value::Array(items)) => {
             let mut out = BTreeSet::new();
             for item in items {
@@ -276,8 +276,8 @@ pub fn compare_agy(active: &Value, staged: &Value) -> Value {
 
     let a_perms = a_obj.get("permissions");
     let s_perms = s_obj.get("permissions");
-    let perms_shape_ok = a_perms.is_none_or(|v| v.is_null() || v.is_object())
-        && s_perms.is_none_or(|v| v.is_null() || v.is_object());
+    let perms_shape_ok = a_perms.is_none_or(Value::is_object)
+        && s_perms.is_none_or(Value::is_object);
     if !perms_shape_ok {
         differs = true;
         other_diffs.push("permissions".to_string());
@@ -316,14 +316,20 @@ pub fn compare_agy(active: &Value, staged: &Value) -> Value {
             (BTreeSet::new(), BTreeSet::new())
         }
     };
-    let (aask, sask) = match (agy_string_set(a_perms, "ask"), agy_string_set(s_perms, "ask")) {
-        (Ok(a), Ok(s)) => (a, s),
+    let (aask, sask, ask_valid) = match (agy_string_set(a_perms, "ask"), agy_string_set(s_perms, "ask")) {
+        (Ok(a), Ok(s)) => (a, s, true),
         _ => {
             differs = true;
             other_diffs.push("permissions.ask".to_string());
-            (BTreeSet::new(), BTreeSet::new())
+            (BTreeSet::new(), BTreeSet::new(), false)
         }
     };
+    let active_has_ask = a_perms.and_then(|p| p.get("ask")).is_some();
+    let staged_has_ask = s_perms.and_then(|p| p.get("ask")).is_some();
+    if ask_valid && active_has_ask && !staged_has_ask && aask.is_empty() {
+        narrower = true;
+        setting_diffs.push(json!({"key": "permissions.ask", "direction": "narrower"}));
+    }
 
     let extra_allow = diff(&aa, &sa);
     let missing_allow = diff(&sa, &aa);
@@ -708,6 +714,24 @@ mod tests {
         // permissions.ask present in active when staged omits it -> narrower; removed when staged has it -> wider.
         let mut with_ask = staged.clone();
         with_ask["permissions"]["ask"] = json!(["command(git push)"]);
+        let mut with_empty_ask = staged.clone();
+        with_empty_ask["permissions"]["ask"] = json!([]);
+        assert_eq!(compare_agy(&with_empty_ask, &staged)["verdict"], "narrower");
+
+        // Explicit null for permissions.{allow,ask} or permissions itself fails closed as differs.
+        let mut null_ask = staged.clone();
+        null_ask["permissions"]["ask"] = Value::Null;
+        assert_eq!(compare_agy(&null_ask, &staged)["verdict"], "differs");
+        let mut null_allow = staged.clone();
+        null_allow["permissions"]["allow"] = Value::Null;
+        assert_eq!(compare_agy(&null_allow, &staged)["verdict"], "differs");
+        let mut null_perms = staged.clone();
+        null_perms["permissions"] = Value::Null;
+        // Missing all staged deny rules is wider (strictest fail-closed verdict).
+        assert_eq!(compare_agy(&null_perms, &staged)["verdict"], "wider");
+        let mut empty_perms_staged = staged.clone();
+        empty_perms_staged["permissions"] = json!({});
+        assert_eq!(compare_agy(&null_perms, &empty_perms_staged)["verdict"], "differs");
         assert_eq!(compare_agy(&with_ask, &staged)["verdict"], "narrower");
         assert_eq!(compare_agy(&staged, &with_ask)["verdict"], "wider");
 
