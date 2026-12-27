@@ -608,6 +608,32 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612280235-single-to-multi-readme-a2a-svg",
+      "utc": "2026-12-27T17:35:00Z",
+      "departure": "single-node",
+      "departure_commit": "ebfa4b9381462f9e356e2d3d48f1f85ab9d4b1fb",
+      "approved_by": "user (approved follow-up task evllm-readme-a2a-261228022500)",
+      "approved_utc": "2026-12-27T17:24:00Z",
+      "_reach": "multi-node vs single-node@ebfa4b9381 공통층 동기화 (README §1-3 노드 오케스트레이터 A2A 보강 및 Kami-Ko SVG 추가)",
+      "recorded_at": "2026-12-27T17:35:00Z",
+      "source_commit": "ebfa4b9381462f9e356e2d3d48f1f85ab9d4b1fb",
+      "target_commit": "b0154751fbdaa5a03e3d199b4480a8b19c00adb6",
+      "classification": [
+        {
+          "file": "README.md",
+          "verdict": "common_promote",
+          "reason": "README §1-3 멀티노드 A2A 노드 오케스트레이터 통신 계층·권한 경계 보강 및 SVG 임베드",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "assets/node-orchestrator-a2a.svg",
+          "verdict": "common_promote",
+          "reason": "Kami-Ko 스타일 메인↔서브 노드 오케스트레이터 A2A 통신 아키텍처 SVG 신규 자산",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
