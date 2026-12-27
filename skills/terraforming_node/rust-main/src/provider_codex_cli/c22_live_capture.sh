@@ -45,7 +45,7 @@ _jws() {
 _jparse_str() {
   (( _ji < _jn )) && [[ ${_js:_ji:1} == '"' ]] || return 1
   (( _ji += 1 ))
-  local out='' rest seg ch esc hex
+  local out='' rest seg ch esc hex hex2 cp lo _h
   while (( _ji < _jn )); do
     rest=${_js:_ji}
     seg=${rest%%[\"\\]*}
@@ -75,9 +75,32 @@ _jparse_str() {
         u)
           (( _ji + 4 <= _jn )) || return 1
           hex=${_js:_ji:4}
-          [[ $hex =~ ^[0-9a-fA-F]{4}$ && ${hex,,} != 0000 ]] || return 1
+          [[ $hex =~ ^[0-9a-fA-F]{4}$ ]] || return 1
+          cp=$((16#$hex))
+          (( cp != 0 )) || return 1
           (( _ji += 4 ))
-          printf -v ch "\\u$hex"
+          if (( cp >= 0xDC00 && cp <= 0xDFFF )); then
+            return 1
+          elif (( cp >= 0xD800 && cp <= 0xDBFF )); then
+            (( _ji + 6 <= _jn )) || return 1
+            [[ ${_js:_ji:2} == '\u' ]] || return 1
+            hex2=${_js:_ji+2:4}
+            [[ $hex2 =~ ^[0-9a-fA-F]{4}$ ]] || return 1
+            lo=$((16#$hex2))
+            (( lo >= 0xDC00 && lo <= 0xDFFF )) || return 1
+            (( _ji += 6 ))
+            cp=$(( 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00) ))
+          fi
+          if (( cp < 0x80 )); then
+            printf -v _h '\\x%02x' "$cp"
+          elif (( cp < 0x800 )); then
+            printf -v _h '\\x%02x\\x%02x' $((0xC0 | (cp >> 6))) $((0x80 | (cp & 0x3F)))
+          elif (( cp < 0x10000 )); then
+            printf -v _h '\\x%02x\\x%02x\\x%02x' $((0xE0 | (cp >> 12))) $((0x80 | ((cp >> 6) & 0x3F))) $((0x80 | (cp & 0x3F)))
+          else
+            printf -v _h '\\x%02x\\x%02x\\x%02x\\x%02x' $((0xF0 | (cp >> 18))) $((0x80 | ((cp >> 12) & 0x3F))) $((0x80 | ((cp >> 6) & 0x3F))) $((0x80 | (cp & 0x3F)))
+          fi
+          printf -v ch "$_h"
           out+=$ch
           ;;
         *) return 1 ;;
@@ -152,8 +175,11 @@ _jparse_val() {
 }
 
 _jparse_obj() {
-  local prefix=$1 depth=$2 key child_prefix
-  (( depth <= 16 )) || return 1
+  local prefix=$1 depth=$2 key child_prefix _k
+  if (( depth > 64 )); then
+    _jdepth_err=1
+    return 1
+  fi
   (( _ji < _jn )) && [[ ${_js:_ji:1} == '{' ]] || return 1
   (( _ji += 1 ))
   _jws
@@ -179,6 +205,16 @@ _jparse_obj() {
     _jws
     (( _ji < _jn )) && [[ ${_js:_ji:1} == ':' ]] || return 1
     (( _ji += 1 ))
+    if [[ -n $child_prefix && $child_prefix != '!' ]]; then
+      if [[ ${JTYPE[$child_prefix]:-} == object ]]; then
+        for _k in "${!JTYPE[@]}"; do
+          if [[ $_k == "$child_prefix".* ]]; then
+            unset 'JTYPE[$_k]' 'JVAL[$_k]'
+          fi
+        done
+      fi
+      unset 'JTYPE[$child_prefix]' 'JVAL[$child_prefix]'
+    fi
     _jparse_val "$child_prefix" "$depth" || return 1
     _jws
     (( _ji < _jn )) || return 1
@@ -192,7 +228,10 @@ _jparse_obj() {
 
 _jparse_arr() {
   local depth=$1
-  (( depth <= 16 )) || return 1
+  if (( depth > 64 )); then
+    _jdepth_err=1
+    return 1
+  fi
   (( _ji < _jn )) && [[ ${_js:_ji:1} == '[' ]] || return 1
   (( _ji += 1 ))
   _jws
@@ -216,6 +255,7 @@ json_parse_object() {
   JVAL=()
   JTYPE=()
   JTOPKEYS=0
+  _jdepth_err=0
   _js=$1
   _ji=0
   _jn=${#_js}
@@ -323,7 +363,7 @@ collect_session() {
   # The first framed child line is the executor's lock marker. The following
   # line must start the native thread, and there must be only one such event.
   local -A JVAL=() JTYPE=()
-  local JTOPKEYS=0 _js _ji _jn _jstr
+  local JTOPKEYS=0 _jdepth_err=0 _js _ji _jn _jstr
   local line count=0 valid=1 session='' b64 child
   while IFS= read -r line || [[ -n $line ]]; do
     json_parse_object "$line" || continue
@@ -350,8 +390,11 @@ collect_session() {
         session=''
       fi
     elif [[ $child == *thread.started* || $child == *'\u'* ]]; then
-      if json_parse_object "$child" \
-        && [[ ${JTYPE[type]:-} == string && ${JVAL[type]:-} == thread.started ]]; then
+      if json_parse_object "$child"; then
+        if [[ ${JTYPE[type]:-} == string && ${JVAL[type]:-} == thread.started ]]; then
+          valid=0
+        fi
+      elif (( _jdepth_err )); then
         valid=0
       fi
     fi
@@ -393,7 +436,7 @@ live_poststate() {
 
 extract_rollout_turn() {
   local -A JVAL=() JTYPE=()
-  local JTOPKEYS=0 _js _ji _jn _jstr
+  local JTOPKEYS=0 _jdepth_err=0 _js _ji _jn _jstr
   local line found=0 turn=''
   while IFS= read -r line || [[ -n $line ]]; do
     [[ -n $line ]] || continue

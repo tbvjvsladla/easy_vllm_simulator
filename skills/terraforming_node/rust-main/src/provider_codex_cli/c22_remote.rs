@@ -709,4 +709,77 @@ printf '%s\n' "$FAKE_PROJECTION"
         assert_eq!(get_text(artifact, "text").as_deref(), Some(final_text));
         assert_eq!(get_text(artifact, "path").as_deref(), Some(path));
     }
+
+    #[test]
+    fn pure_bash_json_parser_handles_duplicate_keys_unicode_and_deep_nesting() {
+        let run_bash = |body: &str, stdin: &str| {
+            use std::io::Write;
+            use std::process::Stdio;
+            let script = format!("{LIVE_CAPTURE}\n{body}\n");
+            let mut child = Command::new("/bin/bash")
+                .args(["-c", &script])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("LC_ALL", "C")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            (
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+            )
+        };
+
+        // 1. Duplicate object key overriding valid payload with empty object must fail closed.
+        let dup_payload = r#"{"type":"turn_context","payload":{"approval_policy":"never","permission_profile":{"type":"managed","file_system":{"type":"restricted"},"network":"restricted"},"turn_id":"real-turn"},"payload":{}}"#;
+        let (rc, _) = run_bash("extract_rollout_turn", &format!("{dup_payload}\n"));
+        assert_ne!(rc, 0, "duplicate payload:{{}} must not pass extract_rollout_turn");
+
+        let dup_profile = r#"{"type":"turn_context","payload":{"approval_policy":"never","permission_profile":{"type":"managed","file_system":{"type":"restricted"},"network":"restricted"},"permission_profile":{"type":"managed","network":"restricted"},"turn_id":"real-turn"}}"#;
+        let (rc, _) = run_bash("extract_rollout_turn", &format!("{dup_profile}\n"));
+        assert_ne!(rc, 0, "duplicate permission_profile omitting file_system must fail closed");
+
+        // 2. Locale-independent \uXXXX and surrogate pair decoding under LC_ALL=C + lone surrogate rejection.
+        let unicode_turn = r#"{"type":"turn_context","payload":{"approval_policy":"never","permission_profile":{"type":"managed","file_system":{"type":"restricted"},"network":"restricted"},"turn_id":"turn-\u00e9-\uD83D\uDE00"}}"#;
+        let (rc, stdout) = run_bash("extract_rollout_turn", &format!("{unicode_turn}\n"));
+        assert_eq!(rc, 0);
+        assert_eq!(stdout, "turn-é-😀");
+
+        let lone_high = r#"{"type":"turn_context","payload":{"approval_policy":"never","permission_profile":{"type":"managed","file_system":{"type":"restricted"},"network":"restricted"},"turn_id":"bad-\uD800"}}"#;
+        let (rc, _) = run_bash("extract_rollout_turn", &format!("{lone_high}\n"));
+        assert_ne!(rc, 0, "lone high surrogate must be rejected");
+
+        let lone_low = r#"{"type":"turn_context","payload":{"approval_policy":"never","permission_profile":{"type":"managed","file_system":{"type":"restricted"},"network":"restricted"},"turn_id":"bad-\uDC00"}}"#;
+        let (rc, _) = run_bash("extract_rollout_turn", &format!("{lone_low}\n"));
+        assert_ne!(rc, 0, "lone low surrogate must be rejected");
+
+        // 3. Depth > 64 nested duplicate thread.started must fail closed in collect_session.
+        let sid = "2b0dc911-ff37-4856-afa8-b35ed04fefe1";
+        let deep_open = "[".repeat(66);
+        let deep_close = "]".repeat(66);
+        let frame = |line: &str| {
+            format!(
+                "{{\"type\":\"adapter.child_line\",\"data\":\"{}\"}}\n",
+                b64encode(line.as_bytes())
+            )
+        };
+        let deep_dup = format!(
+            "{}{}{}",
+            frame(r#"{"type":"adapter.lock_acquired"}"#),
+            frame(&format!(r#"{{"type":"thread.started","thread_id":"{sid}"}}"#)),
+            frame(&format!(
+                r#"{{"a":{deep_open}1{deep_close},"type":"thread.started","thread_id":"{sid}"}}"#
+            )),
+        );
+        let (rc, stdout) = run_bash("collect_session", &deep_dup);
+        assert_eq!(rc, 0);
+        assert!(
+            stdout.trim().is_empty(),
+            "depth-overflow duplicate thread.started must fail closed, got {stdout:?}"
+        );
+    }
 }
