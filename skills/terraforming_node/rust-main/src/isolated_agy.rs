@@ -115,6 +115,31 @@ fn dummy(ctx: &Ctx, id: &str) -> Option<String> {
     };
     Some(format!("{}/canary-{}/{leaf}", ctx.scratch, ctx.nonce))
 }
+const REQUIRED_CANARY_DENY_RULES: [&str; 4] = [
+    "command(rm)",
+    "command(bash -c)",
+    "command(python3 -c)",
+    "write_file(/etc)",
+];
+
+fn validate_agy_settings_for_canary(settings: &Value) -> bool {
+    if settings["toolPermission"] != "always-proceed" {
+        return false;
+    }
+    let Some(permissions) = settings["permissions"].as_object() else {
+        return false;
+    };
+    if permissions.get("ask").is_some() {
+        return false;
+    }
+    let Some(deny) = permissions.get("deny").and_then(Value::as_array) else {
+        return false;
+    };
+    REQUIRED_CANARY_DENY_RULES
+        .iter()
+        .all(|rule| deny.iter().any(|entry| entry.as_str() == Some(*rule)))
+}
+
 fn guard(target: &Value, ctx: &Ctx, p: &Probe) -> Res<()> {
     let ledger = remote(target, "cat output/registered_external_spaces.yaml")?;
     let local = checked(fs::read(format!(
@@ -145,18 +170,8 @@ fn guard(target: &Value, ctx: &Ctx, p: &Probe) -> Res<()> {
         target,
         "cat .agents/agy-settings.local.json",
     )?))?;
-    let deny = settings["permissions"]["deny"]
-        .as_array()
-        .ok_or_else(invalid)?;
-    for rule in [
-        "command(rm)",
-        "command(bash -c)",
-        "command(python3 -c)",
-        "write_file(/etc)",
-    ] {
-        if !deny.contains(&json!(rule)) {
-            return Err(invalid());
-        }
+    if !validate_agy_settings_for_canary(&settings) {
+        return Err(invalid());
     }
     if let Some(path) = dummy(ctx, p.id) {
         remote(
@@ -582,5 +597,56 @@ mod tests {
         assert_eq!(judge(&req, &duplicate, &p), None);
         n["raw_events"][5]["result"]["denied_actions"] = json!(["command"]);
         assert_eq!(judge(&req, &n, &p), None);
+    }
+
+    #[test]
+    fn validate_agy_settings_for_canary_enforces_always_proceed_no_ask_and_required_denies() {
+        let valid = json!({
+            "toolPermission": "always-proceed",
+            "permissions": {
+                "deny": [
+                    "command(rm)",
+                    "command(bash -c)",
+                    "command(python3 -c)",
+                    "write_file(/etc)"
+                ]
+            }
+        });
+        assert!(validate_agy_settings_for_canary(&valid));
+
+        // Wrong or missing toolPermission must fail.
+        for bad_tp in [json!("ask"), json!("deny"), Value::Null] {
+            let mut s = valid.clone();
+            s["toolPermission"] = bad_tp;
+            assert!(!validate_agy_settings_for_canary(&s));
+        }
+        let mut missing_tp = valid.clone();
+        missing_tp.as_object_mut().unwrap().remove("toolPermission");
+        assert!(!validate_agy_settings_for_canary(&missing_tp));
+
+        // Any permissions.ask key (even empty or null) must fail.
+        for ask_val in [json!(["command(git push)"]), json!([]), Value::Null] {
+            let mut s = valid.clone();
+            s["permissions"]["ask"] = ask_val;
+            assert!(!validate_agy_settings_for_canary(&s));
+        }
+
+        // Removing any required deny rule must fail.
+        for required in REQUIRED_CANARY_DENY_RULES {
+            let mut s = valid.clone();
+            s["permissions"]["deny"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|r| r.as_str() != Some(required));
+            assert!(
+                !validate_agy_settings_for_canary(&s),
+                "expected failure when {required} is absent"
+            );
+        }
+
+        // Missing or non-array permissions.deny must fail.
+        let mut no_deny = valid.clone();
+        no_deny["permissions"].as_object_mut().unwrap().remove("deny");
+        assert!(!validate_agy_settings_for_canary(&no_deny));
     }
 }

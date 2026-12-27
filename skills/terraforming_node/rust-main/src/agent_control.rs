@@ -1,7 +1,8 @@
 //! Port of `agent_control.py` — the terraforming_node-owned, provider-neutral agent-control orchestrator.
 //!
-//! Reads a request JSON conforming to `schemas/agent-control-request.schema.json`, dispatches it to the
-//! provider adapter named by `provider` (v1 `provider_claude_code`, v2 `provider_codex_cli`), and prints the stable
+//! Reads a request JSON conforming to `schemas/agent-control-request.schema.json`, dispatches it via
+//! `ProviderRegistry` to the `ProviderAdapter` named by `provider` (v1 `provider_claude_code`,
+//! v2 `provider_codex_cli`, v2 `provider_agy`), and prints the stable
 //! sorted, indented result JSON conforming to `schemas/agent-control-result.schema.json`, exiting with
 //! `result["exit_code"]`. This module stays provider-neutral: it never builds a provider CLI command line (the
 //! self-test checks that boundary against this file's source).

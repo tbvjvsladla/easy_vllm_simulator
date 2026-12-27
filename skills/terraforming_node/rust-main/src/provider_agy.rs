@@ -1,7 +1,7 @@
 //! Antigravity print-mode adapter. Only a stream with one verified conversation can be resumed.
 use crate::agent_control::process::{OsErrorKind, RunError};
 use crate::provider::common::{
-    classify_http_status, extract_http_status_from_text, is_connection_error_text,
+    classify_http_status, extract_http_status_from_text, is_connection_error_text, validate_effort,
 };
 use crate::provider::{
     DenialReport, NormalizedObservation, NormalizedToolEvent, ProviderAdapter,
@@ -20,6 +20,7 @@ const MODEL: &str = "gemini-4-neon-medium";
 pub const BACKEND_DEFAULT_MODEL: &[(&str, &str)] = &[("google", MODEL)];
 pub const RUNNER_ALIASES: &[crate::agent_control::RunnerAlias] = &[("agy", ("google", MODEL))];
 const AGY_SSH_CLIENT_BUFFER_SECONDS: f64 = 8.0;
+const ALLOWED_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 pub fn supports() -> Value {
     json!({"schema_versions":[2],"budget_units":["wall_time"],"native_turn_limit":false,"resume":"explicit_native_id","structured_output":"stream-json","capabilities_mode":"workspace_settings"})
@@ -141,6 +142,9 @@ fn argv(req: &Value) -> Option<Vec<String>> {
         args.extend(["--conversation".into(), id.into()]);
     }
     if let Some(effort) = req["reasoning_effort"].as_str().filter(|e| *e != "default") {
+        if !validate_effort(Some(effort), ALLOWED_EFFORTS) {
+            return None;
+        }
         args.extend(["--effort".into(), effort.into()]);
     }
     match target["transport"].as_str()? {
@@ -610,10 +614,7 @@ fn evaluate(req: &Value, rc: Option<i32>, events: &[Value], stderr: &str) -> Val
 
 pub fn invoke(req: &Value) -> Value {
     let Some(args) = argv(req) else {
-        if req["target"]["transport"] == "ssh" {
-            return crate::agent_control::invalid_request_result(Some(req));
-        }
-        return evaluate(req, None, &[], "");
+        return crate::agent_control::invalid_request_result(Some(req));
     };
     let local = req["target"]["transport"] == "local";
     let cwd = if local {
@@ -669,11 +670,21 @@ pub fn violations(req: &Value) -> Vec<String> {
     {
         errors.push("invalid agy conversation UUID".into())
     }
+    match req.get("reasoning_effort") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(e)) if validate_effort(Some(e.as_str()), ALLOWED_EFFORTS) => {}
+        _ => errors.push("unsupported agy reasoning effort".into()),
+    }
+    if req["target"]["transport"] == "local" {
+        let settings_ok = req["target"]["work_dir"]
+            .as_str()
+            .is_some_and(|cwd| Path::new(&format!("{cwd}/.agents/agy-settings.local.json")).is_file());
+        if !settings_ok {
+            errors.push("missing local agy settings (.agents/agy-settings.local.json)".into());
+        }
+    }
     if req["target"]["transport"] == "ssh" && errors.is_empty() && argv(req).is_none() {
         errors.push("invalid agy SSH arguments (limit 100000 bytes per argument)".into())
-    }
-    if req["reasoning_effort"] == "minimal" {
-        errors.push("unsupported agy reasoning effort".into())
     }
     errors
 }
@@ -1096,5 +1107,82 @@ mod tests {
         assert_eq!(reaped["reason_codes"], json!(["TIMEOUT"]));
         assert_eq!(reaped["budget_outcome"], "external_interruption");
         assert!(crate::agent_control::schema_violations(&reaped, &schema, "$").is_empty());
+    }
+
+    #[test]
+    fn reasoning_effort_rejects_none_minimal_and_unknown_values() {
+        let mut req = request();
+        assert!(violations(&req).is_empty());
+        req["reasoning_effort"] = Value::Null;
+        assert!(violations(&req).is_empty());
+        for allowed in ["default", "low", "medium", "high", "xhigh", "max"] {
+            req["reasoning_effort"] = json!(allowed);
+            assert!(violations(&req).is_empty(), "expected allowed effort {allowed}");
+            assert!(argv(&req).is_some(), "expected argv for effort {allowed}");
+        }
+        for rejected in ["none", "minimal", "ultra", ""] {
+            req["reasoning_effort"] = json!(rejected);
+            let errs = violations(&req);
+            assert!(
+                errs.iter().any(|e| e.contains("reasoning effort")),
+                "expected reasoning effort violation for {rejected:?}, got {errs:?}"
+            );
+            assert!(argv(&req).is_none(), "expected argv None for {rejected:?}");
+            let out = invoke(&req);
+            assert_eq!(out["exit_code"], 2, "expected exit 2 for {rejected:?}");
+            assert_eq!(out["status"], "invalid_request");
+        }
+    }
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            if self.0.exists() {
+                std::fs::remove_dir_all(&self.0).ok();
+            }
+        }
+    }
+
+    #[test]
+    fn missing_local_settings_returns_violation_and_schema_valid_exit_2() {
+        let dir = TempDir(
+            std::env::temp_dir().join(format!("agy-local-settings-{}", std::process::id())),
+        );
+        if dir.0.exists() {
+            std::fs::remove_dir_all(&dir.0).unwrap();
+        }
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let mut req = request();
+        req["target"] = json!({
+            "transport": "local",
+            "role": "main",
+            "work_dir": dir.0.display().to_string(),
+        });
+
+        let errs = violations(&req);
+        assert!(
+            errs.iter().any(|e| e.contains("agy-settings.local.json")),
+            "expected missing local settings violation, got {errs:?}"
+        );
+        assert!(argv(&req).is_none());
+
+        let out = invoke(&req);
+        assert_eq!(out["status"], "invalid_request");
+        assert_eq!(out["exit_code"], 2);
+        assert_eq!(out["reason_codes"], json!(["REQUEST_SCHEMA_INVALID"]));
+        let schema = crate::agent_control::load_schema(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../schemas/agent-control-result.schema.json"),
+        )
+        .unwrap();
+        let schema_errs = crate::agent_control::schema_violations(&out, &schema, "$");
+        assert!(schema_errs.is_empty(), "{schema_errs:?}");
+
+        // Once the settings file exists, violations clear and argv builds.
+        std::fs::create_dir_all(dir.0.join(".agents")).unwrap();
+        std::fs::write(dir.0.join(".agents/agy-settings.local.json"), "{}").unwrap();
+        assert!(violations(&req).is_empty());
+        assert!(argv(&req).is_some());
     }
 }

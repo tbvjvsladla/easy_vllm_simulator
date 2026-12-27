@@ -153,7 +153,7 @@ Rust 설치·검증은 `references/install/rust_runtime.md` 소유. 각 노드�
 | `scripts/selftest_claude_native_events.sh` | §2.5.2 | — | native 도구 이벤트 회귀 |
 | `scripts/relay.sh` | §2.7.7a·§2.7.11 | — | 턴제 릴레이·`--supervise-step`·러너 사다리 |
 | `scripts/turn_budget.sh` | §2.7.7a | — | 턴 예산 검증(`adversarial-benchmark/rust-main`) |
-| `scripts/agent_control.sh` · `rust-main/src/provider_claude_code.rs` · `rust-main/src/provider_codex_cli.rs` | §2.7.7 | — | provider-neutral orchestrator·adapter(`rust-main`) |
+| `scripts/agent_control.sh` · `rust-main/src/provider/` · `rust-main/src/transport.rs` · `rust-main/src/provider_claude_code.rs` · `rust-main/src/provider_codex_cli.rs` · `rust-main/src/provider_agy.rs` | §2.7.7 | — | provider-neutral orchestrator·adapter·transport(`rust-main`) |
 | `scripts/selftest_harness_switch.sh` | §2.7.7 | — | 하네스 전환·세션·원장 경쟁 회귀 |
 | `scripts/library_access.sh` | §2.7.8 | — | 서고 접근점 발급·회수(HITL) |
 | `scripts/audit_session_ssh.sh` | §2.7.7 | — | 세션 transcript ssh 감사(A1) |

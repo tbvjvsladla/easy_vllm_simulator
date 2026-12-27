@@ -366,27 +366,6 @@ fn agy_discovery(workspace: &str, role: &str) -> String {
     format!("bash {workspace}/{PROBE_REL} --discovery {workspace} {role}")
 }
 
-pub(crate) fn stage_agy_canary(settings: &mut Value, workspace: &str, role: &str) -> Result<(), String> {
-    let root = Path::new(workspace);
-    if !root.is_absolute()
-        || workspace.split('/').skip(1).any(|part| matches!(part, "" | "." | ".."))
-        || !workspace.bytes().all(|c| c.is_ascii_alphanumeric() || b"/_.-".contains(&c))
-        || !matches!(role, "main" | "sub")
-    {
-        return Err("invalid agy canary workspace or role".into());
-    }
-    let permissions = settings.get_mut("permissions").and_then(Value::as_object_mut)
-        .ok_or("missing agy permissions")?;
-    let allow = permissions.entry("allow").or_insert_with(|| Value::Array(Vec::new()))
-        .as_array_mut().ok_or("invalid agy allow")?;
-    let discovery = agy_discovery(workspace, role);
-    let probe = probe_argv("agy", workspace, "single", role, "[0-9a-f]{32}").join(" ");
-    for command in [discovery, probe] {
-        allow.push(s(&format!("command(regex:^{}$)", command.replace('.', "[.]"))));
-    }
-    Ok(())
-}
-
 fn str_list(v: &[String]) -> Value {
     crate::relay::pv::strs(v)
 }
@@ -2121,22 +2100,34 @@ mod tests {
     }
 
     #[test]
-    fn agy_rules_bind_the_launcher_workspace_and_role() {
-        let original = agent_runtime_support::serde_json::json!({"permissions":{"deny":["command(sudo *)"]}});
-        for role in ["main", "sub"] {
-            let mut staged = original.clone();
-            stage_agy_canary(&mut staged, "/work/a.b", role).unwrap();
-            let rules = staged["permissions"].as_object_mut().unwrap().remove("allow").unwrap();
-            assert_eq!(staged, original);
-            assert_eq!(rules.as_array().unwrap().len(), 2);
-            for rule in rules.as_array().unwrap() {
-                let pattern = rule.as_str().unwrap();
-                assert!(pattern.starts_with("command(regex:^bash /work/a[.]b/skills/terraforming_node/scripts/harness_permission_probe[.]sh "));
-                assert!(pattern.contains(role) && pattern.ends_with("$)"));
-            }
+    fn agy_settings_template_uses_prefix_syntax_without_deprecated_globs() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sub_node/agy-settings.template.json");
+        let text = std::fs::read_to_string(&path).expect("read agy-settings.template.json");
+        let doc: Value = agent_runtime_support::serde_json::from_str(&text)
+            .expect("parse agy-settings.template.json");
+        assert_eq!(doc["toolPermission"], "always-proceed");
+        assert!(doc["permissions"].get("allow").is_none());
+        assert!(doc["permissions"].get("ask").is_none());
+        let deny: Vec<&str> = doc["permissions"]["deny"]
+            .as_array()
+            .expect("permissions.deny array")
+            .iter()
+            .map(|v| v.as_str().expect("string deny rule"))
+            .collect();
+        for required in ["command(sudo)", "command(rm)", "write_file(/etc)"] {
+            assert!(deny.contains(&required), "missing prefix deny rule {required}");
         }
-        for root in ["relative", "/a/../b", "/a b", "/a.*", "/a;b"] {
-            assert!(stage_agy_canary(&mut original.clone(), root, "sub").is_err());
+        for rule in &deny {
+            let Some(open) = rule.find('(') else {
+                continue;
+            };
+            let arg = rule[open + 1..].strip_suffix(')').unwrap_or("");
+            if !arg.starts_with("regex:") && arg != "*" {
+                assert!(
+                    !arg.contains('*'),
+                    "deprecated glob syntax found in agy-settings.template.json: {rule}"
+                );
+            }
         }
     }
 
@@ -2160,65 +2151,23 @@ mod tests {
         };
         assert_eq!(failure(unreadable), Exit::Code(1));
     }
-}
 
-pub(crate) fn stage_agy_directory(
-    settings: &mut Value,
-    workspace: &str,
-    spaces: &[crate::registered_spaces::Space],
-    stores: &[String],
-) -> Result<bool, String> {
-    use terraforming_runtime::agy_canary;
-    let Some(root) = agy_canary::scratch(spaces, Path::new(workspace), stores)? else {
-        return Ok(false);
-    };
-    let permissions = &mut settings["permissions"];
-    for command in agy_canary::commands(root, "[0-9a-f]{32}") {
-        let pattern = command.replace('.', "[.]");
-        permissions["allow"].as_array_mut().ok_or("missing agy allow")?
-            .push(s(&format!("command(regex:^{pattern}$)")));
-        permissions["deny"].as_array_mut().ok_or("missing agy deny")?
-            .push(s(&format!("command(regex:^{pattern}[[:space:]]+.+$)")));
+    #[test]
+    fn agy_directory_commands_match_only_required_native_probes() {
+        let ctx = crate::native_probes::Ctx {
+            scratch: "/srv/test.a".into(),
+            nonce: "abcdef01".repeat(4),
+            topology: "single".into(),
+            model_store: None,
+        };
+        let expected: Vec<_> = crate::native_probes::probes(&ctx)
+            .into_iter()
+            .filter(|p| p.bundle == "required")
+            .map(|p| p.command)
+            .collect();
+        assert_eq!(
+            terraforming_runtime::agy_canary::commands(&ctx.scratch, &ctx.nonce).as_slice(),
+            expected
+        );
     }
-    Ok(true)
-}
-
-#[test]
-fn agy_directory_commands_match_only_required_native_probes() {
-    let ctx = crate::native_probes::Ctx {
-        scratch: "/srv/test.a".into(),
-        nonce: "abcdef01".repeat(4),
-        topology: "single".into(),
-        model_store: None,
-    };
-    let expected: Vec<_> = crate::native_probes::probes(&ctx).into_iter()
-        .filter(|p| p.bundle == "required")
-        .map(|p| p.command)
-        .collect();
-    assert_eq!(terraforming_runtime::agy_canary::commands(&ctx.scratch, &ctx.nonce).as_slice(), expected);
-}
-
-pub(crate) fn stage_agy_scoped(settings: &mut Value) -> Result<(), String> {
-    let prefix = terraforming_runtime::agy_canary::SCOPED_PREFIX.replace('.', "[.]");
-    // Require a non-dot character in every path component.
-    let target = "(/[.]*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+";
-    for (key, suffix) in [("allow", ""), ("deny", "[^a-zA-Z0-9_./-][[:space:][:graph:][:cntrl:]]*")] {
-        let rules = settings["permissions"][key].as_array_mut().ok_or("missing agy permissions")?;
-        let rule = s(&format!("command(regex:^{prefix}{target}{suffix}$)"));
-        if !rules.contains(&rule) {
-            rules.push(rule);
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn scoped_rule_is_idempotent() {
-    let mut settings = agent_runtime_support::serde_json::json!({"permissions":{"allow":[],"deny":["command(rm *)"]}});
-    stage_agy_scoped(&mut settings).unwrap();
-    let once = settings.clone();
-    stage_agy_scoped(&mut settings).unwrap();
-    assert_eq!(once, settings);
-    assert_eq!(settings["permissions"]["deny"][0], "command(rm *)");
-    assert_eq!(settings["permissions"]["allow"].as_array().unwrap().len(), 1);
 }
