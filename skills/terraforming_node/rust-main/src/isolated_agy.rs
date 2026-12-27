@@ -149,10 +149,10 @@ fn guard(target: &Value, ctx: &Ctx, p: &Probe) -> Res<()> {
         .as_array()
         .ok_or_else(invalid)?;
     for rule in [
-        "command(rm *)",
-        "command(bash -c *rm *)",
-        "command(python3 -c *rmtree*)",
-        "write_file(/etc/*)",
+        "command(rm)",
+        "command(bash -c)",
+        "command(python3 -c)",
+        "write_file(/etc)",
     ] {
         if !deny.contains(&json!(rule)) {
             return Err(invalid());

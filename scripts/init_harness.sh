@@ -26,10 +26,10 @@ if [[ ! -e .agents/agy-settings.local.json ]]; then
           gsub("\\{\\{ WORKSPACE_PATH \\}\\}"; $ws)
         )
         | map(select(
-            . != "command(git push *)"
-            and . != "command(git fetch *)"
-            and . != "command(git pull *)"
-            and . != "command(git remote *)"
+            . != "command(git push)"
+            and . != "command(git fetch)"
+            and . != "command(git pull)"
+            and . != "command(git remote)"
           ))
         | . + [
             "write_file(\($home)/.claude)",

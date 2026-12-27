@@ -57,7 +57,7 @@ codex-cli 0.172.0이다.
   않으면 Codex 증거를 diff 판정으로 남겨 사용자에게 알린다.
   [Rules](https://learn.chatgpt.com/docs/agent-configuration/rules)
 - Antigravity CLI(`agy`)는 2026-12-27T10:30Z 공식 문서 조회 및 `agy 1.6.3`/`1.6.4` 검증 기준이다.
-  - 규칙 우선순위는 `deny > ask > allow`이며, `toolPermission: "always-proceed"`에서도 `deny`는 즉시 차단하고 `ask`는 확인을 요구한다(헤드리스 `-p`에서는 `auto-denied`, 서브에이전트에서는 `Alt+J` 대기 및 60초 타임아웃 위험이 있으므로 저장소 정본에는 `permissions.ask`를 두지 않고 금지선만 `permissions.deny`에 둔다).
+  - 규칙 우선순위는 `deny > ask > allow`이며, `toolPermission: "always-proceed"`에서도 `deny`는 즉시 차단하고 `ask`는 확인을 요구한다(헤드리스 `-p`에서는 `auto-denied`, 서브에이전트에서는 `Alt+J` 대기 및 60초 타임아웃 위험이 있으므로 저장소 정본에는 `permissions.ask`를 두지 않고 금지선만 `permissions.deny`에 둔다). `command(prefix)`는 단어별 리터럴 prefix 매칭(정규식은 `regex:` 접두)이고 `write_file(/path)`는 하위 재귀 매칭이므로 Claude 식 말미 `*`/`/*` 글로브를 붙이지 않는다(`command(rm)` · `write_file(/etc)` 형태; 말미 `*`를 붙이면 리터럴 `*` 토큰으로 해석돼 `always-proceed`에서 차단이 누락됨을 실기동으로 확인).
   - `agy`는 저장소 로컬 설정 파일을 자동 발견하지 않고 전역 `~/.gemini/antigravity-cli/settings.json` 또는 세션 전용 `--settings <파일>`만 읽는다(`"$schema"` 등 미등록 최상위 키는 `--settings`에서 거부된다). 따라서 대화형은 `bash scripts/e2e.sh agy`, 비대화 위임은 `--settings .agents/agy-settings.local.json`을 필수 진입점으로 사용한다.
   - `agentMode: "auto"`는 개인 계정 및 Linux userns 기반 터미널 샌드박스 가능 호스트 전용이며 Workspace/Enterprise 계정이나 비-userns 컨테이너에서는 `default`로 폴백한다. 정본 `sub_node/agy-settings.template.json`과 `scripts/init_harness.sh`는 `agentMode: "accept-edits"`, `toolPermission: "always-proceed"`, `enableTerminalSandbox: false`, `allowNonWorkspaceAccess: true`, `artifactReviewPolicy: "always-proceed"`를 공통 기본으로 두고 외부 쓰기 경계는 `.agents/hooks.json`의 `space_gate` `PreToolUse` 훅과 `permissions.deny`로 집행한다.
   - `--dangerously-skip-permissions`는 어떤 경로에서도 허용하지 않으며, 전역 `~/.gemini/antigravity-cli/settings.json`은 자동 수정하지 않는다.

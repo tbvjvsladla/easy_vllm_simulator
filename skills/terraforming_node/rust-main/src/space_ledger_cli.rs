@@ -419,10 +419,10 @@ fn stage_file(path: &std::path::Path, bytes: &[u8], check: bool) -> std::io::Res
 /// Sub-only local-Git-only deny rules removed when staging the main node's agy settings.
 /// Destructive Git rules (`push --force`, `reset --hard`, `clean -f*`, `filter-*`, `branch -D`) remain denied on main.
 const SUB_ONLY_GIT_DENIES: [&str; 4] = [
-    "command(git push *)",
-    "command(git fetch *)",
-    "command(git pull *)",
-    "command(git remote *)",
+    "command(git push)",
+    "command(git fetch)",
+    "command(git pull)",
+    "command(git remote)",
 ];
 
 fn validate_home_path(raw: &str) -> std::io::Result<String> {
@@ -594,12 +594,12 @@ mod agy_staging_tests {
             .filter_map(serde_json::Value::as_str)
             .collect();
         for kept in [
-            "command(rm *)",
+            "command(rm)",
             "command(git push --force)",
             "command(git reset --hard)",
             "command(git clean -f)",
             "command(git branch -D)",
-            "write_file(/etc/*)",
+            "write_file(/etc)",
         ] {
             assert!(denies.contains(&kept), "missing main deny: {kept}");
         }
