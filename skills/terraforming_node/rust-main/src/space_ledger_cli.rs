@@ -416,6 +416,71 @@ fn stage_file(path: &std::path::Path, bytes: &[u8], check: bool) -> std::io::Res
     std::fs::write(path, bytes)
 }
 
+/// Sub-only local-Git-only deny rules removed when staging the main node's agy settings.
+/// Destructive Git rules (`push --force`, `reset --hard`, `clean -f*`, `filter-*`, `branch -D`) remain denied on main.
+const SUB_ONLY_GIT_DENIES: [&str; 4] = [
+    "command(git push *)",
+    "command(git fetch *)",
+    "command(git pull *)",
+    "command(git remote *)",
+];
+
+fn validate_home_path(raw: &str) -> std::io::Result<String> {
+    use std::io::Error;
+    if raw.is_empty() || !raw.starts_with('/') {
+        return Err(Error::other("home directory must be an absolute path"));
+    }
+    let norm = raw.trim_end_matches('/');
+    if norm.is_empty() {
+        return Err(Error::other("home directory cannot be root"));
+    }
+    if norm
+        .bytes()
+        .any(|b| b < 0x20 || b == 0x7f || matches!(b, b'\'' | b'"' | b'(' | b')'))
+    {
+        return Err(Error::other("home directory contains unsupported characters"));
+    }
+    if norm.split('/').skip(1).any(|part| matches!(part, "" | "." | "..")) {
+        return Err(Error::other("home directory must be a canonical POSIX path"));
+    }
+    Ok(norm.to_string())
+}
+
+fn resolve_home_from_passwd(uid: u32, passwd: &str, env_home: Option<&str>) -> std::io::Result<String> {
+    use std::io::Error;
+    let passwd_home = passwd
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split(':');
+            let _name = fields.next()?;
+            let _pw = fields.next()?;
+            let entry_uid: u32 = fields.next()?.parse().ok()?;
+            let _gid = fields.next()?;
+            let _gecos = fields.next()?;
+            let dir = fields.next()?;
+            (entry_uid == uid).then_some(dir)
+        })
+        .ok_or_else(|| Error::other(format!("no /etc/passwd entry for uid {uid}")))?;
+    let canonical_home = validate_home_path(passwd_home)?;
+    if let Some(raw_env) = env_home.filter(|s| !s.is_empty()) {
+        let env_norm = validate_home_path(raw_env)?;
+        if env_norm != canonical_home {
+            return Err(Error::other(format!(
+                "HOME ({env_norm}) does not match /etc/passwd home ({canonical_home})"
+            )));
+        }
+    }
+    Ok(canonical_home)
+}
+
+fn current_user_home() -> std::io::Result<String> {
+    // SAFETY: geteuid has no arguments or preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let passwd = std::fs::read_to_string("/etc/passwd")?;
+    let env_home = std::env::var("HOME").ok();
+    resolve_home_from_passwd(uid, &passwd, env_home.as_deref())
+}
+
 fn stage_main_harnesses(repo: &std::path::Path, manifest: &agent_runtime_support::serde_json::Value, check: bool) -> std::io::Result<()> {
     use std::io::Error;
     let stage = repo.join("permission_staging/main");
@@ -430,13 +495,22 @@ fn stage_main_harnesses(repo: &std::path::Path, manifest: &agent_runtime_support
     let workspace = repo.canonicalize()?;
     let path = workspace.to_str().ok_or_else(|| Error::other("workspace is not UTF-8"))?;
     if path.contains('\'') { return Err(Error::other("single quote in hook path")); }
+    let home = current_user_home()?;
     for (template, active) in [("agy-settings", "agy-settings.local.json"), ("agy-hooks", "hooks.json")] {
         let text = std::fs::read_to_string(repo.join(format!("skills/terraforming_node/sub_node/{template}.template.json")))?;
         let rendered = text.replace("{{ WORKSPACE_PATH }}", path);
         let mut value: agent_runtime_support::serde_json::Value = agent_runtime_support::serde_json::from_str(&rendered)?;
-        if let Some(denies) = value["permissions"]["deny"].as_array_mut() {
-            // Only the sub is local-Git-only.
-            denies.retain(|d| !d.as_str().is_some_and(|s| s.starts_with("command(git ")));
+        if template == "agy-settings" {
+            if let Some(denies) = value["permissions"]["deny"].as_array_mut() {
+                // Only the sub is local-Git-only; destructive Git denies stay active on main.
+                denies.retain(|d| !d.as_str().is_some_and(|s| SUB_ONLY_GIT_DENIES.contains(&s)));
+                for suffix in [".claude", ".codex", ".gemini"] {
+                    let rule = agent_runtime_support::serde_json::Value::String(format!("write_file({home}/{suffix})"));
+                    if !denies.contains(&rule) {
+                        denies.push(rule);
+                    }
+                }
+            }
         }
         if manifest["topology"] == "single" && template == "agy-settings" {
             crate::bootstrap_canary::stage_agy_canary(&mut value, path, "main").map_err(Error::other)?;
@@ -450,4 +524,93 @@ fn stage_main_harnesses(repo: &std::path::Path, manifest: &agent_runtime_support
         stage_file(&stage.join("agy").join(active), (json::pretty(&value) + "\n").as_bytes(), check)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod agy_staging_tests {
+    use super::*;
+    use agent_runtime_support::serde_json::{self, json};
+
+    #[test]
+    fn resolve_home_handles_env_clear_and_rejects_bad_paths() {
+        let passwd = "root:x:0:0:root:/root:/bin/bash\nops:x:1000:1000:ops:/home/ops:/bin/bash\n";
+        assert_eq!(resolve_home_from_passwd(1000, passwd, None).unwrap(), "/home/ops");
+        assert_eq!(resolve_home_from_passwd(1000, passwd, Some("/home/ops/")).unwrap(), "/home/ops");
+        assert!(resolve_home_from_passwd(1000, passwd, Some("/home/other")).is_err());
+        assert!(resolve_home_from_passwd(9999, passwd, None).is_err());
+        for bad in ["", "/", "relative/home", "/home/../etc", "/home/a'b", "/home/a(b)"] {
+            assert!(validate_home_path(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn stage_main_harnesses_keeps_autonomous_keys_and_destructive_git_denies() {
+        let dir = std::env::temp_dir().join(format!("evllm-agy-stage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".codex/rules")).unwrap();
+        std::fs::create_dir_all(dir.join("skills/terraforming_node/sub_node")).unwrap();
+        std::fs::write(dir.join(".codex/config.toml"), "approval_policy = \"never\"\n").unwrap();
+        std::fs::write(dir.join(".codex/rules/main.rules"), "# rules\n").unwrap();
+        let template_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sub_node");
+        for name in ["agy-settings.template.json", "agy-hooks.template.json"] {
+            std::fs::copy(
+                template_dir.join(name),
+                dir.join("skills/terraforming_node/sub_node").join(name),
+            )
+            .unwrap();
+        }
+        let git = |args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "test"]);
+        git(&["add", ".codex/config.toml", ".codex/rules/main.rules"]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        let manifest = json!({"topology": "multi", "self_role": "main"});
+        stage_main_harnesses(&dir, &manifest, false).unwrap();
+        stage_main_harnesses(&dir, &manifest, true).unwrap();
+
+        let staged: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("permission_staging/main/agy/agy-settings.local.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(staged["agentMode"], "accept-edits");
+        assert_eq!(staged["toolPermission"], "always-proceed");
+        assert_eq!(staged["enableTerminalSandbox"], false);
+        assert_eq!(staged["allowNonWorkspaceAccess"], true);
+        assert_eq!(staged["artifactReviewPolicy"], "always-proceed");
+        assert!(staged["permissions"].get("ask").is_none());
+        let denies: Vec<&str> = staged["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        for kept in [
+            "command(rm *)",
+            "command(git push --force)",
+            "command(git reset --hard)",
+            "command(git clean -f)",
+            "command(git branch -D)",
+            "write_file(/etc/*)",
+        ] {
+            assert!(denies.contains(&kept), "missing main deny: {kept}");
+        }
+        for dropped in SUB_ONLY_GIT_DENIES {
+            assert!(!denies.contains(&dropped), "sub-only deny leaked to main: {dropped}");
+        }
+        let home = current_user_home().unwrap();
+        for suffix in [".claude", ".codex", ".gemini"] {
+            let expected = format!("write_file({home}/{suffix})");
+            assert!(denies.contains(&expected.as_str()), "missing home deny: {expected}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

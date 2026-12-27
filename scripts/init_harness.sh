@@ -10,19 +10,34 @@ if [[ ! -e .claude/settings.local.json ]]; then
     printf '%s\n' '{"permissions":{"allow":["Bash(cd *)"]}}' > .claude/settings.local.json
 fi
 if [[ ! -e .agents/agy-settings.local.json ]]; then
-    [[ $HOME =~ ^/[-a-zA-Z0-9_./[:blank:]]+$ ]] || { echo 'Unsupported HOME' >&2; exit 1; }
-    cat >.agents/agy-settings.local.json <<JSON
-{
-  "agentMode": "accept-edits",
-  "toolPermission": "always-proceed",
-  "permissions": {
-    "deny": ["command(git push --force)", "command(git push -f)", "command(git push --force-with-lease)",
-             "command(git reset --hard)", "command(git clean -f)", "command(git clean -fd)", "command(git clean -fdx)",
-             "command(git filter-branch)", "command(git filter-repo)", "command(git branch -D)",
-             "write_file($HOME/.claude)", "write_file($HOME/.codex)", "write_file($HOME/.gemini)"],
-    "ask": ["command(git push)", "command(git rebase)"]
-  }
-}
-JSON
+    TMPL=skills/terraforming_node/sub_node/agy-settings.template.json
+    [[ -r $TMPL ]] || { echo "Missing tracked $TMPL" >&2; exit 1; }
+    command -v jq >/dev/null 2>&1 || { echo 'Missing jq for rendering agy settings' >&2; exit 1; }
+    HOME_NORM=${HOME%/}
+    WS=$(pwd -P)
+    WS_NORM=${WS%/}
+    for p in "$HOME_NORM" "$WS_NORM"; do
+        [[ -n $p && $p =~ ^/[-a-zA-Z0-9_./[:blank:]]+$ && "/$p/" != *"/../"* && "/$p/" != *"/./"* ]] \
+            || { echo "Unsupported path for agy settings: $p" >&2; exit 1; }
+    done
+    jq --arg ws "$WS_NORM" --arg home "$HOME_NORM" '
+      .permissions.deny |= (
+        map(
+          gsub("\\{\\{ WORKSPACE_PATH \\}\\}"; $ws)
+        )
+        | map(select(
+            . != "command(git push *)"
+            and . != "command(git fetch *)"
+            and . != "command(git pull *)"
+            and . != "command(git remote *)"
+          ))
+        | . + [
+            "write_file(\($home)/.claude)",
+            "write_file(\($home)/.codex)",
+            "write_file(\($home)/.gemini)"
+          ]
+        | unique
+      )
+    ' "$TMPL" > .agents/agy-settings.local.json
 fi
 git config core.hooksPath .githooks
