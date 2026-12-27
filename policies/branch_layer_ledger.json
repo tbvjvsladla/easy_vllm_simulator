@@ -242,6 +242,94 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612272045-single-to-multi-agy-deny-syntax",
+      "utc": "2026-12-27T11:25:00Z",
+      "departure": "single-node",
+      "departure_commit": "d4790bd1e174abf06638ad7906297eec8961847f",
+      "approved_by": "user (approved task evllm-agy-perms-261227200500)",
+      "approved_utc": "2026-12-27T11:00:18Z",
+      "_reach": "multi-node vs single-node@d4790bd1e1 공통층 동기화 (AGY 권한 단일 정본화 및 자율 실행 키 보완)",
+      "classification": [
+        {
+          "file": "scripts/init_harness.sh",
+          "verdict": "common_promote",
+          "reason": "AGY 권한 단일 정본 렌더링",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/sub_node/agy-settings.template.json",
+          "verdict": "common_promote",
+          "reason": "AGY 자율 실행 5종 키 및 금지선 정본화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/space_ledger_cli.rs",
+          "verdict": "common_promote",
+          "reason": "메인 AGY 스테이징 파괴적 Git 유지 및 UID 홈 경로 해석",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/render_sub_env/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "AGY 스테이징 자율 키·바이트 동일 회귀 검증",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/references/install/permission_charter.md",
+          "verdict": "common_promote",
+          "reason": "AGY 공식 문서 권한 규칙 정본화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/references/install/harness_environment.md",
+          "verdict": "common_promote",
+          "reason": "AGY 진입·설치 계약 보강",
+          "provenance": "agent-judged"
+        }
+      ],
+      "recorded_at": "2026-12-27T11:43:01Z",
+      "source_commit": "52dfc66e4cd6e3da9dcdc0534cc9287ff36ee498",
+      "target_commit": "5874feb5140d7c31ee9f4db10039399db7a360e8",
+      "decisions": [
+        {
+          "file": "scripts/init_harness.sh",
+          "verdict": "common_promote",
+          "reason": "공식 agy 단어 접두사 및 재귀 경로 deny 문법 교정 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/references/install/permission_charter.md",
+          "verdict": "common_promote",
+          "reason": "공식 agy 단어 접두사 및 재귀 경로 deny 문법 교정 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/isolated_agy.rs",
+          "verdict": "common_promote",
+          "reason": "공식 agy 단어 접두사 및 재귀 경로 deny 문법 교정 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/render_sub_env/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공식 agy 단어 접두사 및 재귀 경로 deny 문법 교정 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/space_ledger_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공식 agy 단어 접두사 및 재귀 경로 deny 문법 교정 동기화",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/sub_node/agy-settings.template.json",
+          "verdict": "common_promote",
+          "reason": "공식 agy 단어 접두사 및 재귀 경로 deny 문법 교정 동기화",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
