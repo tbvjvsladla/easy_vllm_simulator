@@ -330,6 +330,284 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612280148-single-to-multi-node-orch-a2a-repack",
+      "utc": "2026-12-27T16:48:30Z",
+      "departure": "single-node",
+      "departure_commit": "898b882261e1530914786ec6fd6928032612217f",
+      "approved_by": "user (approved task evllm-node-orch-a2a-261228001500)",
+      "approved_utc": "2026-12-27T12:50:27Z",
+      "_reach": "multi-node vs single-node@898b882261 공통층 동기화 (terraforming_node ProviderAdapter·Transport 계승, AGY 7건 해소, rust-repack 정리)",
+      "recorded_at": "2026-12-27T16:48:30Z",
+      "source_commit": "898b882261e1530914786ec6fd6928032612217f",
+      "target_commit": "1bd8fbd5c640531b87d95140594a037a446950a9",
+      "classification": [
+        {
+          "file": "skills/terraforming_node/SKILL.md",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/references/orchestration/agent-control-adapter.md",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/agent_card.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/agent_control.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/audit_ssh.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/bootstrap_canary.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/isolated_agy.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/library_access.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/native_probes.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/provider/common.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/provider/mod.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/provider_agy.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/provider_claude_code.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/provider_codex_cli.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/provider_codex_cli/c22_live_capture.sh",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/provider_codex_cli/c22_remote.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/publish_install_request.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/relay/core.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/relay/dispatch.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/relay/pv.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/render_sub_env.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/render_sub_env/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/space_ledger_cli.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/staleness_gate.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/transport.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/agent_guard.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/argp.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/blackbox_collect.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/blackbox_eta.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/blackbox_events.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/blackbox_session.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/blackbox_thermal.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/check_sub_hint_equip.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/harness_permission_probe.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/logs_lifecycle.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/permission_drift.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/py.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/pyhelp.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/pytime.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/raise.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/regen_envelope.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/seed_journal.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/stress.rs",
+          "verdict": "common_promote",
+          "reason": "terraforming_node 공통층 A2A ProviderAdapter/Transport 계승, AGY 권한 정합 잔여 7건 해소 및 rust-repack 정리",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
