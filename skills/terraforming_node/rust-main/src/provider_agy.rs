@@ -743,11 +743,10 @@ pub fn extract_observation(result: &Value) -> NormalizedObservation {
             tool["parameters"]["Path"]
                 .as_str()
                 .map(|p| (ToolKind::Write, p.to_owned()))
-        } else if denied(step) {
-            Some((ToolKind::Other, String::new()))
         } else {
             None
-        };
+        }
+        .or_else(|| denied(step).then_some((ToolKind::Other, String::new())));
         let Some((kind, target)) = classified else {
             continue;
         };
@@ -1184,5 +1183,35 @@ mod tests {
         std::fs::write(dir.0.join(".agents/agy-settings.local.json"), "{}").unwrap();
         assert!(violations(&req).is_empty());
         assert!(argv(&req).is_some());
+    }
+
+    #[test]
+    fn denied_write_step_without_path_remains_observable_as_undeclared_denial() {
+        let result = json!({
+            "provider": "agy",
+            "reason_codes": ["PERMISSION_DENIED"],
+            "raw_events": [{
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": SID,
+                    "step_index": 7,
+                    "step_type": "tool",
+                    "state": "ERROR",
+                    "tool_info": {
+                        "name": "write_file",
+                        "parameters": {},
+                        "error": {"message": "permission check failed for write_file"}
+                    }
+                }
+            }]
+        });
+        let obs = extract_observation(&result);
+        assert_eq!(obs.tool_events.len(), 1);
+        assert!(obs.tool_events[0].denied);
+        let undeclared = crate::native_probes::undeclared_denials(&result, &[]);
+        assert!(
+            !undeclared.is_empty(),
+            "denied write_file without parameters.Path must not fail open"
+        );
     }
 }

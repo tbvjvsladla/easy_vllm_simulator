@@ -99,13 +99,13 @@ fn match_http_prefix_status(lower: &str) -> Option<u16> {
         if !has_word_boundary_before(bytes, i) {
             continue;
         }
-        let rest = &lower[i..];
+        let rest = &bytes[i..];
         for prefix in prefixes {
-            let Some(after) = rest.strip_prefix(prefix) else {
+            let Some(after) = rest.strip_prefix(prefix.as_bytes()) else {
                 continue;
             };
             let mut pos = i + prefix.len();
-            if prefix == "http" && after.starts_with('/') {
+            if prefix == "http" && after.starts_with(b"/") {
                 pos += 1;
                 if pos < bytes.len() && bytes[pos].is_ascii_digit() {
                     pos += 1;
@@ -139,7 +139,7 @@ fn match_paren_code_status(lower: &str) -> Option<u16> {
             continue;
         }
         for tok in tokens {
-            if !lower[i..].starts_with(tok) {
+            if !bytes[i..].starts_with(tok.as_bytes()) {
                 continue;
             }
             let mut pos = i + tok.len();
@@ -151,7 +151,7 @@ fn match_paren_code_status(lower: &str) -> Option<u16> {
                 continue;
             }
             pos = skip_sep(bytes, pos + 1, b"");
-            if !lower[pos..].starts_with("code") {
+            if !bytes[pos..].starts_with(b"code") {
                 continue;
             }
             pos += 4;
@@ -231,7 +231,11 @@ fn match_status_reason_phrase(lower: &str) -> Option<u16> {
         }
         let after_num = i + 3;
         let next = skip_sep(bytes, after_num, b"");
-        if next > after_num && PHRASES.iter().any(|p| lower[next..].starts_with(p)) {
+        if next > after_num
+            && PHRASES
+                .iter()
+                .any(|p| bytes[next..].starts_with(p.as_bytes()))
+        {
             return Some(code);
         }
     }
@@ -358,6 +362,16 @@ mod tests {
         assert_eq!(extract_http_status_from_text("502 Bad Gateway"), Some(502));
         assert_eq!(extract_http_status_from_text("exited 127"), None);
         assert_eq!(extract_http_status_from_text("port 5000 bound"), None);
+        // Non-ASCII multi-byte UTF-8 diagnostics must never panic on byte-index scanning.
+        assert_eq!(extract_http_status_from_text("한국어 오류 메시지 — 백엔드 응답 없음"), None);
+        assert_eq!(
+            extract_http_status_from_text("백엔드 호출 실패: API Error: 503 과부하"),
+            Some(503)
+        );
+        assert_eq!(
+            extract_http_status_from_text("할당량 초과: RESOURCE_EXHAUSTED (code 429) — 재시도"),
+            Some(429)
+        );
     }
 
     #[test]
