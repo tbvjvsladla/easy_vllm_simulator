@@ -238,7 +238,7 @@ pub fn strptime_checked(text: &str, fmt: &str) -> Result<DateTime, String> {
 }
 
 /// The proleptic Gregorian date of a day count since 1970-01-01.
-pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -323,26 +323,11 @@ pub fn parse_utc(t: &str) -> Option<i64> {
         n(14..16)?,
         n(17..19)?,
     );
-    if !(1..=12).contains(&mo) || d < 1 || h > 23 || mi > 59 || se > 61 {
+    if !(1..=12).contains(&mo) || d < 1 || h > 23 || mi > 59 || se > 59 {
         return None;
     }
-    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let mdays = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    if d > mdays[(mo - 1) as usize] || se > 59 {
+    if d as u32 > days_in_month(y, mo as u32) {
         return None;
     }
-    Some(days_from_civil(y, mo as u32, d as u32) * 86400 + h * (60 * 60) + mi * 60 + se)
+    Some(days_from_civil(y, mo as u32, d as u32) * 86400 + h * 3600 + mi * 60 + se)
 }

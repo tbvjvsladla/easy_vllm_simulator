@@ -47,7 +47,7 @@ fn s_g(m: &Match, i: usize) -> OpenJson {
     text(m.group(i).unwrap_or(""))
 }
 fn strip_g(m: &Match, i: usize) -> OpenJson {
-    text(py::strip(m.group(i).unwrap_or("")))
+    text(m.group(i).unwrap_or("").trim())
 }
 
 type EventFields = Vec<(&'static str, OpenJson)>;
@@ -259,7 +259,7 @@ fn message_fields(msg: &str) -> Option<EventFields> {
     }
     static ACK: OnceLock<Regex> = OnceLock::new();
     static TP_ACK: OnceLock<Regex> = OnceLock::new();
-    let stripped = py::strip(msg);
+    let stripped = msg.trim();
     if let Some(m) = re(r"^\[(?:mem|bb)-watchdog\]\s+([0-9a-f]{8,})\s*$", &ACK).match_(stripped) {
         return Some(vec![
             ("kind", text("watchdog_kill_ack")),
@@ -359,7 +359,7 @@ fn decode_message_bytes<'a>(items: impl IntoIterator<Item = JsonRef<'a>>) -> Str
             None => item.boolean().map(u8::from),
         })
         .collect();
-    bytes.map_or_else(String::new, |bytes| py::decode_replace(&bytes))
+    bytes.map_or_else(String::new, |bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Normalize the journal message and add the shared event metadata.
@@ -452,7 +452,7 @@ fn journal_read(
     let mut rows = vec![];
     let mut cursor = after.map(JsonRef::to_owned);
     for line in py::splitlines(&out) {
-        let line = py::strip(&line);
+        let line = line.trim();
         if line.is_empty() {
             continue;
         }
@@ -969,7 +969,7 @@ fn self_test() -> i32 {
         let _ = append_events(&ed, std::slice::from_ref(ev));
     }
     let n = std::fs::read_to_string(bb::join(&ed, "2026-07.jsonl"))
-        .map(|t| py::strip(&t).split('\n').count())
+        .map(|t| t.trim().split('\n').count())
         .unwrap_or(0);
     c("append 는 월별 파일에 누적", n == 2);
     let _ = save_cursors(&ed, &OpenJson::Native(json!({"unit:test":"s=1;i=2"})));

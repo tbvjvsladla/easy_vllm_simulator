@@ -25,7 +25,7 @@ pub const CAMPAIGN_CONTROLS: [(&str, &str); 5] = [
 pub const CONTROL_CLOSE_REASON: [(&str, &str); 2] =
     [("close", "completed"), ("abandon", "abandoned")];
 pub const DOC_PLANE_SKEW_S: f64 = 120.0;
-/// The campaign_init command the A2A task bodies tell a sub to run (its Rust launcher; the original named `campaign_init.py`).
+/// The `campaign_init` launcher command embedded in A2A task bodies.
 pub const CI: &str = "bash skills/terraforming_node/scripts/campaign_init.sh";
 
 pub fn control_state(c: &str) -> Option<&'static str> {
@@ -121,15 +121,13 @@ pub fn set_relay_campaign(v: Option<String>) {
     RELAY_CAMPAIGN.with(|c| *c.borrow_mut() = v);
 }
 
-/// A traceback whose last line is `line` (an exception relay.py lets escape), status 1.
+/// Format an error line for standard error with exit status 1.
 pub fn tb(line: &str) -> Exit {
-    Exit::Msg(format!(
-        "Traceback (most recent call last):\n  (Python source frames are not reproduced by the Rust port)\n{line}"
-    ))
+    Exit::Msg(line.to_string())
 }
 
 pub fn active_campaign_id(repo_root: &str) -> Res<String> {
-    let site = format!("{}/campaign_init.py", here().display());
+    let site = campaign_init_sh();
     role_contract::campaign::active_campaign_id(
         Some(repo_root.as_bytes()),
         repo().as_bytes(),
@@ -896,7 +894,7 @@ pub fn end_reason(att: &V) -> &'static str {
 
 pub fn require_resume(declared: Option<&str>, last: &V) -> Res<String> {
     if let Some(d) = declared {
-        let t = crate::py::strip(d);
+        let t = d.trim();
         if !t.is_empty() {
             return Ok(t.to_owned());
         }
@@ -1033,7 +1031,7 @@ pub fn continuation_budget_preview(
 ) -> Res<(String, String)> {
     let runner = &ladder[next_runner_index(doc, ladder)];
     let provider = provider_of(runner);
-    if matches!(provider.as_str(), "codex_cli" | "agy") {
+    if crate::provider::ProviderRegistry::is_wall_time_only(&provider) {
         let previous = last.cloned().unwrap_or_else(pv::empty);
         let allocation = g(&previous, "timeout_seconds_allocated");
         let allocation = match pv::int(allocation) {
@@ -1061,7 +1059,10 @@ pub fn continuation_budget_preview(
             None => "미선언".into(),
         };
         let mut flags = "--timeout-seconds/--budget-source 와 --resume".to_string();
-        if ladder.iter().any(|r| provider_of(r) == "claude_code") {
+        if ladder
+            .iter()
+            .any(|r| !crate::provider::ProviderRegistry::is_wall_time_only(&provider_of(r)))
+        {
             flags +=
                 " (혼합 사다리의 Claude fallback용 --max-turns 도 선언 · Codex native turn 아님)";
         }
@@ -1261,7 +1262,7 @@ pub fn tail(t: &str, n: usize) -> String {
 }
 /// Python `str.strip()`.
 pub fn strip(t: &str) -> String {
-    crate::py::strip(t).to_string()
+    t.trim().to_string()
 }
 
 pub fn runner_table(repo_root: &str) -> Res<Vec<(String, V)>> {
@@ -1434,7 +1435,7 @@ pub fn consecutive_runner_unavailable(doc: &V) -> i64 {
 
 // ── campaign axis ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// `campaign_init.py <args>` through its launcher; `Err` = (status, stderr/stdout text).
+/// Run `campaign_init.sh <args>`; `Err` = (status, stderr/stdout text).
 pub fn campaign_init(
     args: &[&str],
     cwd: &str,
@@ -2066,36 +2067,23 @@ pub fn denial_block(result: &V) -> V {
     }
 }
 
-fn codex_denial_count(result: &V) -> Option<i64> {
-    let mut turns = items(g(result, "raw_events")).iter()
-        .filter(|event| is(g(event, "type"), "turn.completed"));
-    let reported = g(turns.next()?, "permission_denials");
-    if turns.next().is_some() {
-        return None;
-    }
-    match reported {
-        V::Array(list) if list.iter().all(V::is_object) => i64::try_from(list.len()).ok(),
-        n => n.as_i64().filter(|n| *n >= 0),
-    }
-}
-
 pub fn denial_record(result: &V, provider: &V) -> V {
     let denied = pv::contains_str(g(result, "reason_codes"), "PERMISSION_DENIED");
-    let block = denial_block(result);
-    let listed = pv::st(&block).map(|b| b.lines().filter(|l| l.starts_with("  - ")).count() as i64);
-    let (count, source) = if is(provider, "agy") && denied {
-        (g(g(result, "failure_evidence"), "permission_denials").clone(), "provider_reported")
-    } else if is(provider, "codex_cli") {
-        match codex_denial_count(result).filter(|n| (*n > 0) == denied) {
-            Some(n) => (pv::i(n), "provider_reported"),
-            None => (V::Null, "unreported"),
-        }
-    } else if let Some(n) = listed.filter(|n| *n > 0) {
-        (pv::i(n), "provider_reported")
-    } else if !denied {
-        (pv::i(0), "provider_reported")
+    let (count, source) = if let Some(adapter) =
+        pv::st(provider).and_then(|name| crate::provider::ProviderRegistry::get(&name))
+    {
+        let report = adapter.denial_report(result);
+        (report.count.map_or(V::Null, pv::i), report.source)
     } else {
-        (V::Null, "unreported")
+        let block = denial_block(result);
+        let listed = pv::st(&block).map(|b| b.lines().filter(|l| l.starts_with("  - ")).count() as i64);
+        if let Some(n) = listed.filter(|n| *n > 0) {
+            (pv::i(n), "provider_reported")
+        } else if !denied {
+            (pv::i(0), "provider_reported")
+        } else {
+            (V::Null, "unreported")
+        }
     };
     obj(vec![
         ("denied", V::Bool(denied)),

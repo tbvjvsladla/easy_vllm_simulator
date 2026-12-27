@@ -121,7 +121,7 @@ pub struct Spec {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Val {
+enum Val {
     Text(String),
     Int(i64),
     Float(f64),
@@ -131,8 +131,8 @@ pub enum Val {
 
 #[derive(Debug, Default)]
 pub struct Parsed {
-    pub vals: Vec<Option<Val>>,
-    pub flags: Vec<bool>,
+    vals: Vec<Option<Val>>,
+    flags: Vec<bool>,
     pub sub: Option<(String, Box<Parsed>)>,
 }
 

@@ -214,6 +214,8 @@ stdout을 낸다. 기존 파일은 덮어쓰지 않는다. relay는 이 경로�
 ## 4. 다른 provider를 붙일 때
 
 동일 provider-neutral request/result를 구현하는 adapter만 추가한다. public skill 본문은 수정하지 않는다.
-placeholder adapter는 만들지 않는다. 현재 구현된 provider는 Claude Code와 native Codex CLI다.
+placeholder adapter는 만들지 않는다. 현재 구현된 provider는 Claude Code(`claude_code`, v1), native Codex CLI(`codex_cli`, v2), Antigravity CLI(`agy`, v2)다.
+
+provider 경계는 `rust-main/src/provider/`의 `ProviderAdapter`·`ProviderCapabilities`·`ProviderRegistry`와 `rust-main/src/transport.rs`의 통합 `Transport`(로컬 세션 격리·SSH 강화·`flock`·`setsid` 워치독)가 단일 소유한다. 새 provider는 `ProviderAdapter` trait을 구현하고 `ProviderRegistry`에 등록하며, 오케스트레이터(`agent_control.rs`)·릴레이·카나리는 provider 이름 분기 대신 capability와 trait 메서드만 조회한다.
 
 Codex의 정확한 구조화 capacity 오류는 `provider_capacity`로 관측하며 실패 상태를 유지한다. 다른 오류나 명령 출력으로부터 용량을 추정하지 않는다. 제한된 선택적 재시도는 relay가 별도 dispatch로 발행한다.

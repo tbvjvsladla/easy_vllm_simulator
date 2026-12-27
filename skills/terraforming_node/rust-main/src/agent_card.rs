@@ -6,7 +6,6 @@
 
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::bb::{self, JsonRef, OpenJson, ScalarNumber};
-use crate::py;
 use agent_runtime_support::json::wire;
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use agent_runtime_support::serde_json::{self, json, Value};
@@ -253,7 +252,7 @@ pub fn validate_card(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {
     for k in ["name", "description", "version"] {
         if let Some(x) = card.get(k) {
             let bad = as_str(Some(x))
-                .is_none_or(|text| k != "description" && py::strip(&text).is_empty());
+                .is_none_or(|text| k != "description" && text.trim().is_empty());
             if bad {
                 v.push(format!("{k}: 비어 있지 않은 문자열이어야 한다"));
             }

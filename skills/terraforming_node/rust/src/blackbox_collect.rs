@@ -11,7 +11,6 @@
 
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::bb::{self, Fail, R};
-use crate::py;
 use crate::raise::Raised;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -61,7 +60,7 @@ pub fn read_mem_avail_mib(path: &str) -> Option<i64> {
     let text = read_text_lossy(path)?;
     for line in bb::text_lines(&text) {
         if line.starts_with("MemAvailable:") {
-            let f = py::split_ws(line);
+            let f = line.split_whitespace().collect::<Vec<_>>();
             return Some(bb::py_int_text(f.get(1)?)?.div_euclid(1024));
         }
     }
@@ -71,7 +70,7 @@ pub fn read_mem_avail_mib(path: &str) -> Option<i64> {
 /// `read_load1(path)`.
 pub fn read_load1(path: &str) -> Option<f64> {
     let text = read_text_lossy(path)?;
-    let f = py::split_ws(&text);
+    let f = text.split_whitespace().collect::<Vec<_>>();
     bb::parse_float(f.first()?).ok()
 }
 
@@ -80,7 +79,7 @@ pub fn parse_gpu_line(line: &str) -> Option<[V; 5]> {
     if line.is_empty() {
         return None;
     }
-    let parts: Vec<&str> = line.split(',').map(py::strip).collect();
+    let parts: Vec<&str> = line.split(',').map(str::trim).collect();
     if parts.len() < 5 {
         return None;
     }
@@ -124,7 +123,7 @@ impl ThermalZones {
                 continue;
             }
             let ztype = read_text_lossy(&bb::join(&dir, "type"))
-                .map(|t| py::strip(&t).to_string())
+                .map(|t| t.trim().to_string())
                 .unwrap_or_default();
             zones.push((idx, tpath, ztype));
         }
@@ -148,7 +147,7 @@ impl ThermalZones {
             let Some(text) = read_text_lossy(tpath) else {
                 continue;
             };
-            let Some(milli) = bb::py_int_text(py::strip(&text)) else {
+            let Some(milli) = bb::py_int_text(text.trim()) else {
                 continue;
             };
             let c = milli.div_euclid(1000);
@@ -364,7 +363,7 @@ impl GpuStream {
         self.proc_.as_ref()?;
         let mut got = false;
         for line in self.drain() {
-            self.last = py::strip(&line).to_string();
+            self.last = line.trim().to_string();
             got = true;
         }
         let t = now();
@@ -430,7 +429,7 @@ pub fn container_count() -> Option<i64> {
     Some(
         o.stdout
             .split('\n')
-            .filter(|x| !py::strip(x).is_empty())
+            .filter(|x| !x.trim().is_empty())
             .count() as i64,
     )
 }
@@ -772,8 +771,8 @@ fn self_test() -> i32 {
         load1: V::F(1.31),
         ..Default::default()
     });
-    let cols: Vec<&str> = py::strip(CSV_HEADER).split(',').collect();
-    let rc = |r: &str| -> Vec<String> { py::strip(r).split(',').map(String::from).collect() };
+    let cols: Vec<&str> = CSV_HEADER.trim().split(',').collect();
+    let rc = |r: &str| -> Vec<String> { r.trim().split(',').map(String::from).collect() };
     c("CSV 헤더와 열 수 일치", rc(&row).len() == cols.len());
     c("CSV 부재 필드 빈칸", rc(&row)[6].is_empty());
     c(
@@ -923,13 +922,13 @@ fn self_test() -> i32 {
     let kml = rd(&km_path);
     c(
         "kmsg 매 샘플 송출",
-        py::strip(&kml).split('\n').count() == 3,
+        kml.trim().split('\n').count() == 3,
     );
     let written = rd(&bb::join(
         &bb::join(&nd, "samples"),
         &format!("{}.csv", today()),
     ));
-    let last: Vec<String> = py::strip(&written)
+    let last: Vec<String> = written.trim()
         .split('\n')
         .next_back()
         .unwrap_or("")
@@ -943,7 +942,7 @@ fn self_test() -> i32 {
     );
     c(
         "run() 이 kmsg 에 SoC 를 실제로 송출(배선 실증)",
-        py::strip(&kml)
+        kml.trim()
             .split('\n')
             .next_back()
             .is_some_and(|l| l.contains(" s=91")),
@@ -960,10 +959,11 @@ fn self_test() -> i32 {
         thermal_root: &no_thermal,
     };
     let _ = run(&nd2, &cfg);
-    let l2: Vec<String> = py::strip(&rd(&bb::join(
+    let l2: Vec<String> = rd(&bb::join(
         &bb::join(&nd2, "samples"),
         &format!("{}.csv", today()),
-    )))
+    ))
+    .trim()
     .split('\n')
     .next_back()
     .unwrap_or("")

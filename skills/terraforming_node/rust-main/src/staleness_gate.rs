@@ -58,7 +58,7 @@ fn is_none(v: Option<JsonRef<'_>>) -> bool {
     v.is_none_or(JsonRef::is_null)
 }
 fn nonblank(v: Option<JsonRef<'_>>) -> bool {
-    as_str(v).is_some_and(|s| !crate::py::strip(&s).is_empty())
+    as_str(v).is_some_and(|s| !s.trim().is_empty())
 }
 fn ascii_all(s: &str, ok: impl Fn(char) -> bool) -> bool {
     !s.is_empty() && s.chars().all(ok)
@@ -371,7 +371,7 @@ enum Canon {
 fn scalar(v: Option<JsonRef<'_>>) -> String {
     match v {
         Some(value) if value.type_name() == "bool" => value.boolean().unwrap().to_string(),
-        Some(value) if !value.is_null() => crate::py::strip(&value.display()).to_owned(),
+        Some(value) if !value.is_null() => value.display().trim().to_owned(),
         _ => String::new(),
     }
 }

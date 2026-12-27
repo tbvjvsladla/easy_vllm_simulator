@@ -134,7 +134,7 @@ fn read_lines(path: &Path) -> Option<Vec<String>> {
     } else {
         std::fs::read(path).ok()?
     };
-    let text = py::decode_replace(&raw);
+    let text = String::from_utf8_lossy(&raw).into_owned();
     let text = if name.ends_with(".zst") {
         text
     } else {

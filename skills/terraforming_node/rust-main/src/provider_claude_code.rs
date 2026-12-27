@@ -6,11 +6,16 @@
 //! Same argv, result envelopes (key order), stderr diagnostics and classification as the original.
 
 use crate::agent_control::process::{subprocess_run, Completed, OsErrorKind, RunError, RunFn};
+use crate::provider::{
+    DenialReport, NormalizedObservation, NormalizedToolEvent, ProviderAdapter,
+    ProviderCapabilities, ToolKind,
+};
 use crate::pyhelp::{
     as_int, dict, dumps_sorted_unicode, dumps_unicode, get, has, head_chars, int, is_plain_int,
-    py_in, repr, repr_str, s, shlex_quote, str_of, tail_chars,
+    py_in, repr, repr_str, s, str_of, tail_chars,
 };
 use crate::pyhelp::{number_lt, truthy, type_name, WireReadError};
+use crate::transport::{build_ssh_argv, remote_watchdog_script, SshTarget, WatchdogMode};
 pub use crate::agent_control::{EXIT_EXECUTION_FAILED, EXIT_MALFORMED_OUTPUT, EXIT_TIMEOUT};
 use agent_runtime_support::json::wire;
 use agent_runtime_support::serde_json::Value;
@@ -269,7 +274,7 @@ pub fn inner_argv(request: &Value) -> Vec<String> {
         }
     }
     if let Some(Value::String(r)) = get(request, "resume_session_id") {
-        let r = crate::py::strip(r).to_owned();
+        let r = r.trim().to_owned();
         if !r.is_empty() {
             args.push("--resume".into());
             args.push(r);
@@ -290,32 +295,7 @@ pub fn inner_argv(request: &Value) -> Vec<String> {
     v
 }
 
-fn ssh_destination(target: &Value) -> String {
-    let host = text_of(get(target, "host"));
-    match get(target, "ssh_user") {
-        Some(u) if truthy(u) => format!("{}@{host}", str_of(u)),
-        _ => host,
-    }
-}
-
-pub const SSH_HARDENING: &[&str] = &[
-    "-F",
-    "/dev/null",
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "ConnectTimeout=8",
-    "-o",
-    "StrictHostKeyChecking=yes",
-    "-o",
-    "IdentitiesOnly=yes",
-    "-o",
-    "ForwardAgent=no",
-    "-o",
-    "ClearAllForwardings=yes",
-    "-o",
-    "RequestTTY=no",
-];
+pub const SSH_HARDENING: &[&str] = crate::transport::SSH_HARDENING;
 pub const REMOTE_ENV: &[&str] = &["CLAUDE_CODE_RETRY_WATCHDOG=1"];
 
 /// `build_argv(request)`; `Err` = the original's `ValueError` for an unsupported transport.
@@ -327,29 +307,33 @@ pub fn build_argv(request: &Value) -> Result<Vec<String>, String> {
         return Ok(inner);
     }
     if transport == "ssh" {
-        let mut remote_inner = inner
-            .iter()
-            .map(|t| shlex_quote(t))
-            .collect::<Vec<_>>()
-            .join(" ");
-        if let Some(timeout) = get(request, "timeout_seconds").filter(|v| number_lt(&int(0), v)) {
-            let seconds = match timeout.as_f64().filter(|_| timeout.is_f64()) {
+        let timeout_str = get(request, "timeout_seconds")
+            .filter(|v| number_lt(&int(0), v))
+            .map(|timeout| match timeout.as_f64().filter(|_| timeout.is_f64()) {
                 Some(f) => (f.trunc() as i64).to_string(),
                 None => str_of(timeout),
-            };
-            remote_inner = format!("timeout {seconds} {remote_inner}");
-        }
-        remote_inner = format!("{} {remote_inner}", REMOTE_ENV.join(" "));
-        let script = match get(&target, "work_dir") {
-            Some(w) if truthy(w) => format!("cd {} && {remote_inner}", shlex_quote(&str_of(w))),
-            _ => remote_inner,
+            });
+        let work_dir = get(&target, "work_dir")
+            .filter(|w| truthy(w))
+            .map(str_of);
+        let host = text_of(get(&target, "host"));
+        let ssh_user = get(&target, "ssh_user")
+            .filter(|u| truthy(u))
+            .map(str_of);
+        let ssh_target = SshTarget {
+            host: &host,
+            ssh_user: ssh_user.as_deref(),
+            work_dir: work_dir.as_deref(),
         };
-        let mut v: Vec<String> = vec!["ssh".into()];
-        v.extend(SSH_HARDENING.iter().map(|x| x.to_string()));
-        v.push("--".into());
-        v.push(ssh_destination(&target));
-        v.push(format!("bash -lc {}", shlex_quote(&script)));
-        return Ok(v);
+        let script = remote_watchdog_script(
+            work_dir.as_deref(),
+            &inner,
+            WatchdogMode::ClaudeLegacy {
+                env: REMOTE_ENV,
+                timeout: timeout_str.as_deref(),
+            },
+        );
+        return Ok(build_ssh_argv(&ssh_target, &script));
     }
     Err(format!("unsupported transport: {}", repr_str(&transport)))
 }
@@ -371,7 +355,7 @@ pub fn diag(
         .unwrap_or_else(|| "None".into());
     eprintln!("[agent-control] {code}: {message} (target={role}/{transport})");
     for (label, blob) in [("stderr", stderr), ("stdout", stdout)] {
-        let t = crate::py::strip(blob.unwrap_or(""));
+        let t = blob.unwrap_or("").trim();
         if !t.is_empty() {
             eprintln!(
                 "[agent-control]   provider {label} tail: {}",
@@ -532,7 +516,7 @@ fn native_stream(stdout: &str) -> NativeStream {
     };
     let mut result_count = 0;
     for line in crate::py::splitlines(stdout) {
-        if crate::py::strip(&line).is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
         let Ok(event @ Value::Object(_)) = crate::pyhelp::load_wire(&line) else {
@@ -609,7 +593,7 @@ pub fn invoke_with(request: &Value, run: RunFn) -> Value {
             Some(o) if truthy(o) => str_of(o),
             _ => String::new(),
         };
-        let m = effort_match(crate::py::strip(&status));
+        let m = effort_match(status.trim());
         let resume = get(&request, "resume_session_id").cloned();
         let completed =
             matches!(get(&policy, "status"), Some(Value::String(t)) if t.eq(STATUS_COMPLETED));
@@ -1294,6 +1278,277 @@ pub(crate) fn captured_work_started(request: &Value, result: &Value) -> bool {
         && last["usage"]["output_tokens"].as_u64().is_some_and(|n| n > 0)
         && last["permission_denials"].as_array().is_some_and(Vec::is_empty)
         && crate::bootstrap_canary::tool_receipts(result, &plan["argv"]).len() == 1
+}
+
+fn claude_content_text(v: &Value) -> String {
+    match v {
+        Value::String(t) => t.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|b| b.get("text").and_then(Value::as_str).unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn claude_tool_target(name: &str, input: &Value) -> (ToolKind, String) {
+    if matches!(name, "Write" | "Edit") {
+        if let Some(path) = input["file_path"].as_str() {
+            return (ToolKind::Write, path.to_owned());
+        }
+    }
+    if name == "Bash" {
+        if let Some(cmd) = input["command"].as_str() {
+            return (ToolKind::Command, cmd.to_owned());
+        }
+    }
+    if let Some(cmd) = input["command"].as_str() {
+        return (ToolKind::Command, cmd.to_owned());
+    }
+    (ToolKind::Other, String::new())
+}
+
+/// Extracts normalized native tool calls and permission denials from a Claude Code result envelope.
+pub fn extract_observation(result: &Value) -> NormalizedObservation {
+    let events = result
+        .get("raw_events")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    struct UseRec {
+        id: String,
+        kind: ToolKind,
+        target: String,
+        raw_label: String,
+        output: String,
+        executed: bool,
+    }
+    struct DenialRec {
+        tool_use_id: String,
+        kind: ToolKind,
+        target: String,
+        raw_label: String,
+        matched: bool,
+    }
+    let mut uses: Vec<UseRec> = Vec::new();
+    let mut denials: Vec<DenialRec> = Vec::new();
+    for event in events {
+        for d in event
+            .get("permission_denials")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let name = d.get("tool_name").and_then(Value::as_str).unwrap_or("");
+            let input = &d["tool_input"];
+            let (kind, target) = claude_tool_target(name, input);
+            denials.push(DenialRec {
+                tool_use_id: d
+                    .get("tool_use_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                kind,
+                target,
+                raw_label: format!("{name} {input}"),
+                matched: false,
+            });
+        }
+        for block in event["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                "tool_use" => {
+                    let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                    let input = &block["input"];
+                    let (kind, target) = match name {
+                        "Write" | "Edit" => input["file_path"]
+                            .as_str()
+                            .map(|p| (ToolKind::Write, p.to_owned()))
+                            .unwrap_or((ToolKind::Other, String::new())),
+                        "Bash" => input["command"]
+                            .as_str()
+                            .map(|c| (ToolKind::Command, c.to_owned()))
+                            .unwrap_or((ToolKind::Other, String::new())),
+                        _ => (ToolKind::Other, String::new()),
+                    };
+                    if kind != ToolKind::Other {
+                        uses.push(UseRec {
+                            id: block
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                            kind,
+                            target,
+                            raw_label: format!("{name} {input}"),
+                            output: String::new(),
+                            executed: false,
+                        });
+                    }
+                }
+                "tool_result" => {
+                    let tid = block
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let text = claude_content_text(&block["content"]);
+                    let ok = block["is_error"] != Value::Bool(true);
+                    for u in uses.iter_mut().filter(|u| u.id == tid) {
+                        u.output.push_str(&text);
+                        if ok {
+                            u.executed = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut tool_events = Vec::with_capacity(uses.len());
+    for u in uses {
+        let mut denied = false;
+        for d in denials.iter_mut() {
+            let id_match = if d.tool_use_id.is_empty() {
+                d.kind == u.kind && d.target == u.target
+            } else {
+                d.tool_use_id == u.id
+            };
+            if id_match {
+                d.matched = true;
+                denied = true;
+            }
+        }
+        tool_events.push(NormalizedToolEvent {
+            kind: u.kind,
+            target: u.target,
+            executed: if denied { false } else { u.executed },
+            denied,
+            exit_code: None,
+            output: u.output,
+            denial_key: None,
+            raw_label: u.raw_label,
+        });
+    }
+    let orphan_denials = denials
+        .into_iter()
+        .filter(|d| !d.matched)
+        .map(|d| NormalizedToolEvent {
+            kind: d.kind,
+            target: d.target,
+            executed: false,
+            denied: true,
+            exit_code: None,
+            output: String::new(),
+            denial_key: None,
+            raw_label: d.raw_label,
+        })
+        .collect();
+    NormalizedObservation {
+        tool_events,
+        orphan_denials,
+        unmatched_result_denials: 0,
+        requires_observed_denial_step: false,
+    }
+}
+
+/// Provider adapter unit type for Claude Code (`claude_code`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClaudeCodeAdapter;
+
+impl ProviderAdapter for ClaudeCodeAdapter {
+    fn name(&self) -> &'static str {
+        PROVIDER_NAME
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            schema_version: 1,
+            wall_time_only: false,
+            native_turn_limit: true,
+            supports_write_deny_plane: true,
+            supports_c22_profiles: false,
+            supports_capture_native_events: true,
+            uses_effect_only_bundle_i: false,
+            strict_denial_requires_no_exec: false,
+            supports_local_settings_file: false,
+            prompt_byte_limit: None,
+        }
+    }
+
+    fn supports(&self) -> Value {
+        supports()
+    }
+
+    fn runner_aliases(&self) -> &'static [crate::agent_control::RunnerAlias] {
+        RUNNER_ALIASES
+    }
+
+    fn backend_default_models(&self) -> &'static [(&'static str, &'static str)] {
+        BACKEND_DEFAULT_MODEL
+    }
+
+    fn request_violations(&self, request: &Value) -> Option<Vec<String>> {
+        Some(reasoning_violations(request))
+    }
+
+    fn invoke(&self, request: &Value) -> Value {
+        invoke(request)
+    }
+
+    fn classify_runner_failure(
+        &self,
+        payload: Option<&Value>,
+        returncode: i32,
+        transport: &str,
+        _stderr: &str,
+    ) -> Option<Value> {
+        classify_runner_failure(payload, returncode, transport)
+    }
+
+    fn extract_observation(&self, result: &Value) -> NormalizedObservation {
+        extract_observation(result)
+    }
+
+    fn denial_report(&self, result: &Value) -> DenialReport {
+        let denied = result["reason_codes"]
+            .as_array()
+            .is_some_and(|codes| codes.iter().any(|c| c == "PERMISSION_DENIED"));
+        let listed = if denied {
+            result["output"]
+                .as_str()
+                .filter(|out| out.starts_with("[permission_denials]"))
+                .map(|out| {
+                    out.split("\n\n[서브가 남긴 말]")
+                        .next()
+                        .unwrap_or("")
+                        .lines()
+                        .filter(|line| line.starts_with("  - "))
+                        .count() as i64
+                })
+        } else {
+            None
+        };
+        if let Some(n) = listed.filter(|n| *n > 0) {
+            DenialReport {
+                count: Some(n),
+                source: "provider_reported",
+            }
+        } else if !denied {
+            DenialReport {
+                count: Some(0),
+                source: "provider_reported",
+            }
+        } else {
+            DenialReport {
+                count: None,
+                source: "unreported",
+            }
+        }
+    }
 }
 
 #[test]

@@ -1,7 +1,8 @@
 //! Port of `agent_control.py` — the terraforming_node-owned, provider-neutral agent-control orchestrator.
 //!
-//! Reads a request JSON conforming to `schemas/agent-control-request.schema.json`, dispatches it to the
-//! provider adapter named by `provider` (v1 `provider_claude_code`, v2 `provider_codex_cli`), and prints the stable
+//! Reads a request JSON conforming to `schemas/agent-control-request.schema.json`, dispatches it via
+//! `ProviderRegistry` to the `ProviderAdapter` named by `provider` (v1 `provider_claude_code`,
+//! v2 `provider_codex_cli`, v2 `provider_agy`), and prints the stable
 //! sorted, indented result JSON conforming to `schemas/agent-control-result.schema.json`, exiting with
 //! `result["exit_code"]`. This module stays provider-neutral: it never builds a provider CLI command line (the
 //! self-test checks that boundary against this file's source).
@@ -29,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 pub const SCHEMA_VERSION_DEFAULT: i64 = 1;
 pub const KNOWN_INTENTS: &[&str] = &["delegate", "probe", "bootstrap_canary"];
-pub const KNOWN_PROVIDERS: &[&str] = &["claude_code", "codex_cli", "agy"];
+pub const KNOWN_PROVIDERS: &[&str] = crate::provider::ProviderRegistry::NAMES;
 pub const EXIT_INVALID_REQUEST: i64 = 2;
 pub const EXIT_EXECUTION_FAILED: i64 = 4;
 pub const EXIT_MALFORMED_OUTPUT: i64 = 5;
@@ -356,8 +357,11 @@ fn request_contract_violations(request: &Value) -> Vec<String> {
         if !matches!(live, Value::Bool(true)) {
             out.push("$.c22_live_evidence: must be true when present".into());
         }
+        let provider_supports_c22 = text_at(request, "provider")
+            .and_then(|p| crate::provider::ProviderRegistry::capabilities(&p))
+            .is_some_and(|c| c.supports_c22_profiles);
         if !matches!(get(request, "schema_version"), Some(v) if type_matches(v, "integer") && py_eq(v, &int(2)))
-            || text_at(request, "provider").as_deref() != Some("codex_cli")
+            || !provider_supports_c22
             || text_at(request, "intent").as_deref() != Some("probe")
             || (role.as_str(), transport.as_str()) != ("sub", "ssh")
             || text_at(request, "permission_profile").as_deref()
@@ -397,7 +401,7 @@ fn request_contract_violations(request: &Value) -> Vec<String> {
         }
         match resume {
             Some(r) if !matches!(r, Value::Null) => {
-                let blank = matches!(&r, Value::String(t) if crate::py::strip(t).is_empty());
+                let blank = matches!(&r, Value::String(t) if t.trim().is_empty());
                 if blank || !binding.as_ref().is_some_and(|b| py_eq(b, &expected)) {
                     out.push("$.resume_binding: native resume requires the exact provider, target and permission selection".into());
                 }
@@ -442,21 +446,17 @@ fn request_contract_violations(request: &Value) -> Vec<String> {
     out
 }
 
-/// `getattr(_load_provider(name), "reasoning_violations", None)(request)`: `None` when the provider has no such function.
+/// Validate provider-specific request constraints, returning `None` when the provider adds none.
 pub fn provider_reasoning_violations(provider: &str, request: &Value) -> Res<Option<Vec<String>>> {
-    match provider {
-        "claude_code" => Ok(Some(crate::provider_claude_code::reasoning_violations(
-            request,
-        ))),
-        "codex_cli" => Ok(None),
-        "agy" => Ok(Some(crate::provider_agy::violations(request))),
-        other => Err(Exit::Code(crate::raise::exit(&Raised(format!(
-            "FileNotFoundError: [Errno 2] No such file or directory: '{}'",
-            runtime_dir()
-                .join("providers")
-                .join(format!("{other}.py"))
-                .display()
-        ))))),
+    match crate::provider::ProviderRegistry::get(provider) {
+        Some(adapter) => Ok(adapter.request_violations(request)),
+        None => Err(Exit::Msg(
+            Raised::new(
+                "UnknownProvider",
+                &format!("unregistered provider adapter: {provider:?}"),
+            )
+            .to_string(),
+        )),
     }
 }
 
@@ -512,11 +512,7 @@ pub fn invalid_request_result(request: Option<&Value>) -> Value {
         Some(m @ Value::String(_)) => m.clone(),
         _ => s(""),
     };
-    let version = if matches!(provider.as_str(), "codex_cli" | "agy") {
-        2
-    } else {
-        SCHEMA_VERSION_DEFAULT
-    };
+    let version = crate::provider::ProviderRegistry::schema_version_for(&provider);
     versioned(dict(vec![
         ("schema_version", int(version)),
         ("provider", s(&provider)),
@@ -596,7 +592,10 @@ pub(crate) fn result_contract_violations_with_digest(
             ));
         }
     }
-    if matches!(get(request, "provider"), Some(Value::String(p)) if p.eq("claude_code")) {
+    let supports_capture = text_at(request, "provider")
+        .and_then(|p| crate::provider::ProviderRegistry::capabilities(&p))
+        .is_some_and(|c| c.supports_capture_native_events);
+    if supports_capture {
         let capture = matches!(
             get(request, "capture_native_events"),
             Some(Value::Bool(true))
@@ -632,11 +631,12 @@ pub(crate) fn result_contract_violations_with_digest(
 
 /// Route to the provider adapter (`_load_provider(name).invoke(request)`).
 pub fn provider_invoke(provider: &str, request: &Value) -> Value {
-    match provider {
-        "agy" => crate::provider_agy::invoke(request),
-        "codex_cli" => crate::provider_codex_cli::invoke(request),
-        _ => crate::provider_claude_code::invoke(request),
-    }
+    crate::provider::ProviderRegistry::get(provider)
+        .unwrap_or_else(|| {
+            crate::provider::ProviderRegistry::get("claude_code")
+                .expect("claude_code adapter is always registered")
+        })
+        .invoke(request)
 }
 
 fn emit(result: &Value) -> i32 {
@@ -970,17 +970,11 @@ pub type RunnerAlias = (&'static str, (&'static str, &'static str));
 
 /// `SUPPORTS` / `RUNNER_ALIASES` of a provider adapter.
 pub fn provider_tables(provider: &str) -> (Value, &'static [RunnerAlias]) {
-    match provider {
-        "agy" => (crate::provider_agy::supports(), crate::provider_agy::RUNNER_ALIASES),
-        "codex_cli" => (
-            crate::provider_codex_cli::supports(),
-            crate::provider_codex_cli::RUNNER_ALIASES,
-        ),
-        _ => (
-            crate::provider_claude_code::supports(),
-            crate::provider_claude_code::RUNNER_ALIASES,
-        ),
-    }
+    let adapter = crate::provider::ProviderRegistry::get(provider).unwrap_or_else(|| {
+        crate::provider::ProviderRegistry::get("claude_code")
+            .expect("claude_code adapter is always registered")
+    });
+    (adapter.supports(), adapter.runner_aliases())
 }
 
 fn cmd_runners(provider: &str) -> Res<i32> {
@@ -1075,4 +1069,19 @@ fn run(argv: &[String]) -> Res<i32> {
 
 pub fn main(argv: &[String]) -> i32 {
     crate::sysexit::run(run(argv))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_provider_returns_native_rust_error() {
+        let err = provider_reasoning_violations("unregistered_adapter", &dict(vec![]))
+            .expect_err("unknown provider must fail");
+        assert_eq!(
+            err,
+            Exit::Msg("UnknownProvider: unregistered provider adapter: \"unregistered_adapter\"".into())
+        );
+    }
 }

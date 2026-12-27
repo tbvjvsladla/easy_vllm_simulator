@@ -285,10 +285,6 @@ pub fn dumps_sorted_ascii(v: &Value) -> String {
     dumps(v, Layout::Spaced, true, true)
 }
 
-pub fn dumps_ascii_tight(v: &Value) -> String {
-    dumps(v, Layout::Tight, false, true)
-}
-
 pub fn dumps_tight_unicode(v: &Value) -> String {
     dumps(v, Layout::Tight, false, false)
 }
@@ -298,14 +294,14 @@ pub fn dumps_sorted_tight_unicode(v: &Value) -> String {
     dumps(v, Layout::Tight, true, false)
 }
 
-/// `hashlib.sha256(text.encode("utf-8")).hexdigest()`.
+/// Lowercase hex SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     let d = sha2::Sha256::digest(bytes);
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// `shlex.quote(s)`.
+/// POSIX single-quote shell escaping.
 pub fn shlex_quote(s: &str) -> String {
     if s.is_empty() {
         return "''".into();
@@ -379,7 +375,7 @@ pub fn shlex_split(s: &str) -> Vec<String> {
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// `base64.b64encode(data).decode("ascii")`.
+/// Encode `data` as standard RFC 4648 base64 ASCII.
 pub fn b64encode(data: &[u8]) -> String {
     let mut o = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
@@ -405,7 +401,7 @@ pub fn b64encode(data: &[u8]) -> String {
     o
 }
 
-/// `base64.b64decode(text, validate=True)` (strict: alphabet only, correct padding at the end); `None` = binascii.Error.
+/// Strictly decode standard RFC 4648 base64 (valid alphabet and terminal padding only).
 pub fn b64decode_strict(text: &str) -> Option<Vec<u8>> {
     let pts = text.as_bytes();
     if !pts.len().is_multiple_of(4) {

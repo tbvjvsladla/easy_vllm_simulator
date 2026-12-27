@@ -507,7 +507,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
         Err(f @ Fail::Sys(_)) => {
             println!(
                 "  [PASS] 미지 MODE 접두 → fail-loud ({}…)",
-                crate::py::head(&f.text(), 40)
+                f.text().chars().take(40).collect::<String>()
             );
         }
         Err(f) => return Err(f),

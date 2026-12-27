@@ -277,7 +277,7 @@ pub fn main(args: &[String]) -> i32 {
             eprintln!("[space_ledger] {}: {e}", out.display());
             return EXIT_REFUSED;
         }
-        if let Err(e) = stage_main_harnesses(&repo, &manifest, check) {
+        if let Err(e) = stage_main_harnesses(&repo, check) {
             eprintln!("[space_ledger] permission staging: {e}");
             return EXIT_REFUSED;
         }
@@ -481,7 +481,7 @@ fn current_user_home() -> std::io::Result<String> {
     resolve_home_from_passwd(uid, &passwd, env_home.as_deref())
 }
 
-fn stage_main_harnesses(repo: &std::path::Path, manifest: &agent_runtime_support::serde_json::Value, check: bool) -> std::io::Result<()> {
+fn stage_main_harnesses(repo: &std::path::Path, check: bool) -> std::io::Result<()> {
     use std::io::Error;
     let stage = repo.join("permission_staging/main");
     for rel in ["config.toml", "rules/main.rules"] {
@@ -512,15 +512,6 @@ fn stage_main_harnesses(repo: &std::path::Path, manifest: &agent_runtime_support
                 }
             }
         }
-        if manifest["topology"] == "single" && template == "agy-settings" {
-            crate::bootstrap_canary::stage_agy_canary(&mut value, path, "main").map_err(Error::other)?;
-            if manifest["self_role"] == "main" {
-                crate::bootstrap_canary::stage_agy_scoped(&mut value).map_err(Error::other)?;
-            }
-            let spaces = ledger::from_manifest(manifest, &ledger::self_node_id(manifest)).map_err(Error::other)?;
-            crate::bootstrap_canary::stage_agy_directory(&mut value, path, &spaces, &ledger::model_store_roots(manifest))
-                .map_err(Error::other)?;
-        }
         stage_file(&stage.join("agy").join(active), (json::pretty(&value) + "\n").as_bytes(), check)?;
     }
     Ok(())
@@ -529,7 +520,7 @@ fn stage_main_harnesses(repo: &std::path::Path, manifest: &agent_runtime_support
 #[cfg(test)]
 mod agy_staging_tests {
     use super::*;
-    use agent_runtime_support::serde_json::{self, json};
+    use agent_runtime_support::serde_json;
 
     #[test]
     fn resolve_home_handles_env_clear_and_rejects_bad_paths() {
@@ -573,19 +564,50 @@ mod agy_staging_tests {
         git(&["add", ".codex/config.toml", ".codex/rules/main.rules"]);
         git(&["commit", "-q", "-m", "init"]);
 
-        let manifest = json!({"topology": "multi", "self_role": "main"});
-        stage_main_harnesses(&dir, &manifest, false).unwrap();
-        stage_main_harnesses(&dir, &manifest, true).unwrap();
+        // Verify both single and multi topology manifests produce byte-identical AGY staging
+        // with toolPermission == "always-proceed" and neither permissions.allow nor permissions.ask.
+        let mut staged_by_topology = Vec::new();
+        for topology in ["single", "multi"] {
+            let output_dir = dir.join("output");
+            if output_dir.exists() {
+                std::fs::remove_dir_all(&output_dir).unwrap();
+            }
+            std::fs::create_dir_all(output_dir.join(topology)).unwrap();
+            std::fs::write(
+                dir.join("output").join(topology).join("manifest.yaml"),
+                format!("topology: {topology}\nself_role: main\nnodes: []\n"),
+            )
+            .unwrap();
+            let args: Vec<String> = vec![
+                "--repo".into(),
+                dir.display().to_string(),
+                "--render-main-staging".into(),
+            ];
+            assert_eq!(main(&args), 0, "render failed for topology {topology}");
+            let check_args: Vec<String> = vec![
+                "--repo".into(),
+                dir.display().to_string(),
+                "--check-main-staging".into(),
+            ];
+            assert_eq!(main(&check_args), 0, "check failed for topology {topology}");
+            let raw = std::fs::read_to_string(
+                dir.join("permission_staging/main/agy/agy-settings.local.json"),
+            )
+            .unwrap();
+            staged_by_topology.push(raw);
+        }
+        assert_eq!(
+            staged_by_topology[0], staged_by_topology[1],
+            "single and multi topologies must stage byte-identical agy-settings.local.json"
+        );
 
-        let staged: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("permission_staging/main/agy/agy-settings.local.json")).unwrap(),
-        )
-        .unwrap();
+        let staged: serde_json::Value = serde_json::from_str(&staged_by_topology[0]).unwrap();
         assert_eq!(staged["agentMode"], "accept-edits");
         assert_eq!(staged["toolPermission"], "always-proceed");
         assert_eq!(staged["enableTerminalSandbox"], false);
         assert_eq!(staged["allowNonWorkspaceAccess"], true);
         assert_eq!(staged["artifactReviewPolicy"], "always-proceed");
+        assert!(staged["permissions"].get("allow").is_none());
         assert!(staged["permissions"].get("ask").is_none());
         let denies: Vec<&str> = staged["permissions"]["deny"]
             .as_array()

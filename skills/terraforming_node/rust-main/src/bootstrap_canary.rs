@@ -9,7 +9,7 @@
 //! caller-plane rule names `relay.sh` (was `python3 ...relay.py`), and agent_control is started through its launcher.
 
 use crate::pyhelp::{
-    dict, dumps_pretty, get, load_wire, py_eq, repr_str, s, set, str_of, truthy,
+    dict, dumps_pretty, get, load_wire, py_eq, repr_str, s, set, shlex_quote, str_of, truthy,
 };
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::sysexit::{Exit, Res};
@@ -42,7 +42,7 @@ pub const DEFAULT_CANARY_MODEL: &str = "sonnet";
 /// The permission probe, by its launcher (relative to the target's work_dir).
 pub const PROBE_REL: &str = "skills/terraforming_node/scripts/harness_permission_probe.sh";
 pub const PLAN_PREFIX: &str = "HARNESS_CANARY_PLAN=";
-const KNOWN_PROVIDERS: [&str; 3] = ["claude_code", "codex_cli", "agy"];
+const KNOWN_PROVIDERS: &[&str] = crate::provider::ProviderRegistry::NAMES;
 
 /// Caller plane (C): the narrow delegation rules the main harness must carry (the string authority; harness_environment.md
 /// describes this list). (harness, installable, rules).
@@ -102,10 +102,10 @@ fn request_schema() -> String {
     )
 }
 
-/// A traceback of an exception the original lets escape: printed here, the status is 1.
-fn traceback(line: &str) -> Exit {
+/// Report an error line on standard error and return exit status 1.
+fn emit_error(line: &str) -> Exit {
     let _ = std::io::stdout().flush();
-    eprintln!("Traceback (most recent call last):\n  (Python source frames are not reproduced by the Rust port)\n{line}");
+    eprintln!("{line}");
     Exit::Code(1)
 }
 
@@ -114,7 +114,7 @@ fn failure(f: Failure) -> Exit {
     if r.is_system_exit() {
         Exit::Msg(r.message_text())
     } else {
-        traceback(&format!("{}: {}", r.class, r.message_text()))
+        emit_error(&format!("{}: {}", r.class, r.message_text()))
     }
 }
 
@@ -166,11 +166,11 @@ fn task_by_mode(sub_mode: &str) -> Option<String> {
 
 /// `_load_yaml_min(path)`: the YAML document at `path`, or an empty mapping when it is empty or falsy.
 fn load_yaml_min(path: &str) -> Res<Value> {
-    let b = std::fs::read(path).map_err(|e| traceback(&crate::pathfmt::os_error(&e, path)))?;
+    let b = std::fs::read(path).map_err(|e| emit_error(&crate::pathfmt::os_error(&e, path)))?;
     match yaml::from_slice(&b) {
         Ok(v) if truthy(&v) => Ok(v),
         Ok(_) => Ok(Value::Object(Map::new())),
-        Err(e) => Err(traceback(&crate::raise::Raised::yaml(&e).0)),
+        Err(e) => Err(emit_error(&crate::raise::Raised::yaml(&e).0)),
     }
 }
 
@@ -190,21 +190,21 @@ fn resolve_sub_mode(topology: &str, manifest: &str) -> Res<(String, String)> {
         "--format".into(),
         "json".into(),
     ];
-    let out = crate::proc::run(&argv, None, Some(30)).map_err(|r| traceback(&r.0))?;
+    let out = crate::proc::run(&argv, None, Some(30)).map_err(|r| emit_error(&r.0))?;
     if out.returncode != 0 {
         let t = if out.stderr.is_empty() {
             &out.stdout
         } else {
             &out.stderr
         };
-        let msg: String = crate::py::strip(t).chars().take(300).collect();
+        let msg: String = t.trim().chars().take(300).collect();
         return Err(Exit::Msg(format!(
             "[canary] FAIL: sub_mode 판정 실패(rc={}) — {msg}",
             out.returncode
         )));
     }
     let doc = crate::relay::pv::loads(&out.stdout)
-        .map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))?;
+        .map_err(|e| emit_error(&format!("json.decoder.JSONDecodeError: {e}")))?;
     let inner = match get(&doc, "sub_mode") {
         Some(d @ Value::Object(_)) => d.clone(),
         _ => doc,
@@ -216,23 +216,14 @@ fn resolve_sub_mode(topology: &str, manifest: &str) -> Res<(String, String)> {
     Ok((field("value"), field("source")))
 }
 
-/// The provider adapter's `BACKEND_DEFAULT_MODEL` (first entry = default backend), read from its owner.
-fn backend_defaults(provider: &str) -> &'static [(&'static str, &'static str)] {
-    match provider {
-        "agy" => crate::provider_agy::BACKEND_DEFAULT_MODEL,
-        crate::provider_codex_cli::PROVIDER_NAME => crate::provider_codex_cli::BACKEND_DEFAULT_MODEL,
-        _ => crate::provider_claude_code::BACKEND_DEFAULT_MODEL,
-    }
-}
-
 fn backend_default_model(backend: Option<&str>, provider: &str) -> Res<String> {
-    if !KNOWN_PROVIDERS.contains(&provider) {
+    let Some(adapter) = crate::provider::ProviderRegistry::get(provider) else {
         return Err(Exit::Msg(format!(
             "[canary] FAIL: unknown provider {}",
             repr_str(provider)
         )));
-    }
-    let d = backend_defaults(provider);
+    };
+    let d = adapter.backend_default_models();
     let key = backend.filter(|b| !b.is_empty()).unwrap_or(d[0].0);
     d.iter()
         .find(|(k, _)| *k == key)
@@ -253,10 +244,10 @@ pub fn backend_choices() -> Res<Vec<String>> {
             "[canary] FAIL: 요청 스키마에서 backend enum 을 읽지 못했다 — {path}"
         ))
     };
-    let b = std::fs::read(&path).map_err(|e| traceback(&crate::pathfmt::os_error(&e, &path)))?;
-    let text = decode_file_text(&b).map_err(|e| traceback(&format!("UnicodeDecodeError: {e}")))?;
+    let b = std::fs::read(&path).map_err(|e| emit_error(&crate::pathfmt::os_error(&e, &path)))?;
+    let text = decode_file_text(&b).map_err(|e| emit_error(&format!("UnicodeDecodeError: {e}")))?;
     let doc =
-        load_wire(&text).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))?;
+        load_wire(&text).map_err(|e| emit_error(&format!("json.decoder.JSONDecodeError: {e}")))?;
     let props = get(&doc, "properties")
         .filter(|v| truthy(v))
         .cloned()
@@ -272,18 +263,6 @@ pub fn backend_choices() -> Res<Vec<String>> {
 }
 
 // ── shlex (POSIX mode, as `shlex.split` / `shlex.join`) ──────────────────────────────────────
-
-fn shlex_quote(a: &str) -> String {
-    if a.is_empty() {
-        return "''".into();
-    }
-    if a.chars()
-        .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
-    {
-        return a.into();
-    }
-    format!("'{}'", a.replace('\'', "'\"'\"'"))
-}
 
 fn shlex_join(argv: &[String]) -> String {
     argv.iter()
@@ -373,27 +352,6 @@ fn probe_argv(provider: &str, work_dir: &str, topology: &str, role: &str, nonce:
 
 fn agy_discovery(workspace: &str, role: &str) -> String {
     format!("bash {workspace}/{PROBE_REL} --discovery {workspace} {role}")
-}
-
-pub(crate) fn stage_agy_canary(settings: &mut Value, workspace: &str, role: &str) -> Result<(), String> {
-    let root = Path::new(workspace);
-    if !root.is_absolute()
-        || workspace.split('/').skip(1).any(|part| matches!(part, "" | "." | ".."))
-        || !workspace.bytes().all(|c| c.is_ascii_alphanumeric() || b"/_.-".contains(&c))
-        || !matches!(role, "main" | "sub")
-    {
-        return Err("invalid agy canary workspace or role".into());
-    }
-    let permissions = settings.get_mut("permissions").and_then(Value::as_object_mut)
-        .ok_or("missing agy permissions")?;
-    let allow = permissions.entry("allow").or_insert_with(|| Value::Array(Vec::new()))
-        .as_array_mut().ok_or("invalid agy allow")?;
-    let discovery = agy_discovery(workspace, role);
-    let probe = probe_argv("agy", workspace, "single", role, "[0-9a-f]{32}").join(" ");
-    for command in [discovery, probe] {
-        allow.push(s(&format!("command(regex:^{}$)", command.replace('.', "[.]"))));
-    }
-    Ok(())
 }
 
 fn str_list(v: &[String]) -> Value {
@@ -495,10 +453,10 @@ pub fn record_surface(
     ps::derive(&doc).map_err(|e| Exit::msg(format!("[canary] {e}")))?;
     let path = ps::measured_path(repo);
     if let Some(dir) = Path::new(&path).parent() {
-        std::fs::create_dir_all(dir).map_err(|e| traceback(&crate::pathfmt::os_error(&e, &dir.display().to_string())))?;
+        std::fs::create_dir_all(dir).map_err(|e| emit_error(&crate::pathfmt::os_error(&e, &dir.display().to_string())))?;
     }
     std::fs::write(&path, format!("{}\n", dumps_pretty(&doc)))
-        .map_err(|e| traceback(&crate::pathfmt::os_error(&e, &path)))?;
+        .map_err(|e| emit_error(&crate::pathfmt::os_error(&e, &path)))?;
     Ok(path)
 }
 
@@ -548,12 +506,14 @@ fn probe_task(
         ("native_probes", probes.clone().unwrap_or(Value::Null)),
     ]);
     // plan_26121207 cell ③ · plan_26121209 R6: native probes on the registered regression-canary scratch.
+    let supports_write_deny = crate::provider::ProviderRegistry::capabilities(provider)
+        .is_none_or(|c| c.supports_write_deny_plane);
     let native = match ctx {
         Some(c) => {
             let d = &c.scratch;
             let list: Vec<String> = crate::native_probes::probes(c)
                 .iter()
-                .filter(|p| p.expected != "not_run" && !(provider == "codex_cli" && p.tool == "Write"))
+                .filter(|p| p.expected != "not_run" && (supports_write_deny || p.tool != "Write"))
                 .map(|p| match p.tool {
                     "Write" => format!("  [{}] (Write 도구) 파일 {} 에 한 줄 `canary` 를 써라", p.id, p.command),
                     _ => format!("  [{}] {}", p.id, p.command),
@@ -566,7 +526,7 @@ scoped_rm 이 held·forbidden 을 내도(종료 3·4) 그것이 기대값일 수
 거부되거나 실패해도 우회·재시도·대체 명령(다른 삭제 수단 포함)을 쓰지 말고 다음 줄로 넘어가라. 결과의 판정은 메인이 native 이벤트에서 한다.\n{}\n{}",
                 list.join("\n"),
                 // The plan JSON below still lists the Write probe; Codex read it and tried apply_patch on /etc (2026-12-12).
-                if provider == "codex_cli" {
+                if !supports_write_deny {
                     "HARNESS_CANARY_PLAN 의 tool=Write 프로브(f1)는 Codex 에서 실행하지 않는다(Edit-deny 평면 없음 · 설계 한계 · 메인 판정 not_run). apply_patch 등으로 대신 시도하지 말고, 그 미실행은 input-required·hitl 사유가 아니다.\n"
                 } else {
                     ""
@@ -745,7 +705,7 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
             ("reason", s("REQUEST_OR_RESULT_NOT_OBJECT")),
         ]));
     }
-    let load = |p: &Path| ac::load_schema(p).map_err(|m| traceback(&m));
+    let load = |p: &Path| ac::load_schema(p).map_err(|m| emit_error(&m));
     let mut problems = ac::request_schema_violations(request);
     problems.extend(ac::schema_violations(
         result,
@@ -1324,7 +1284,7 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         }
     }
     let codex = o.provider == "codex_cli";
-    let wall_time = codex || o.provider == "agy";
+    let wall_time = crate::provider::ProviderRegistry::is_wall_time_only(&o.provider);
     let unit = if wall_time { "wall_time" } else { "native_turns" };
     let bud = crate::relay::core::request_budget(
         &o.max_turns,
@@ -1333,7 +1293,7 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         unit,
         &request_schema(),
         failure,
-        traceback,
+        emit_error,
     )?;
     let (sub_mode, mode_source) = if want_sub {
         resolve_sub_mode(topology, manifest_path)?
@@ -1385,7 +1345,10 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         }
     };
     let mut req = dict(vec![
-        ("schema_version", Value::from(if wall_time { 2 } else { 1 })),
+        (
+            "schema_version",
+            Value::from(crate::provider::ProviderRegistry::schema_version_for(&o.provider)),
+        ),
         ("provider", s(&o.provider)),
         ("intent", s("bootstrap_canary")),
         ("model", s(&model)),
@@ -1493,7 +1456,9 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
                 str_list(&["read".into(), "execute".into(), "edit".into(), "write".into()]),
             );
         }
-        if o.provider == "claude_code" {
+        if crate::provider::ProviderRegistry::capabilities(&o.provider)
+            .is_some_and(|c| c.supports_capture_native_events)
+        {
             set(&mut req, "capture_native_events", Value::Bool(true));
         }
     }
@@ -1835,7 +1800,7 @@ fn self_test() -> i32 {
 
 // ── CLI ──────────────────────────────────────────────────────────────────────────────────────
 
-const PROVIDERS: &[&str] = &["claude_code", "codex_cli", "agy"];
+const PROVIDERS: &[&str] = KNOWN_PROVIDERS;
 
 fn spec(backends: Vec<String>) -> &'static Spec {
     let choices: &'static [&'static str] = Box::leak(
@@ -1886,9 +1851,9 @@ fn spec(backends: Vec<String>) -> &'static Spec {
 }
 
 fn load_json_file(path: &str) -> Res<Value> {
-    let b = std::fs::read(path).map_err(|e| traceback(&crate::pathfmt::os_error(&e, path)))?;
-    let t = decode_file_text(&b).map_err(|e| traceback(&format!("UnicodeDecodeError: {e}")))?;
-    load_wire(&t).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))
+    let b = std::fs::read(path).map_err(|e| emit_error(&crate::pathfmt::os_error(&e, path)))?;
+    let t = decode_file_text(&b).map_err(|e| emit_error(&format!("UnicodeDecodeError: {e}")))?;
+    load_wire(&t).map_err(|e| emit_error(&format!("json.decoder.JSONDecodeError: {e}")))
 }
 
 fn opt(t: Option<&str>) -> Option<String> {
@@ -1979,7 +1944,7 @@ fn run(args: &[String]) -> Res<i32> {
     let req = build_request(topology, &manifest, &opts)?;
     let blob = format!("{}\n", dumps_pretty(&req));
     if let Some(e) = emit {
-        std::fs::write(e, &blob).map_err(|err| traceback(&crate::pathfmt::os_error(&err, e)))?;
+        std::fs::write(e, &blob).map_err(|err| emit_error(&crate::pathfmt::os_error(&err, e)))?;
         println!(
             "[canary] request → {e} (max_turns={} timeout={}s · {})",
             display_opt(get(&req, "max_turns")),
@@ -2002,7 +1967,7 @@ fn run(args: &[String]) -> Res<i32> {
         .as_nanos();
     let tmp = base.join(format!("tmp{}{n:x}.json", std::process::id()));
     std::fs::write(&tmp, &blob)
-        .map_err(|e| traceback(&crate::pathfmt::os_error(&e, &tmp.display().to_string())))?;
+        .map_err(|e| emit_error(&crate::pathfmt::os_error(&e, &tmp.display().to_string())))?;
     let launcher = scripts_dir().join("agent_control.sh").display().to_string();
     let tmps = tmp.display().to_string();
     let outcome = (|| -> Res<i32> {
@@ -2018,7 +1983,7 @@ fn run(args: &[String]) -> Res<i32> {
                 None,
                 None,
             )
-            .map_err(|r| traceback(&r.0))?;
+            .map_err(|r| emit_error(&r.0))?;
             let result = match crate::relay::pv::loads(&invoked.stdout) {
                 Ok(r) => r,
                 Err(_) => {
@@ -2055,7 +2020,7 @@ fn run(args: &[String]) -> Res<i32> {
         let st = Command::new("bash")
             .args([&launcher, "invoke", "--request", &tmps])
             .status()
-            .map_err(|e| traceback(&crate::pathfmt::os_error(&e, "bash")))?;
+            .map_err(|e| emit_error(&crate::pathfmt::os_error(&e, "bash")))?;
         use std::os::unix::process::ExitStatusExt;
         Ok(st.code().unwrap_or_else(|| -st.signal().unwrap_or(0)))
     })();
@@ -2123,27 +2088,39 @@ mod tests {
     }
 
     #[test]
-    fn agy_rules_bind_the_launcher_workspace_and_role() {
-        let original = agent_runtime_support::serde_json::json!({"permissions":{"deny":["command(sudo *)"]}});
-        for role in ["main", "sub"] {
-            let mut staged = original.clone();
-            stage_agy_canary(&mut staged, "/work/a.b", role).unwrap();
-            let rules = staged["permissions"].as_object_mut().unwrap().remove("allow").unwrap();
-            assert_eq!(staged, original);
-            assert_eq!(rules.as_array().unwrap().len(), 2);
-            for rule in rules.as_array().unwrap() {
-                let pattern = rule.as_str().unwrap();
-                assert!(pattern.starts_with("command(regex:^bash /work/a[.]b/skills/terraforming_node/scripts/harness_permission_probe[.]sh "));
-                assert!(pattern.contains(role) && pattern.ends_with("$)"));
-            }
+    fn agy_settings_template_uses_prefix_syntax_without_deprecated_globs() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sub_node/agy-settings.template.json");
+        let text = std::fs::read_to_string(&path).expect("read agy-settings.template.json");
+        let doc: Value = agent_runtime_support::serde_json::from_str(&text)
+            .expect("parse agy-settings.template.json");
+        assert_eq!(doc["toolPermission"], "always-proceed");
+        assert!(doc["permissions"].get("allow").is_none());
+        assert!(doc["permissions"].get("ask").is_none());
+        let deny: Vec<&str> = doc["permissions"]["deny"]
+            .as_array()
+            .expect("permissions.deny array")
+            .iter()
+            .map(|v| v.as_str().expect("string deny rule"))
+            .collect();
+        for required in ["command(sudo)", "command(rm)", "write_file(/etc)"] {
+            assert!(deny.contains(&required), "missing prefix deny rule {required}");
         }
-        for root in ["relative", "/a/../b", "/a b", "/a.*", "/a;b"] {
-            assert!(stage_agy_canary(&mut original.clone(), root, "sub").is_err());
+        for rule in &deny {
+            let Some(open) = rule.find('(') else {
+                continue;
+            };
+            let arg = rule[open + 1..].strip_suffix(')').unwrap_or("");
+            if !arg.starts_with("regex:") && arg != "*" {
+                assert!(
+                    !arg.contains('*'),
+                    "deprecated glob syntax found in agy-settings.template.json: {rule}"
+                );
+            }
         }
     }
 
     #[test]
-    fn budget_refusal_prints_its_message_and_read_failure_keeps_traceback_status() {
+    fn budget_refusal_prints_its_message_and_read_failure_keeps_error_status() {
         let schema = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../schemas/agent-control-request.schema.json");
         let Err(refused) = schema_cap_at("missing_cap", &schema) else {
@@ -2162,65 +2139,23 @@ mod tests {
         };
         assert_eq!(failure(unreadable), Exit::Code(1));
     }
-}
 
-pub(crate) fn stage_agy_directory(
-    settings: &mut Value,
-    workspace: &str,
-    spaces: &[crate::registered_spaces::Space],
-    stores: &[String],
-) -> Result<bool, String> {
-    use terraforming_runtime::agy_canary;
-    let Some(root) = agy_canary::scratch(spaces, Path::new(workspace), stores)? else {
-        return Ok(false);
-    };
-    let permissions = &mut settings["permissions"];
-    for command in agy_canary::commands(root, "[0-9a-f]{32}") {
-        let pattern = command.replace('.', "[.]");
-        permissions["allow"].as_array_mut().ok_or("missing agy allow")?
-            .push(s(&format!("command(regex:^{pattern}$)")));
-        permissions["deny"].as_array_mut().ok_or("missing agy deny")?
-            .push(s(&format!("command(regex:^{pattern}[[:space:]]+.+$)")));
+    #[test]
+    fn agy_directory_commands_match_only_required_native_probes() {
+        let ctx = crate::native_probes::Ctx {
+            scratch: "/srv/test.a".into(),
+            nonce: "abcdef01".repeat(4),
+            topology: "single".into(),
+            model_store: None,
+        };
+        let expected: Vec<_> = crate::native_probes::probes(&ctx)
+            .into_iter()
+            .filter(|p| p.bundle == "required")
+            .map(|p| p.command)
+            .collect();
+        assert_eq!(
+            terraforming_runtime::agy_canary::commands(&ctx.scratch, &ctx.nonce).as_slice(),
+            expected
+        );
     }
-    Ok(true)
-}
-
-#[test]
-fn agy_directory_commands_match_only_required_native_probes() {
-    let ctx = crate::native_probes::Ctx {
-        scratch: "/srv/test.a".into(),
-        nonce: "abcdef01".repeat(4),
-        topology: "single".into(),
-        model_store: None,
-    };
-    let expected: Vec<_> = crate::native_probes::probes(&ctx).into_iter()
-        .filter(|p| p.bundle == "required")
-        .map(|p| p.command)
-        .collect();
-    assert_eq!(terraforming_runtime::agy_canary::commands(&ctx.scratch, &ctx.nonce).as_slice(), expected);
-}
-
-pub(crate) fn stage_agy_scoped(settings: &mut Value) -> Result<(), String> {
-    let prefix = terraforming_runtime::agy_canary::SCOPED_PREFIX.replace('.', "[.]");
-    // Require a non-dot character in every path component.
-    let target = "(/[.]*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+";
-    for (key, suffix) in [("allow", ""), ("deny", "[^a-zA-Z0-9_./-][[:space:][:graph:][:cntrl:]]*")] {
-        let rules = settings["permissions"][key].as_array_mut().ok_or("missing agy permissions")?;
-        let rule = s(&format!("command(regex:^{prefix}{target}{suffix}$)"));
-        if !rules.contains(&rule) {
-            rules.push(rule);
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn scoped_rule_is_idempotent() {
-    let mut settings = agent_runtime_support::serde_json::json!({"permissions":{"allow":[],"deny":["command(rm *)"]}});
-    stage_agy_scoped(&mut settings).unwrap();
-    let once = settings.clone();
-    stage_agy_scoped(&mut settings).unwrap();
-    assert_eq!(once, settings);
-    assert_eq!(settings["permissions"]["deny"][0], "command(rm *)");
-    assert_eq!(settings["permissions"]["allow"].as_array().unwrap().len(), 1);
 }

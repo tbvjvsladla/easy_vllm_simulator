@@ -114,6 +114,269 @@ pub fn compare_codex_lines(active: &str, staged: &str) -> Value {
     json!({"verdict": verdict, "missing_lines": missing, "extra_lines": extra, "other_lines": other})
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Match,
+    Wider,
+    Narrower,
+    Differs,
+}
+
+fn is_deprecated_agy_glob(rule: &str) -> bool {
+    let Some(open) = rule.find('(') else {
+        return false;
+    };
+    let Some(arg) = rule[open + 1..].strip_suffix(')') else {
+        return false;
+    };
+    if arg.starts_with("regex:") || arg == "*" {
+        return false;
+    }
+    arg.contains('*')
+}
+
+fn agy_string_set(perms: Option<&Value>, key: &str) -> Result<BTreeSet<String>, ()> {
+    match perms.and_then(|p| p.get(key)) {
+        None => Ok(BTreeSet::new()),
+        Some(Value::Array(items)) => {
+            let mut out = BTreeSet::new();
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err(());
+                };
+                out.insert(s.to_string());
+            }
+            Ok(out)
+        }
+        Some(_) => Err(()),
+    }
+}
+
+fn compare_tool_permission(active: &Value, staged: &Value) -> Direction {
+    if active == staged {
+        return Direction::Match;
+    }
+    let rank = |v: &Value| match v.as_str()? {
+        "deny" => Some(0u8),
+        "ask" => Some(1u8),
+        "always-proceed" => Some(2u8),
+        _ => None,
+    };
+    match (rank(active), rank(staged)) {
+        (Some(a), Some(s)) if a > s => Direction::Wider,
+        (Some(a), Some(s)) if a < s => Direction::Narrower,
+        _ => Direction::Differs,
+    }
+}
+
+fn compare_agent_mode(active: &Value, staged: &Value) -> Direction {
+    if active == staged {
+        return Direction::Match;
+    }
+    match (active.as_str(), staged.as_str()) {
+        (Some("accept-edits"), Some("plan" | "read-only")) => Direction::Wider,
+        (Some("plan" | "read-only"), Some("accept-edits")) => Direction::Narrower,
+        _ => Direction::Differs,
+    }
+}
+
+fn compare_bool_setting(active: &Value, staged: &Value, true_is_wider: bool) -> Direction {
+    if active == staged {
+        return Direction::Match;
+    }
+    match (active.as_bool(), staged.as_bool()) {
+        (Some(a), Some(s)) => {
+            if a == true_is_wider && s != true_is_wider {
+                Direction::Wider
+            } else {
+                Direction::Narrower
+            }
+        }
+        _ => Direction::Differs,
+    }
+}
+
+fn compare_artifact_review_policy(active: &Value, staged: &Value) -> Direction {
+    if active == staged {
+        return Direction::Match;
+    }
+    match (active.as_str(), staged.as_str()) {
+        (Some("always-proceed"), Some("ask" | "review")) => Direction::Wider,
+        (Some("ask" | "review"), Some("always-proceed")) => Direction::Narrower,
+        _ => Direction::Differs,
+    }
+}
+
+/// Compare two Antigravity (`agy`) settings documents (`active` vs `staged`) with fail-closed
+/// directional precedence (`wider` > `differs` > `narrower` > `match`).
+#[must_use]
+pub fn compare_agy(active: &Value, staged: &Value) -> Value {
+    let (Some(a_obj), Some(s_obj)) = (active.as_object(), staged.as_object()) else {
+        return json!({
+            "verdict": "differs",
+            "other_diffs": ["root must be JSON object"],
+        });
+    };
+    let mut wider = false;
+    let mut differs = false;
+    let mut narrower = false;
+    let mut setting_diffs = Vec::new();
+    let mut other_diffs = Vec::new();
+
+    let mut record = |key: &str, dir: Direction| match dir {
+        Direction::Match => {}
+        Direction::Wider => {
+            wider = true;
+            setting_diffs.push(json!({"key": key, "direction": "wider"}));
+        }
+        Direction::Narrower => {
+            narrower = true;
+            setting_diffs.push(json!({"key": key, "direction": "narrower"}));
+        }
+        Direction::Differs => {
+            differs = true;
+            setting_diffs.push(json!({"key": key, "direction": "differs"}));
+        }
+    };
+
+    record("toolPermission", compare_tool_permission(&active["toolPermission"], &staged["toolPermission"]));
+    record("agentMode", compare_agent_mode(&active["agentMode"], &staged["agentMode"]));
+    record(
+        "enableTerminalSandbox",
+        compare_bool_setting(&active["enableTerminalSandbox"], &staged["enableTerminalSandbox"], false),
+    );
+    record(
+        "allowNonWorkspaceAccess",
+        compare_bool_setting(&active["allowNonWorkspaceAccess"], &staged["allowNonWorkspaceAccess"], true),
+    );
+    record(
+        "artifactReviewPolicy",
+        compare_artifact_review_policy(&active["artifactReviewPolicy"], &staged["artifactReviewPolicy"]),
+    );
+
+    const MODELED_ROOT_KEYS: &[&str] = &[
+        "toolPermission",
+        "agentMode",
+        "enableTerminalSandbox",
+        "allowNonWorkspaceAccess",
+        "artifactReviewPolicy",
+        "permissions",
+    ];
+    let all_root_keys: BTreeSet<&str> = a_obj
+        .keys()
+        .chain(s_obj.keys())
+        .map(String::as_str)
+        .collect();
+    for key in all_root_keys {
+        if !MODELED_ROOT_KEYS.contains(&key) && a_obj.get(key) != s_obj.get(key) {
+            differs = true;
+            other_diffs.push(key.to_string());
+        }
+    }
+
+    let a_perms = a_obj.get("permissions");
+    let s_perms = s_obj.get("permissions");
+    let perms_shape_ok = a_perms.is_none_or(Value::is_object)
+        && s_perms.is_none_or(Value::is_object);
+    if !perms_shape_ok {
+        differs = true;
+        other_diffs.push("permissions".to_string());
+    } else {
+        const MODELED_PERM_KEYS: &[&str] = &["allow", "deny", "ask"];
+        let perm_keys: BTreeSet<&str> = a_perms
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|m| m.keys())
+            .chain(s_perms.and_then(Value::as_object).into_iter().flat_map(|m| m.keys()))
+            .map(String::as_str)
+            .collect();
+        for key in perm_keys {
+            if !MODELED_PERM_KEYS.contains(&key)
+                && a_perms.and_then(|v| v.get(key)) != s_perms.and_then(|v| v.get(key))
+            {
+                differs = true;
+                other_diffs.push(format!("permissions.{key}"));
+            }
+        }
+    }
+
+    let (aa, sa) = match (agy_string_set(a_perms, "allow"), agy_string_set(s_perms, "allow")) {
+        (Ok(a), Ok(s)) => (a, s),
+        _ => {
+            differs = true;
+            other_diffs.push("permissions.allow".to_string());
+            (BTreeSet::new(), BTreeSet::new())
+        }
+    };
+    let (ad, sd) = match (agy_string_set(a_perms, "deny"), agy_string_set(s_perms, "deny")) {
+        (Ok(a), Ok(s)) => (a, s),
+        _ => {
+            differs = true;
+            other_diffs.push("permissions.deny".to_string());
+            (BTreeSet::new(), BTreeSet::new())
+        }
+    };
+    let (aask, sask, ask_valid) = match (agy_string_set(a_perms, "ask"), agy_string_set(s_perms, "ask")) {
+        (Ok(a), Ok(s)) => (a, s, true),
+        _ => {
+            differs = true;
+            other_diffs.push("permissions.ask".to_string());
+            (BTreeSet::new(), BTreeSet::new(), false)
+        }
+    };
+    let active_has_ask = a_perms.and_then(|p| p.get("ask")).is_some();
+    let staged_has_ask = s_perms.and_then(|p| p.get("ask")).is_some();
+    if ask_valid && active_has_ask && !staged_has_ask && aask.is_empty() {
+        narrower = true;
+        setting_diffs.push(json!({"key": "permissions.ask", "direction": "narrower"}));
+    }
+
+    let extra_allow = diff(&aa, &sa);
+    let missing_allow = diff(&sa, &aa);
+    let missing_deny = diff(&sd, &ad);
+    let extra_deny = diff(&ad, &sd);
+    let extra_ask = diff(&aask, &sask);
+    let missing_ask = diff(&sask, &aask);
+    let deprecated_deny_globs: Vec<String> = ad
+        .iter()
+        .filter(|rule| is_deprecated_agy_glob(rule))
+        .cloned()
+        .collect();
+
+    if !extra_allow.is_empty()
+        || !missing_deny.is_empty()
+        || !missing_ask.is_empty()
+        || !deprecated_deny_globs.is_empty()
+    {
+        wider = true;
+    }
+    if !missing_allow.is_empty() || !extra_deny.is_empty() || !extra_ask.is_empty() {
+        narrower = true;
+    }
+
+    let verdict = if wider {
+        "wider"
+    } else if differs {
+        "differs"
+    } else if narrower {
+        "narrower"
+    } else {
+        "match"
+    };
+    json!({
+        "verdict": verdict,
+        "extra_allow": extra_allow,
+        "missing_allow": missing_allow,
+        "missing_deny": missing_deny,
+        "extra_deny": extra_deny,
+        "deprecated_deny_globs": deprecated_deny_globs,
+        "extra_ask": extra_ask,
+        "missing_ask": missing_ask,
+        "setting_diffs": setting_diffs,
+        "other_diffs": other_diffs,
+    })
+}
+
 fn read(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
@@ -219,15 +482,34 @@ pub fn check_surfaces(workspace: &Path, topology: &str, managed_active: &Path, c
             let staged = format!("{staging}/agy/{name}");
             let expected = read(&workspace.join(&staged)).and_then(|b| json_of(&b));
             let actual = read(&workspace.join(&active));
-            let verdict = match (expected, actual) {
-                (None, _) => "no_staging",
-                (Some(v), _) if name == "hooks.json" && hook_commands(&json!({"hooks":v["space_gate"]})).is_empty() => "no_staging",
-                (Some(v), _) if name != "hooks.json" && !v["permissions"]["deny"].is_array() => "no_staging",
-                (_, None) => "not_installed",
-                (Some(v), Some(bytes)) if json_of(&bytes).as_ref() == Some(&v) => "match",
-                _ => "differs",
+            let (verdict, detail) = match (expected, actual) {
+                (None, _) => ("no_staging".to_string(), Value::Null),
+                (Some(v), _)
+                    if name == "hooks.json"
+                        && hook_commands(&json!({"hooks": v["space_gate"]})).is_empty() =>
+                {
+                    ("no_staging".to_string(), Value::Null)
+                }
+                (Some(v), _) if name != "hooks.json" && !v["permissions"]["deny"].is_array() => {
+                    ("no_staging".to_string(), Value::Null)
+                }
+                (_, None) => ("not_installed".to_string(), Value::Null),
+                (Some(sv), Some(bytes)) if name == "agy-settings.local.json" => {
+                    match json_of(&bytes) {
+                        Some(av) => {
+                            let d = compare_agy(&av, &sv);
+                            let v = d["verdict"].as_str().unwrap_or("differs").to_string();
+                            (v, d)
+                        }
+                        None => ("differs".to_string(), json!("JSON 아님")),
+                    }
+                }
+                (Some(v), Some(bytes)) if json_of(&bytes).as_ref() == Some(&v) => {
+                    ("match".to_string(), Value::Null)
+                }
+                _ => ("differs".to_string(), Value::Null),
             };
-            rows.push(row(&active, &staged, verdict, Value::Null, false));
+            rows.push(row(&active, &staged, &verdict, detail, false));
         }
         if topology != "main" {
             rows.push(space_gate_row(workspace, managed_active, &workspace.join(format!("{staging}/managed-settings.json"))));
@@ -341,6 +623,143 @@ mod tests {
         assert_eq!(compare_codex_lines(&format!("# note\n{base}"), base)["verdict"], "match");
     }
 
+    fn agy_base() -> Value {
+        json!({
+            "agentMode": "accept-edits",
+            "toolPermission": "always-proceed",
+            "enableTerminalSandbox": false,
+            "allowNonWorkspaceAccess": true,
+            "artifactReviewPolicy": "always-proceed",
+            "permissions": {
+                "deny": ["command(rm)", "command(sudo)", "write_file(/etc)"]
+            }
+        })
+    }
+
+    #[test]
+    fn agy_direction_and_fail_closed_precedence() {
+        let staged = agy_base();
+        assert_eq!(compare_agy(&staged, &staged)["verdict"], "match");
+
+        // Missing deny rule -> wider.
+        let mut missing_deny = staged.clone();
+        missing_deny["permissions"]["deny"] = json!(["command(rm)", "write_file(/etc)"]);
+        let d = compare_agy(&missing_deny, &staged);
+        assert_eq!(d["verdict"], "wider");
+        assert_eq!(d["missing_deny"], json!(["command(sudo)"]));
+
+        // Extra allow rule -> wider.
+        let mut extra_allow = staged.clone();
+        extra_allow["permissions"]["allow"] = json!(["command(git status)"]);
+        let d = compare_agy(&extra_allow, &staged);
+        assert_eq!(d["verdict"], "wider");
+        assert_eq!(d["extra_allow"], json!(["command(git status)"]));
+
+        // Deprecated glob in active permissions.deny -> wider (fail-closed).
+        for bad_glob in ["command(rm *)", "write_file(/etc/*)"] {
+            let mut with_glob = staged.clone();
+            with_glob["permissions"]["deny"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(bad_glob));
+            let d = compare_agy(&with_glob, &staged);
+            assert_eq!(d["verdict"], "wider", "{bad_glob}");
+            assert_eq!(d["deprecated_deny_globs"], json!([bad_glob]));
+        }
+
+        // Regex rule and bare wildcard are not flagged as deprecated globs.
+        let mut with_regex = staged.clone();
+        with_regex["permissions"]["deny"] = json!([
+            "command(rm)",
+            "command(sudo)",
+            "write_file(/etc)",
+            "command(regex:^rm .*)",
+            "command(*)"
+        ]);
+        let d = compare_agy(&with_regex, &staged);
+        assert_eq!(d["verdict"], "narrower");
+        assert_eq!(d["deprecated_deny_globs"], json!([]));
+
+        // Directional top-level settings: narrower vs wider.
+        let mut strict_tp = staged.clone();
+        strict_tp["toolPermission"] = json!("ask");
+        assert_eq!(compare_agy(&strict_tp, &staged)["verdict"], "narrower");
+        assert_eq!(compare_agy(&staged, &strict_tp)["verdict"], "wider");
+
+        let mut deny_tp = staged.clone();
+        deny_tp["toolPermission"] = json!("deny");
+        assert_eq!(compare_agy(&deny_tp, &strict_tp)["verdict"], "narrower");
+        assert_eq!(compare_agy(&strict_tp, &deny_tp)["verdict"], "wider");
+
+        let mut plan_mode = staged.clone();
+        plan_mode["agentMode"] = json!("plan");
+        assert_eq!(compare_agy(&plan_mode, &staged)["verdict"], "narrower");
+        assert_eq!(compare_agy(&staged, &plan_mode)["verdict"], "wider");
+
+        let mut sandboxed = staged.clone();
+        sandboxed["enableTerminalSandbox"] = json!(true);
+        assert_eq!(compare_agy(&sandboxed, &staged)["verdict"], "narrower");
+        assert_eq!(compare_agy(&staged, &sandboxed)["verdict"], "wider");
+
+        let mut no_non_ws = staged.clone();
+        no_non_ws["allowNonWorkspaceAccess"] = json!(false);
+        assert_eq!(compare_agy(&no_non_ws, &staged)["verdict"], "narrower");
+        assert_eq!(compare_agy(&staged, &no_non_ws)["verdict"], "wider");
+
+        let mut ask_review = staged.clone();
+        ask_review["artifactReviewPolicy"] = json!("review");
+        assert_eq!(compare_agy(&ask_review, &staged)["verdict"], "narrower");
+        assert_eq!(compare_agy(&staged, &ask_review)["verdict"], "wider");
+
+        // permissions.ask present in active when staged omits it -> narrower; removed when staged has it -> wider.
+        let mut with_ask = staged.clone();
+        with_ask["permissions"]["ask"] = json!(["command(git push)"]);
+        let mut with_empty_ask = staged.clone();
+        with_empty_ask["permissions"]["ask"] = json!([]);
+        assert_eq!(compare_agy(&with_empty_ask, &staged)["verdict"], "narrower");
+
+        // Explicit null for permissions.{allow,ask} or permissions itself fails closed as differs.
+        let mut null_ask = staged.clone();
+        null_ask["permissions"]["ask"] = Value::Null;
+        assert_eq!(compare_agy(&null_ask, &staged)["verdict"], "differs");
+        let mut null_allow = staged.clone();
+        null_allow["permissions"]["allow"] = Value::Null;
+        assert_eq!(compare_agy(&null_allow, &staged)["verdict"], "differs");
+        let mut null_perms = staged.clone();
+        null_perms["permissions"] = Value::Null;
+        // Missing all staged deny rules is wider (strictest fail-closed verdict).
+        assert_eq!(compare_agy(&null_perms, &staged)["verdict"], "wider");
+        let mut empty_perms_staged = staged.clone();
+        empty_perms_staged["permissions"] = json!({});
+        assert_eq!(compare_agy(&null_perms, &empty_perms_staged)["verdict"], "differs");
+        assert_eq!(compare_agy(&with_ask, &staged)["verdict"], "narrower");
+        assert_eq!(compare_agy(&staged, &with_ask)["verdict"], "wider");
+
+        // Extra deny -> narrower.
+        let mut extra_deny = staged.clone();
+        extra_deny["permissions"]["deny"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("command(unlink)"));
+        assert_eq!(compare_agy(&extra_deny, &staged)["verdict"], "narrower");
+
+        // Unknown mode -> differs; wider beats differs; differs beats narrower.
+        let mut unknown_mode = staged.clone();
+        unknown_mode["agentMode"] = json!("experimental");
+        assert_eq!(compare_agy(&unknown_mode, &staged)["verdict"], "differs");
+
+        let mut differs_and_narrower = unknown_mode.clone();
+        differs_and_narrower["toolPermission"] = json!("ask");
+        assert_eq!(compare_agy(&differs_and_narrower, &staged)["verdict"], "differs");
+
+        let mut wider_and_differs = unknown_mode.clone();
+        wider_and_differs["permissions"]["allow"] = json!(["command(ls)"]);
+        assert_eq!(compare_agy(&wider_and_differs, &staged)["verdict"], "wider");
+
+        // Non-object JSON -> differs.
+        assert_eq!(compare_agy(&json!([]), &staged)["verdict"], "differs");
+    }
+
     #[test]
     fn report_paths_and_exit_classes() {
         let d = std::env::temp_dir().join(format!("perm-drift-{}", std::process::id()));
@@ -349,6 +768,7 @@ mod tests {
         std::fs::create_dir_all(st.join("codex/rules")).unwrap();
         std::fs::create_dir_all(ACTIVE_CODEX_RULES.at(&d).parent().unwrap()).unwrap();
         let staged = settings(&["Bash(mv:*)"], &["Bash(rm:*)"], &[]);
+        let agy_staged = agy_base();
         let mut staged_managed = staged.clone();
         staged_managed["hooks"] = json!({"PreToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "/w/skills/terraforming_node/scripts/space_gate.sh --workspace /w"}]}]});
         std::fs::write(st.join("settings.local.json"), staged.to_string()).unwrap();
@@ -360,7 +780,7 @@ mod tests {
         std::fs::create_dir_all(d.join(".claude")).unwrap();
         let hooks = json!({"space_gate":staged_managed["hooks"]}).to_string();
         std::fs::write(st.join("agy/hooks.json"), &hooks).unwrap();
-        std::fs::write(st.join("agy/agy-settings.local.json"), staged.to_string()).unwrap();
+        std::fs::write(st.join("agy/agy-settings.local.json"), agy_staged.to_string()).unwrap();
         let managed = d.join("managed.json");
         let gate_row = |r: &Value| r["rows"].as_array().unwrap().iter().find(|x| x["path"] == "space_gate").unwrap()["verdict"].clone();
         // The space gate is not built: fail-closed (its hook would answer nothing · plan_26121214).
@@ -377,7 +797,22 @@ mod tests {
         std::fs::write(d.join(".agents/hooks.json"), "{}").unwrap();
         assert_eq!(check(&d,"single",&managed)["fail_closed_paths"],json!([".agents/hooks.json"]));
         std::fs::write(d.join(".agents/hooks.json"), hooks).unwrap();
-        std::fs::write(d.join(".agents/agy-settings.local.json"), staged.to_string()).unwrap();
+        // Non-JSON active agy-settings fails closed with differs.
+        std::fs::write(d.join(".agents/agy-settings.local.json"), "not-json").unwrap();
+        let bad_agy = check(&d, "single", &managed);
+        assert_eq!(bad_agy["fail_closed_paths"], json!([".agents/agy-settings.local.json"]));
+        // Narrower active agy-settings is an install request, not fail-closed.
+        let mut narrower_agy = agy_staged.clone();
+        narrower_agy["toolPermission"] = json!("ask");
+        std::fs::write(d.join(".agents/agy-settings.local.json"), narrower_agy.to_string()).unwrap();
+        let narrow_r = check(&d, "single", &managed);
+        assert!(narrow_r["fail_closed_paths"].as_array().unwrap().is_empty());
+        assert!(narrow_r["install_request_paths"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(".agents/agy-settings.local.json")));
+        // Matching active agy-settings clears the install request.
+        std::fs::write(d.join(".agents/agy-settings.local.json"), agy_staged.to_string()).unwrap();
         assert_eq!(check(&d,"single",&managed)["install_request_paths"].as_array().unwrap().len(), 4);
         assert_eq!(gate_row(&r), "not_installed");
         // The installed managed settings hold the staged hook entry: match.

@@ -15,7 +15,6 @@
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::bb::{self, repr, Fail, JsonRef, OpenJson, R};
 use crate::blackbox_eta;
-use crate::py;
 use crate::pyre::Regex;
 use crate::raise::Raised;
 use agent_runtime_support::serde_json::{json, Value};
@@ -120,7 +119,7 @@ pub fn read_mem_avail_mib() -> Option<i64> {
     let text = bb::read_text("/proc/meminfo").ok()?;
     for line in bb::text_lines(&text) {
         if line.starts_with("MemAvailable:") {
-            let v = bb::py_int_text(py::split_ws(line).get(1)?)?;
+            let v = bb::py_int_text(line.split_whitespace().collect::<Vec<_>>().get(1)?)?;
             return Some(v.div_euclid(1024));
         }
     }
@@ -434,7 +433,7 @@ pub struct Act {
 }
 
 fn head200(s: &str) -> String {
-    py::strip(s).chars().take(200).collect()
+    s.trim().chars().take(200).collect()
 }
 
 /// ① demand cut: the stop-file the load driver watches.
@@ -1108,11 +1107,7 @@ pub fn main_with(argv: &[String], h: &mut Hooks) -> Option<i32> {
                 }
                 Err(Fail::Code(c)) => Some(c),
                 Err(Fail::Raise(r)) => {
-                    let _ = writeln!(
-                        h.err,
-                        "Traceback (most recent call last):\n  (Python source frames are not reproduced by the Rust port)\n{}",
-                        r.0
-                    );
+                    let _ = writeln!(h.err, "{r}");
                     Some(1)
                 }
             }

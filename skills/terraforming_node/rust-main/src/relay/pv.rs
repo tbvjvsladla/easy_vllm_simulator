@@ -66,10 +66,6 @@ pub fn is_false(v: &V) -> bool {
     v.as_bool() == Some(false)
 }
 
-pub fn b(x: bool) -> V {
-    V::Bool(x)
-}
-
 pub fn opt_s(t: Option<&str>) -> V {
     t.map_or(V::Null, s)
 }
@@ -137,10 +133,6 @@ pub fn ne(a: &V, b: &V) -> bool {
     !eq(a, b)
 }
 
-pub fn contains(seq: &V, x: &V) -> bool {
-    items(seq).iter().any(|y| eq(y, x))
-}
-
 pub fn contains_str(seq: &V, x: &str) -> bool {
     items(seq).iter().any(|y| is(y, x))
 }
@@ -155,12 +147,6 @@ pub fn is_any(v: &V, ts: &[&str]) -> bool {
 
 pub fn fmt_opt(t: &Option<String>) -> String {
     t.clone().unwrap_or_else(|| "None".into())
-}
-
-pub fn sorted_keys(v: &V) -> V {
-    let mut sorted = v.clone();
-    sorted.sort_all_objects();
-    sorted
 }
 
 pub use pyhelp::load_wire as loads;

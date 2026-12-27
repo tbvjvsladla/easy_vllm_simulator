@@ -151,7 +151,7 @@ pub fn build_request(
     if !o.allowed_commands.is_empty() {
         set(&mut base, "allowed_commands", pv::strs(&o.allowed_commands));
     }
-    if matches!(o.provider.as_str(), "codex_cli" | "agy") {
+    if crate::provider::ProviderRegistry::is_wall_time_only(&o.provider) {
         let t = format!(
             "예산 단위는 wall_time 이며 native turn 제한은 없다. 시간 상한 {}초. max_turns_allocated=null 을 0턴이나 무제한 실행 승인으로 해석하지 마라. AGENTS.md와 그 문서가 지정한 정본을 읽고, 제공된 아티팩트에서 이어가라.\n{}",
             py_str(g(bud, "timeout_seconds")),
@@ -817,7 +817,10 @@ pub fn select_supervised_budget(a: &Args, doc: &V) -> Res<V> {
             &["controlled_local_deadline", "controlled_remote_deadline"],
         ),
     )?;
-    let wall_time_only = !providers.is_empty() && providers.iter().all(|p| matches!(p.as_str(), "codex_cli" | "agy"));
+    let wall_time_only = !providers.is_empty()
+        && providers
+            .iter()
+            .all(|p| crate::provider::ProviderRegistry::is_wall_time_only(p));
     let mut turns = None;
     if !wall_time_only {
         turns = Some(choose(
@@ -1148,7 +1151,7 @@ pub fn bound_resume(doc: &V, declared: &str, request: &V) -> Res<(String, V)> {
         .cloned();
     let provider = py_str(g(request, "provider"));
     let Some(prior) = prior else {
-        if provider == "claude_code" {
+        if crate::provider::ProviderRegistry::schema_version_for(&provider) < 2 {
             return Ok((declared.into(), V::Null));
         }
         return Err(Exit::msg(
@@ -1164,7 +1167,7 @@ pub fn bound_resume(doc: &V, declared: &str, request: &V) -> Res<(String, V)> {
         return Ok(("new".into(), V::Null));
     }
     let binding = g(&prior, "session_binding").clone();
-    if pv::is_none(&binding) && provider == "claude_code" {
+    if pv::is_none(&binding) && crate::provider::ProviderRegistry::schema_version_for(&provider) < 2 {
         return Ok((declared.into(), V::Null));
     }
     if ne(&binding, &permission_binding(request)) {
@@ -1177,7 +1180,11 @@ pub fn bound_resume(doc: &V, declared: &str, request: &V) -> Res<(String, V)> {
 
 pub fn declared_budget(a: &Args, timeout_seconds: Option<i64>, source: &str) -> Res<V> {
     let providers: std::collections::BTreeSet<String> = a.ladder.iter().map(provider_of).collect();
-    let unit = if !providers.is_empty() && providers.iter().all(|p| matches!(p.as_str(), "codex_cli" | "agy")) {
+    let unit = if !providers.is_empty()
+        && providers
+            .iter()
+            .all(|p| crate::provider::ProviderRegistry::is_wall_time_only(p))
+    {
         "wall_time"
     } else {
         "native_turns"
@@ -1655,7 +1662,7 @@ pub fn run_attempt_once(
     }
     let dispatch_id = pv::uuid4_hex();
     let mut bud = bud0.clone();
-    if matches!(provider.as_str(), "codex_cli" | "agy") {
+    if crate::provider::ProviderRegistry::is_wall_time_only(&provider) {
         set(&mut bud, "max_turns", V::Null);
         set(&mut bud, "budget_unit", s("wall_time"));
     } else {
@@ -1666,7 +1673,10 @@ pub fn run_attempt_once(
     let c22 = profile
         .as_deref()
         .is_some_and(crate::c22_permissions::selected);
-    if c22 && provider != "codex_cli" {
+    if c22
+        && !crate::provider::ProviderRegistry::capabilities(&provider)
+            .is_some_and(|c| c.supports_c22_profiles)
+    {
         return Err(Exit::msg(
             "[relay] STOP: a c22 B profile requires the Codex runner",
         ));
@@ -1744,7 +1754,7 @@ pub fn run_attempt_once(
     }
     if let Some(r) = &resume {
         set(&mut req, "resume_session_id", s(r));
-        if matches!(provider.as_str(), "codex_cli" | "agy") {
+        if crate::provider::ProviderRegistry::schema_version_for(&provider) >= 2 {
             set(&mut req, "resume_binding", binding.clone());
         }
     }

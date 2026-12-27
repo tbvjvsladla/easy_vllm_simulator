@@ -209,8 +209,8 @@ pub enum Unread {
 
 pub(crate) fn commands(path: &Path, raw: &[u8]) -> Result<Vec<(String, OpenJson)>, Unread> {
     let mut out = vec![];
-    for line in py::splitlines(&py::decode_replace(raw)) {
-        let line = py::strip(&line);
+    for line in py::splitlines(&String::from_utf8_lossy(raw)) {
+        let line = line.trim();
         if line.is_empty() {
             continue;
         }
@@ -274,7 +274,13 @@ pub(crate) fn violations(cmds: &[(String, OpenJson)], sub_host: &str) -> Vec<Vio
         }
         out.push(Violation {
             tool: tool.as_ref().display(),
-            command: py::head(&py::split_ws(&cmd).join(" "), 220),
+            command: cmd
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(220)
+                .collect(),
         });
     }
     out
@@ -401,7 +407,14 @@ pub fn main(args: &[String]) -> i32 {
         return 0;
     }
     let _ = writeln!(err, "[ssh-audit] FAIL — 허가 통로 밖 ssh {}건 ({name} · sub={sub_host}). 상향 회수는 문서기반이다(헌법 노드제어 ①).", bad.len());
-    for row in &bad[..py::slice_end(bad.len(), limit)] {
+    let slice_end = |len: usize, k: i64| -> usize {
+        if k >= 0 {
+            (k as usize).min(len)
+        } else {
+            len.saturating_sub(k.unsigned_abs() as usize)
+        }
+    };
+    for row in &bad[..slice_end(bad.len(), limit)] {
         let _ = writeln!(err, "  - [{}] {}", row.tool, row.command);
     }
     if (bad.len() as i64) > limit {
