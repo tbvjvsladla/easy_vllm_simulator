@@ -662,7 +662,7 @@ impl Man {
 }
 
 fn pystrip(s: &str) -> &str {
-    crate::py::strip(s)
+    s.trim()
 }
 
 /// `_clean(v)`.

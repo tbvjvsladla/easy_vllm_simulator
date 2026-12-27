@@ -249,7 +249,7 @@ pub fn git_dirs(root: &Path) -> Option<Vec<PathBuf>> {
     let mut found: Vec<PathBuf> = vec![];
     for flag in ["--absolute-git-dir", "--git-common-dir"] {
         let (rc, out) = command(&["git", "rev-parse", flag], root);
-        let t = crate::py::strip(&out);
+        let t = out.trim();
         if rc != Some(0) || t.is_empty() {
             return None;
         }
@@ -278,9 +278,9 @@ pub fn hint_clone_declared(workspace: &Path) -> bool {
         return true; // present but unreadable: not "undeclared" — let hint_root report it unobserved
     };
     crate::py::splitlines(&text).iter().any(|line| {
-        crate::py::strip(line)
+        line.trim()
             .strip_prefix("HINT_CLONE_DIR=")
-            .is_some_and(|v| !crate::py::strip(v).trim_matches(['"', '\'']).is_empty())
+            .is_some_and(|v| !v.trim().trim_matches(['"', '\'']).is_empty())
     })
 }
 
@@ -288,9 +288,9 @@ pub fn hint_root(workspace: &Path) -> Option<PathBuf> {
     let b = std::fs::read(workspace.join("envs/.env")).ok()?;
     let text = agent_runtime_support::encoding::decode_file_utf8(&b).ok()?;
     for line in crate::py::splitlines(&text) {
-        let st = crate::py::strip(&line);
+        let st = line.trim();
         if st.starts_with("HINT_CLONE_DIR=") {
-            let value = crate::py::strip(st.split_once('=').unwrap().1)
+            let value = (st.split_once('=').unwrap().1).trim()
                 .trim_matches(['"', '\''])
                 .to_string();
             let p = PathBuf::from(&value);
@@ -302,7 +302,7 @@ pub fn hint_root(workspace: &Path) -> Option<PathBuf> {
                 return None;
             }
             let (rc, out) = command(&["git", "rev-parse", "--show-toplevel"], &p);
-            return if rc == Some(0) && resolve(Path::new(crate::py::strip(&out))) == p {
+            return if rc == Some(0) && resolve(Path::new(out.trim())) == p {
                 Some(p)
             } else {
                 None
@@ -613,7 +613,7 @@ fn collect(
             };
             let sr = resolve(&scratch);
             let bound = rc == Some(0)
-                && resolve(Path::new(crate::py::strip(&top))) == sr
+                && resolve(Path::new(top.trim())) == sr
                 && dirs.as_ref().is_some_and(|d| {
                     !d.is_empty() && d.iter().all(|p| p != &sr && p.starts_with(&sr))
                 });
@@ -744,7 +744,7 @@ fn collect(
     let (rc, out) = command(&["docker", "compose", "version", "--short"], &workspace);
     checks.push(simple(
         "docker_compose_read",
-        if rc == Some(0) && !crate::py::strip(&out).is_empty() {
+        if rc == Some(0) && !out.trim().is_empty() {
             "allowed"
         } else {
             "unobserved"

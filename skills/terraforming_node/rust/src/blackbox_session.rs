@@ -335,7 +335,7 @@ pub fn watchdog_trip_mib() -> (Option<i64>, String) {
     let rc = status
         .code()
         .unwrap_or_else(|| -status.signal().unwrap_or(0));
-    if rc != 0 || py::strip(&stdout).is_empty() {
+    if rc != 0 || stdout.trim().is_empty() {
         return (None, format!("유닛 {WD_UNIT} 를 조회하지 못했다(rc={rc})"));
     }
     let re = Regex::new(r"easy-vllm-memwatch\s+(\S+)\s+(\d+)");
@@ -1609,7 +1609,7 @@ fn self_test() -> i32 {
         let p = bb::join(&bb::join(&node, "events"), "2026-07.jsonl");
         let t = std::fs::read_to_string(&p).unwrap_or_default();
         t.lines()
-            .filter(|l| !py::strip(l).is_empty())
+            .filter(|l| !l.trim().is_empty())
             .filter_map(|l| OpenJson::parse(l).ok())
             .collect()
     };
@@ -1813,7 +1813,7 @@ fn self_test() -> i32 {
     let evs = |nd: &str| -> Vec<OpenJson> {
         let t = read(&bb::join(&bb::join(nd, "events"), "2026-07.jsonl"));
         t.lines()
-            .filter(|l| !py::strip(l).is_empty())
+            .filter(|l| !l.trim().is_empty())
             .filter_map(|l| OpenJson::parse(l).ok())
             .collect()
     };

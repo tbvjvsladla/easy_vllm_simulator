@@ -274,7 +274,7 @@ pub fn inner_argv(request: &Value) -> Vec<String> {
         }
     }
     if let Some(Value::String(r)) = get(request, "resume_session_id") {
-        let r = crate::py::strip(r).to_owned();
+        let r = r.trim().to_owned();
         if !r.is_empty() {
             args.push("--resume".into());
             args.push(r);
@@ -355,7 +355,7 @@ pub fn diag(
         .unwrap_or_else(|| "None".into());
     eprintln!("[agent-control] {code}: {message} (target={role}/{transport})");
     for (label, blob) in [("stderr", stderr), ("stdout", stdout)] {
-        let t = crate::py::strip(blob.unwrap_or(""));
+        let t = blob.unwrap_or("").trim();
         if !t.is_empty() {
             eprintln!(
                 "[agent-control]   provider {label} tail: {}",
@@ -516,7 +516,7 @@ fn native_stream(stdout: &str) -> NativeStream {
     };
     let mut result_count = 0;
     for line in crate::py::splitlines(stdout) {
-        if crate::py::strip(&line).is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
         let Ok(event @ Value::Object(_)) = crate::pyhelp::load_wire(&line) else {
@@ -593,7 +593,7 @@ pub fn invoke_with(request: &Value, run: RunFn) -> Value {
             Some(o) if truthy(o) => str_of(o),
             _ => String::new(),
         };
-        let m = effort_match(crate::py::strip(&status));
+        let m = effort_match(status.trim());
         let resume = get(&request, "resume_session_id").cloned();
         let completed =
             matches!(get(&policy, "status"), Some(Value::String(t)) if t.eq(STATUS_COMPLETED));

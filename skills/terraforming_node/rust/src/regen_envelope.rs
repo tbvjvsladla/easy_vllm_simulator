@@ -9,7 +9,6 @@ use crate::pyhelp::dumps_sorted_unicode;
 use crate::argp::{self, flag, store, Arg, Outcome, Parsed, Spec, HELP};
 use crate::bb::{self, repr, Fail, JsonRef, OpenJson, R};
 use crate::blackbox_eta::{self as eta};
-use crate::py;
 use crate::pyre::Regex;
 use crate::raise::Raised;
 use agent_runtime_support::serde_json::{json, Value};
@@ -172,7 +171,7 @@ fn load_events(node_dir: &str) -> Result<Vec<OpenJson>, Raised> {
             .map_err(|e| Raised::new("UnicodeDecodeError", &e.to_string()))?;
         let text = bb::universal_newlines(text);
         for ln in bb::text_lines(&text) {
-            let ln = py::strip(ln);
+            let ln = ln.trim();
             if ln.is_empty() {
                 continue;
             }

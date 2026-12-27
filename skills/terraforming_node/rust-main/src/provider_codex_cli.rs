@@ -462,7 +462,7 @@ fn parse_output_with_digest(
     let mut live_capture = None;
     let mut native_stdout = String::new();
     for line in crate::py::splitlines(stdout) {
-        if crate::py::strip(&line).is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
         let obj = match if live_requested {
@@ -693,7 +693,7 @@ fn parse_output_with_digest(
         if kind == "thread.started" {
             match get(event, "thread_id") {
                 Some(Value::String(v))
-                    if !crate::py::strip(v).is_empty()
+                    if !v.trim().is_empty()
                         && session.as_ref().is_none_or(|x| x == v) =>
                 {
                     session = Some(v.to_string());
@@ -755,7 +755,7 @@ fn parse_output_with_digest(
         if kind == "thread.started" || kind == "turn.completed" {
             if let Some(Value::String(o)) = get(event, "model") {
                 let o = o.to_string();
-                if !crate::py::strip(&o).is_empty() && !model_used.contains(&o) {
+                if !o.trim().is_empty() && !model_used.contains(&o) {
                     model_used.push(o);
                 }
             }
@@ -828,7 +828,7 @@ fn parse_output_with_digest(
         None
     };
     if let (Some(n), Some(m)) = (&mut denial_note, &message) {
-        if !crate::py::strip(m).is_empty() {
+        if !m.trim().is_empty() {
             n.push_str("\n\n");
             n.push_str(m);
         }
@@ -1036,7 +1036,7 @@ fn parse_output_with_digest(
     }
     let empty_msg = message
         .as_ref()
-        .is_none_or(|m| crate::py::strip(m).is_empty());
+        .is_none_or(|m| m.trim().is_empty());
     if session.is_none() || !started || !completed || empty_msg {
         sig(&mut evidence, "incomplete_event_stream_or_empty_message");
         return result(

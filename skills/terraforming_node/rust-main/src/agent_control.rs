@@ -401,7 +401,7 @@ fn request_contract_violations(request: &Value) -> Vec<String> {
         }
         match resume {
             Some(r) if !matches!(r, Value::Null) => {
-                let blank = matches!(&r, Value::String(t) if crate::py::strip(t).is_empty());
+                let blank = matches!(&r, Value::String(t) if t.trim().is_empty());
                 if blank || !binding.as_ref().is_some_and(|b| py_eq(b, &expected)) {
                     out.push("$.resume_binding: native resume requires the exact provider, target and permission selection".into());
                 }
@@ -446,17 +446,17 @@ fn request_contract_violations(request: &Value) -> Vec<String> {
     out
 }
 
-/// `getattr(_load_provider(name), "reasoning_violations", None)(request)`: `None` when the provider has no such function.
+/// Validate provider-specific request constraints, returning `None` when the provider adds none.
 pub fn provider_reasoning_violations(provider: &str, request: &Value) -> Res<Option<Vec<String>>> {
     match crate::provider::ProviderRegistry::get(provider) {
         Some(adapter) => Ok(adapter.request_violations(request)),
-        None => Err(Exit::Code(crate::raise::exit(&Raised(format!(
-            "FileNotFoundError: [Errno 2] No such file or directory: '{}'",
-            runtime_dir()
-                .join("providers")
-                .join(format!("{provider}.py"))
-                .display()
-        ))))),
+        None => Err(Exit::Msg(
+            Raised::new(
+                "UnknownProvider",
+                &format!("unregistered provider adapter: {provider:?}"),
+            )
+            .to_string(),
+        )),
     }
 }
 
@@ -1069,4 +1069,19 @@ fn run(argv: &[String]) -> Res<i32> {
 
 pub fn main(argv: &[String]) -> i32 {
     crate::sysexit::run(run(argv))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_provider_returns_native_rust_error() {
+        let err = provider_reasoning_violations("unregistered_adapter", &dict(vec![]))
+            .expect_err("unknown provider must fail");
+        assert_eq!(
+            err,
+            Exit::Msg("UnknownProvider: unregistered provider adapter: \"unregistered_adapter\"".into())
+        );
+    }
 }

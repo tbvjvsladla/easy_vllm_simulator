@@ -9,7 +9,7 @@
 //! caller-plane rule names `relay.sh` (was `python3 ...relay.py`), and agent_control is started through its launcher.
 
 use crate::pyhelp::{
-    dict, dumps_pretty, get, load_wire, py_eq, repr_str, s, set, str_of, truthy,
+    dict, dumps_pretty, get, load_wire, py_eq, repr_str, s, set, shlex_quote, str_of, truthy,
 };
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::sysexit::{Exit, Res};
@@ -102,10 +102,10 @@ fn request_schema() -> String {
     )
 }
 
-/// A traceback of an exception the original lets escape: printed here, the status is 1.
-fn traceback(line: &str) -> Exit {
+/// Report an error line on standard error and return exit status 1.
+fn emit_error(line: &str) -> Exit {
     let _ = std::io::stdout().flush();
-    eprintln!("Traceback (most recent call last):\n  (Python source frames are not reproduced by the Rust port)\n{line}");
+    eprintln!("{line}");
     Exit::Code(1)
 }
 
@@ -114,7 +114,7 @@ fn failure(f: Failure) -> Exit {
     if r.is_system_exit() {
         Exit::Msg(r.message_text())
     } else {
-        traceback(&format!("{}: {}", r.class, r.message_text()))
+        emit_error(&format!("{}: {}", r.class, r.message_text()))
     }
 }
 
@@ -166,11 +166,11 @@ fn task_by_mode(sub_mode: &str) -> Option<String> {
 
 /// `_load_yaml_min(path)`: the YAML document at `path`, or an empty mapping when it is empty or falsy.
 fn load_yaml_min(path: &str) -> Res<Value> {
-    let b = std::fs::read(path).map_err(|e| traceback(&crate::pathfmt::os_error(&e, path)))?;
+    let b = std::fs::read(path).map_err(|e| emit_error(&crate::pathfmt::os_error(&e, path)))?;
     match yaml::from_slice(&b) {
         Ok(v) if truthy(&v) => Ok(v),
         Ok(_) => Ok(Value::Object(Map::new())),
-        Err(e) => Err(traceback(&crate::raise::Raised::yaml(&e).0)),
+        Err(e) => Err(emit_error(&crate::raise::Raised::yaml(&e).0)),
     }
 }
 
@@ -190,21 +190,21 @@ fn resolve_sub_mode(topology: &str, manifest: &str) -> Res<(String, String)> {
         "--format".into(),
         "json".into(),
     ];
-    let out = crate::proc::run(&argv, None, Some(30)).map_err(|r| traceback(&r.0))?;
+    let out = crate::proc::run(&argv, None, Some(30)).map_err(|r| emit_error(&r.0))?;
     if out.returncode != 0 {
         let t = if out.stderr.is_empty() {
             &out.stdout
         } else {
             &out.stderr
         };
-        let msg: String = crate::py::strip(t).chars().take(300).collect();
+        let msg: String = t.trim().chars().take(300).collect();
         return Err(Exit::Msg(format!(
             "[canary] FAIL: sub_mode 판정 실패(rc={}) — {msg}",
             out.returncode
         )));
     }
     let doc = crate::relay::pv::loads(&out.stdout)
-        .map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))?;
+        .map_err(|e| emit_error(&format!("json.decoder.JSONDecodeError: {e}")))?;
     let inner = match get(&doc, "sub_mode") {
         Some(d @ Value::Object(_)) => d.clone(),
         _ => doc,
@@ -244,10 +244,10 @@ pub fn backend_choices() -> Res<Vec<String>> {
             "[canary] FAIL: 요청 스키마에서 backend enum 을 읽지 못했다 — {path}"
         ))
     };
-    let b = std::fs::read(&path).map_err(|e| traceback(&crate::pathfmt::os_error(&e, &path)))?;
-    let text = decode_file_text(&b).map_err(|e| traceback(&format!("UnicodeDecodeError: {e}")))?;
+    let b = std::fs::read(&path).map_err(|e| emit_error(&crate::pathfmt::os_error(&e, &path)))?;
+    let text = decode_file_text(&b).map_err(|e| emit_error(&format!("UnicodeDecodeError: {e}")))?;
     let doc =
-        load_wire(&text).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))?;
+        load_wire(&text).map_err(|e| emit_error(&format!("json.decoder.JSONDecodeError: {e}")))?;
     let props = get(&doc, "properties")
         .filter(|v| truthy(v))
         .cloned()
@@ -263,18 +263,6 @@ pub fn backend_choices() -> Res<Vec<String>> {
 }
 
 // ── shlex (POSIX mode, as `shlex.split` / `shlex.join`) ──────────────────────────────────────
-
-fn shlex_quote(a: &str) -> String {
-    if a.is_empty() {
-        return "''".into();
-    }
-    if a.chars()
-        .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
-    {
-        return a.into();
-    }
-    format!("'{}'", a.replace('\'', "'\"'\"'"))
-}
 
 fn shlex_join(argv: &[String]) -> String {
     argv.iter()
@@ -465,10 +453,10 @@ pub fn record_surface(
     ps::derive(&doc).map_err(|e| Exit::msg(format!("[canary] {e}")))?;
     let path = ps::measured_path(repo);
     if let Some(dir) = Path::new(&path).parent() {
-        std::fs::create_dir_all(dir).map_err(|e| traceback(&crate::pathfmt::os_error(&e, &dir.display().to_string())))?;
+        std::fs::create_dir_all(dir).map_err(|e| emit_error(&crate::pathfmt::os_error(&e, &dir.display().to_string())))?;
     }
     std::fs::write(&path, format!("{}\n", dumps_pretty(&doc)))
-        .map_err(|e| traceback(&crate::pathfmt::os_error(&e, &path)))?;
+        .map_err(|e| emit_error(&crate::pathfmt::os_error(&e, &path)))?;
     Ok(path)
 }
 
@@ -717,7 +705,7 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
             ("reason", s("REQUEST_OR_RESULT_NOT_OBJECT")),
         ]));
     }
-    let load = |p: &Path| ac::load_schema(p).map_err(|m| traceback(&m));
+    let load = |p: &Path| ac::load_schema(p).map_err(|m| emit_error(&m));
     let mut problems = ac::request_schema_violations(request);
     problems.extend(ac::schema_violations(
         result,
@@ -1305,7 +1293,7 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         unit,
         &request_schema(),
         failure,
-        traceback,
+        emit_error,
     )?;
     let (sub_mode, mode_source) = if want_sub {
         resolve_sub_mode(topology, manifest_path)?
@@ -1863,9 +1851,9 @@ fn spec(backends: Vec<String>) -> &'static Spec {
 }
 
 fn load_json_file(path: &str) -> Res<Value> {
-    let b = std::fs::read(path).map_err(|e| traceback(&crate::pathfmt::os_error(&e, path)))?;
-    let t = decode_file_text(&b).map_err(|e| traceback(&format!("UnicodeDecodeError: {e}")))?;
-    load_wire(&t).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))
+    let b = std::fs::read(path).map_err(|e| emit_error(&crate::pathfmt::os_error(&e, path)))?;
+    let t = decode_file_text(&b).map_err(|e| emit_error(&format!("UnicodeDecodeError: {e}")))?;
+    load_wire(&t).map_err(|e| emit_error(&format!("json.decoder.JSONDecodeError: {e}")))
 }
 
 fn opt(t: Option<&str>) -> Option<String> {
@@ -1956,7 +1944,7 @@ fn run(args: &[String]) -> Res<i32> {
     let req = build_request(topology, &manifest, &opts)?;
     let blob = format!("{}\n", dumps_pretty(&req));
     if let Some(e) = emit {
-        std::fs::write(e, &blob).map_err(|err| traceback(&crate::pathfmt::os_error(&err, e)))?;
+        std::fs::write(e, &blob).map_err(|err| emit_error(&crate::pathfmt::os_error(&err, e)))?;
         println!(
             "[canary] request → {e} (max_turns={} timeout={}s · {})",
             display_opt(get(&req, "max_turns")),
@@ -1979,7 +1967,7 @@ fn run(args: &[String]) -> Res<i32> {
         .as_nanos();
     let tmp = base.join(format!("tmp{}{n:x}.json", std::process::id()));
     std::fs::write(&tmp, &blob)
-        .map_err(|e| traceback(&crate::pathfmt::os_error(&e, &tmp.display().to_string())))?;
+        .map_err(|e| emit_error(&crate::pathfmt::os_error(&e, &tmp.display().to_string())))?;
     let launcher = scripts_dir().join("agent_control.sh").display().to_string();
     let tmps = tmp.display().to_string();
     let outcome = (|| -> Res<i32> {
@@ -1995,7 +1983,7 @@ fn run(args: &[String]) -> Res<i32> {
                 None,
                 None,
             )
-            .map_err(|r| traceback(&r.0))?;
+            .map_err(|r| emit_error(&r.0))?;
             let result = match crate::relay::pv::loads(&invoked.stdout) {
                 Ok(r) => r,
                 Err(_) => {
@@ -2032,7 +2020,7 @@ fn run(args: &[String]) -> Res<i32> {
         let st = Command::new("bash")
             .args([&launcher, "invoke", "--request", &tmps])
             .status()
-            .map_err(|e| traceback(&crate::pathfmt::os_error(&e, "bash")))?;
+            .map_err(|e| emit_error(&crate::pathfmt::os_error(&e, "bash")))?;
         use std::os::unix::process::ExitStatusExt;
         Ok(st.code().unwrap_or_else(|| -st.signal().unwrap_or(0)))
     })();
@@ -2132,7 +2120,7 @@ mod tests {
     }
 
     #[test]
-    fn budget_refusal_prints_its_message_and_read_failure_keeps_traceback_status() {
+    fn budget_refusal_prints_its_message_and_read_failure_keeps_error_status() {
         let schema = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../schemas/agent-control-request.schema.json");
         let Err(refused) = schema_cap_at("missing_cap", &schema) else {

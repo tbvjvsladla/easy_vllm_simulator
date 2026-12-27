@@ -25,7 +25,7 @@ pub const CAMPAIGN_CONTROLS: [(&str, &str); 5] = [
 pub const CONTROL_CLOSE_REASON: [(&str, &str); 2] =
     [("close", "completed"), ("abandon", "abandoned")];
 pub const DOC_PLANE_SKEW_S: f64 = 120.0;
-/// The campaign_init command the A2A task bodies tell a sub to run (its Rust launcher; the original named `campaign_init.py`).
+/// The `campaign_init` launcher command embedded in A2A task bodies.
 pub const CI: &str = "bash skills/terraforming_node/scripts/campaign_init.sh";
 
 pub fn control_state(c: &str) -> Option<&'static str> {
@@ -121,15 +121,13 @@ pub fn set_relay_campaign(v: Option<String>) {
     RELAY_CAMPAIGN.with(|c| *c.borrow_mut() = v);
 }
 
-/// A traceback whose last line is `line` (an exception relay.py lets escape), status 1.
+/// Format an error line for standard error with exit status 1.
 pub fn tb(line: &str) -> Exit {
-    Exit::Msg(format!(
-        "Traceback (most recent call last):\n  (Python source frames are not reproduced by the Rust port)\n{line}"
-    ))
+    Exit::Msg(line.to_string())
 }
 
 pub fn active_campaign_id(repo_root: &str) -> Res<String> {
-    let site = format!("{}/campaign_init.py", here().display());
+    let site = campaign_init_sh();
     role_contract::campaign::active_campaign_id(
         Some(repo_root.as_bytes()),
         repo().as_bytes(),
@@ -896,7 +894,7 @@ pub fn end_reason(att: &V) -> &'static str {
 
 pub fn require_resume(declared: Option<&str>, last: &V) -> Res<String> {
     if let Some(d) = declared {
-        let t = crate::py::strip(d);
+        let t = d.trim();
         if !t.is_empty() {
             return Ok(t.to_owned());
         }
@@ -1264,7 +1262,7 @@ pub fn tail(t: &str, n: usize) -> String {
 }
 /// Python `str.strip()`.
 pub fn strip(t: &str) -> String {
-    crate::py::strip(t).to_string()
+    t.trim().to_string()
 }
 
 pub fn runner_table(repo_root: &str) -> Res<Vec<(String, V)>> {
@@ -1437,7 +1435,7 @@ pub fn consecutive_runner_unavailable(doc: &V) -> i64 {
 
 // ── campaign axis ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// `campaign_init.py <args>` through its launcher; `Err` = (status, stderr/stdout text).
+/// Run `campaign_init.sh <args>`; `Err` = (status, stderr/stdout text).
 pub fn campaign_init(
     args: &[&str],
     cwd: &str,

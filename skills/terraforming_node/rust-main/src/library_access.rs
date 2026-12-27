@@ -205,7 +205,7 @@ pub fn preflight(sub: &Value, repo: &Path, ssh: Ssh) -> Result<Map<String, Value
         reasons.push(format!(
             "서브에 ssh 로 닿지 못했다(rc={}): {}",
             r.returncode,
-            tail_chars(py::strip(&r.stderr), 200)
+            tail_chars(r.stderr.trim(), 200)
         ));
     } else {
         let out = &r.stdout;
@@ -242,7 +242,7 @@ pub fn gateway_line(repo: &Path, node_id: &str, pubkey: &str) -> Result<String, 
     if !is_node_id(node_id) || node_id == "main" {
         return Err(format!("node_id 형식 오류: {}", crate::bb::repr(node_id)));
     }
-    let parts = py::split_ws(pubkey);
+    let parts = pubkey.split_whitespace().collect::<Vec<_>>();
     if parts.len() < 2 || parts[0] != "ssh-ed25519" {
         return Err("서브 공개키가 ed25519 한 줄이 아니다".into());
     }
@@ -284,13 +284,13 @@ pub fn replace_top_block(text: &str, key: &str, block: Option<&str>) -> String {
             skipping = true;
             continue;
         }
-        if skipping && (ln.starts_with(' ') || ln.starts_with('\t') || py::strip(&ln).is_empty()) {
+        if skipping && (ln.starts_with(' ') || ln.starts_with('\t') || ln.trim().is_empty()) {
             continue;
         }
         skipping = false;
         out.push(ln);
     }
-    while out.last().is_some_and(|l| py::strip(l).is_empty()) {
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
         out.pop();
     }
     let body = format!("{}\n", out.join("\n"));
@@ -505,7 +505,7 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
         return Ok(if blocked { EXIT_BLOCKED } else { 0 });
     }
     let approved = a.approved_by.clone().unwrap_or_default();
-    if py::strip(&approved).is_empty() {
+    if approved.trim().is_empty() {
         return Err(Stop::Blocked(
             "메인 authorized_keys 변경은 사람 승인 전사(--approved-by)가 있어야 한다(HITL · D11)"
                 .into(),
@@ -534,7 +534,7 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
             if r.returncode != 0 {
                 return Err(Stop::Blocked(format!(
                     "가상 접근점 키 삭제 실패: {}",
-                    tail_chars(py::strip(&r.stderr), 200)
+                    tail_chars(r.stderr.trim(), 200)
                 )));
             }
         }
@@ -575,10 +575,10 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
     if r.returncode != 0 {
         return Err(Stop::Blocked(format!(
             "서브 키 생성·회수 실패: {}",
-            tail_chars(py::strip(&r.stderr), 200)
+            tail_chars(r.stderr.trim(), 200)
         )));
     }
-    let pub_lines = py::splitlines(py::strip(&r.stdout));
+    let pub_lines = py::splitlines(r.stdout.trim());
     let Some(pubkey) = pub_lines.last().cloned() else {
         return Err(Raised::new("IndexError", "list index out of range").into());
     };
@@ -587,7 +587,7 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
         return Err(Stop::Blocked(format!("메인 호스트 키가 없다: {HOST_KEY}")));
     }
     let hk_text = read_text(hk_path)?;
-    let hk = py::split_ws(&hk_text);
+    let hk = hk_text.split_whitespace().collect::<Vec<_>>();
     if hk.len() < 2 {
         return Err(Raised::new("IndexError", "list index out of range").into());
     }
@@ -602,7 +602,7 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
     if r.returncode != 0 {
         return Err(Stop::Blocked(format!(
             "서브 known_hosts 기록 실패: {}",
-            tail_chars(py::strip(&r.stderr), 200)
+            tail_chars(r.stderr.trim(), 200)
         )));
     }
     let line = gateway_line(repo, &a.node, &pubkey).map_err(Stop::Blocked)?;
@@ -787,7 +787,7 @@ fn self_test(repo: &Path) -> i32 {
             });
         chk(
             hit,
-            &format!("사전검사 차단 사유: {want} ({})", py::split_ws(out)[0]),
+            &format!("사전검사 차단 사유: {want} ({})", out.split_whitespace().collect::<Vec<_>>()[0]),
         );
     }
     let fine = |_: &Value, _: &str, _: Option<&str>| {

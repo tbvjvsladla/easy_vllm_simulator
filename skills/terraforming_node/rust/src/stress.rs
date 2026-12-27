@@ -8,7 +8,6 @@
 //! endpoints are not supported by the port (documented residual).
 
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
-use crate::py;
 use agent_runtime_support::serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -343,7 +342,7 @@ fn self_test() -> i32 {
     let (f1, f2) = (filler(100, 1), filler(100, 2));
     chk(f1 != f2, "seed 별 프롬프트가 다르다(prefix-cache 회피)");
     chk(
-        py::split_ws(&f1).len() == 75,
+        f1.split_whitespace().collect::<Vec<_>>().len() == 75,
         "prompt_tokens→단어수 근사(0.75배)",
     );
     let mut ns = Params {
@@ -487,7 +486,7 @@ pub fn main(args: &[String]) -> i32 {
                     }
                     Err(Fail::Conn(m)) => {
                         s.conn_err += 1;
-                        s.last_err = py::head(&m, 120);
+                        s.last_err = m.chars().take(120).collect::<String>();
                     }
                 }
             }
@@ -509,7 +508,7 @@ pub fn main(args: &[String]) -> i32 {
                 s.err,
                 s.conn_err,
                 mem_available(),
-                py::head(&s.last_err, 60)
+                s.last_err.chars().take(60).collect::<String>()
             );
             let _ = std::io::stdout().flush();
         }

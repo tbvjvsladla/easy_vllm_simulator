@@ -12,7 +12,6 @@
 
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::bb::{self, fr, repr, R};
-use crate::py;
 use crate::raise::Raised;
 use agent_runtime_support::serde_json::{json, Map, Value};
 use std::io::Write;
@@ -89,7 +88,7 @@ pub fn gpu_axis_armed(gpu_model: Option<&str>, declared_pwr: Option<i64>) -> (bo
     let Some(m) = gpu_model.filter(|m| !m.is_empty()) else {
         return (true, "unknown-gpu:보정 판정 불가 → 종전 무장 유지".into());
     };
-    let m = py::strip(m);
+    let m = m.trim();
     if CALIBRATED_GPU_MODELS.contains(&m) {
         return (true, format!("calibrated:{m}"));
     }
@@ -443,10 +442,10 @@ pub fn replay_samples(path: &str, p: &P) -> Result<Option<Replay>, Raised> {
     let mut have_soc = false;
     for line in &lines {
         let parts: Vec<&str> = line.split(',').collect();
-        if py::strip(parts[0]) == "ts" {
+        if parts[0].trim() == "ts" {
             idx.clear();
             for (i, k) in parts.iter().enumerate() {
-                idx.insert(py::strip(k).to_string(), i);
+                idx.insert(k.trim().to_string(), i);
             }
             continue;
         }
@@ -455,7 +454,7 @@ pub fn replay_samples(path: &str, p: &P) -> Result<Option<Replay>, Raised> {
         }
         let cell = |key: &str| -> Option<String> {
             let i = *idx.get(key)?;
-            let v = py::strip(parts.get(i)?);
+            let v = parts.get(i)?.trim();
             if v.is_empty() {
                 None
             } else {

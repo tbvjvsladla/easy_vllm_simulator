@@ -613,7 +613,7 @@ pub fn meminfo_mib(text: &str, key: &str) -> Option<i64> {
     let head = format!("{key}:");
     for ln in bb::text_lines(text) {
         if ln.starts_with(&head) {
-            let f = py::split_ws(ln);
+            let f = ln.split_whitespace().collect::<Vec<_>>();
             let v = bb::py_int_text(f.get(1)?)?;
             return Some((v as f64 / 1024.0) as i64);
         }

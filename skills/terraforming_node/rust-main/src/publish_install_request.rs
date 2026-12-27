@@ -10,7 +10,6 @@
 use crate::pyhelp::{repr as repr_value, str_of, truthy, type_name};
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::bb::{self, repr, Fail, R};
-use crate::py;
 use crate::raise::Raised;
 use agent_runtime_support::{
     json,
@@ -63,7 +62,7 @@ fn naming_call(owner: &str, func: &str, args: Value) -> R<Naming> {
         return Err(Fail::Exit(format!(
             "[bb-request] FAIL: wiki-doc-naming 실패(rc={}): {}",
             cp.returncode,
-            py::strip(&cp.stderr)
+            cp.stderr.trim()
         )));
     };
     let Value::Object(mut fields) = out else {
@@ -381,7 +380,7 @@ impl role_contract::manifest_gate::BranchProbe for GitBranch {
         if !o.status.success() {
             return None;
         }
-        Some(py::strip(&String::from_utf8(o.stdout).ok()?).to_owned())
+        Some(String::from_utf8(o.stdout).ok()?.trim().to_owned())
     }
 }
 

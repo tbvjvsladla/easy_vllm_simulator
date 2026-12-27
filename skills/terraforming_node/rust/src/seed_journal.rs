@@ -200,7 +200,7 @@ pub fn parse_journal(lines: &[String]) -> Result<(Vec<Sample>, Vec<Event>, Count
     let mut pending: Vec<String> = vec![];
     for raw in lines {
         let line = raw.trim_end_matches('\n');
-        if py::strip(line).is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
         c.inc("total");
@@ -712,11 +712,11 @@ fn read_journal(path: &str) -> Result<String, Raised> {
         std::io::stdin()
             .read_to_end(&mut b)
             .map_err(|e| Raised(format!("OSError: {e}")))?;
-        return Ok(py::decode_replace(&b));
+        return Ok(String::from_utf8_lossy(&b).into_owned());
     }
     let raw = std::fs::read(path).map_err(|e| io_raise(e, Path::new(path)))?;
     // open(path, encoding="utf-8", errors="replace"): text mode with universal newlines
-    Ok(py::decode_replace(&raw)
+    Ok(String::from_utf8_lossy(&raw).into_owned()
         .replace("\r\n", "\n")
         .replace('\r', "\n"))
 }

@@ -129,11 +129,11 @@ fn read_env_key(ws: &Path, key: &str) -> Result<Option<String>, Fail> {
     };
     let prefix = format!("{key}=");
     for line in crate::py::splitlines(&text) {
-        let st = crate::py::strip(&line);
+        let st = line.trim();
         if st.starts_with('#') || !st.starts_with(&prefix) {
             continue;
         }
-        let val = crate::py::strip(st.split_once('=').unwrap().1)
+        let val = (st.split_once('=').unwrap().1).trim()
             .trim_matches('"')
             .trim_matches('\'');
         if !val.is_empty() {
@@ -255,7 +255,7 @@ enum OriginRead {
 
 fn origin_urls(clone: &Path) -> Result<OriginUrls, OriginRead> {
     let fetch = git(clone, &["remote", "get-url", "origin"]);
-    let fetch_url = crate::py::strip(&fetch.stdout).to_string();
+    let fetch_url = fetch.stdout.trim().to_string();
     if fetch.code != 0 || fetch_url.is_empty() {
         return Err(OriginRead::OriginAbsent);
     }
@@ -263,14 +263,14 @@ fn origin_urls(clone: &Path) -> Result<OriginUrls, OriginRead> {
     let push_urls: Vec<String> = push
         .stdout
         .lines()
-        .map(|l| crate::py::strip(l).to_string())
+        .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
     if push.code != 0 || push_urls.is_empty() {
         return Err(OriginRead::Unreadable { fetch: fetch_url });
     }
     let pinned = match git(clone, &["config", "--get-all", PUSHURL_KEY]) {
-        G { code: 0, stdout } => stdout.lines().any(|l| !crate::py::strip(l).is_empty()),
+        G { code: 0, stdout } => stdout.lines().any(|l| !l.trim().is_empty()),
         G { code: 1, .. } => false,
         _ => return Err(OriginRead::Unreadable { fetch: fetch_url }),
     };
@@ -370,7 +370,7 @@ fn check_clone(ws: &Path) -> Result<D, Fail> {
         ));
     }
     let top = git(&p, &["rev-parse", "--show-toplevel"]);
-    if top.code != 0 || resolve(Path::new(crate::py::strip(&top.stdout))) != resolve(&p) {
+    if top.code != 0 || resolve(Path::new(top.stdout.trim())) != resolve(&p) {
         return Ok(st(out, "invalid", "선언된 경로가 git 저장소 루트가 아니다"));
     }
     let urls = match origin_urls(&p) {
@@ -443,7 +443,7 @@ fn check_clone(ws: &Path) -> Result<D, Fail> {
         ),
     ] {
         let o = git(&p, args);
-        let v = crate::py::strip(&o.stdout).to_string();
+        let v = o.stdout.trim().to_string();
         out.push((
             key,
             if o.code == 0 && Path::new(&v).is_absolute() {
@@ -487,7 +487,7 @@ fn check_token(
             .find(|(k, _)| *k == TOKEN_KEY)
             .map(|(_, v)| v.to_string()),
     };
-    let src = if env_val.is_some_and(|v| !crate::py::strip(&v).is_empty()) {
+    let src = if env_val.is_some_and(|v| !v.trim().is_empty()) {
         Some("env")
     } else if read_env_key(ws, TOKEN_KEY)?.is_some() {
         Some(ENV_FILE_REL)
@@ -697,7 +697,7 @@ fn equip_clone(ws: &Path, remote_url: &str) -> Result<&'static str, Fail> {
         .map_err(|e| Fail::Raised(crate::raise::Raised::os(&e, "git")))?;
     let code = r.status.code().unwrap_or(-1);
     if code != 0 {
-        let err: String = crate::py::strip(&String::from_utf8_lossy(&r.stderr))
+        let err: String = String::from_utf8_lossy(&r.stderr).trim()
             .chars()
             .take(300)
             .collect();
@@ -777,7 +777,7 @@ pub fn push_transport(ws: &Path) -> (Value, i32) {
         return unreadable(Value::Bool(true));
     }
     let top = git(&p, &["rev-parse", "--show-toplevel"]);
-    if top.code != 0 || resolve(Path::new(crate::py::strip(&top.stdout))) != resolve(&p) {
+    if top.code != 0 || resolve(Path::new(top.stdout.trim())) != resolve(&p) {
         return unreadable(Value::Bool(true));
     }
     let Ok(urls) = origin_urls(&p) else {
