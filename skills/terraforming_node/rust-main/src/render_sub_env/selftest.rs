@@ -484,7 +484,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
                 && agy.get("allowNonWorkspaceAccess") == Some(&Value::Bool(true))
                 && agy.get("artifactReviewPolicy") == Some(&Value::String("always-proceed".into()))
                 && agy["permissions"].get("ask").is_none()
-                && ["command(rm *)", "command(git push --force)", "command(git push *)", "write_file(/etc/*)"]
+                && ["command(rm)", "command(git push --force)", "command(git push)", "write_file(/etc)"]
                     .iter()
                     .all(|r| agy_dn.contains(r));
             let c = kit && statics && no_marker && no_space && common && no_write && codex_ok && gate && agy_ok;
