@@ -28,22 +28,23 @@
 # 왜 source-build 인가 (torch 2.11+ 구간): prebuilt vLLM wheel 의 _C(public torch 빌드)가
 # NGC alpha torch 와 C++ ABI 불일치(_C.abi3.so 가 c10::cuda::CUDAStream::query() 를 요구하나
 # NGC libc10_cuda.so 에 부재) → import 단계 하드 월. _C 를 NGC torch 에 맞춰 직접 컴파일하면
-# undefined-symbol 이 사라진다. 검증: vLLM 0.22.1 (.claude/skills/upstream-version-watch/references/source-build.md §3 / testlog_260608_1).
+# undefined-symbol 이 사라진다. 검증: vLLM 0.22.1 (skills/upstream-version-watch/references/source-build.md §3 / testlog_260608_1).
 #
 # ⚠ 패치 가드: 검증된 torch핀에서만 빌드한다(아래 guard). 미인식 핀이면 빌드를 명시 실패시켜
 #   "false determinism"(상류가 그 줄을 바꿨거나 torch 핀이 다른데도 옛 패치를 박는 것)을 막는다.
 
-FROM nvcr.io/nvidia/pytorch:26.07-py3
+FROM nvcr.io/nvidia/pytorch:26.09-py3
 
 # ── torch핀 가드 (render-time: 검증된 핀=주석 / 미인식=빌드 실패. 카탈로그 codify는 P6) ──
-RUN echo "[guard] source-build key (26.07-py3 x vLLM 0.31.0): validated patch set ((ngc_base x vllm_version) keyed) — proceeding."
+RUN echo "[guard] source-build key (26.09-py3 x vLLM 0.36.0): validated patch set ((ngc_base x vllm_version) keyed) — proceeding."
 
 # VLLM_REPO/VLLM_REF: 빌드-arg 파라미터화 — 기본 = stock(vllm-project). 콤보 env 가 오버라이드해
 #   같은 Dockerfile 로 포크 변종을 빌드한다(arch-wall 사다리의 `소스-repo 오버라이드` 칸).
-#   좌표의 거처는 `.claude/policies/arch_variant_ledger.json`(Band2) — workflow.md §변종 좌표의 거처.
+#   좌표의 거처는 `policies/arch_variant_ledger.json`(Band2) — workflow.md §변종 좌표의 거처.
 ARG VLLM_REPO=https://github.com/vllm-project/vllm.git
-ARG VLLM_REF=v0.31.0
-ARG TORCH_CUDA_ARCH=12.1a
+ARG VLLM_REF=v0.36.0
+ARG TORCH_CUDA_ARCH=12.1
+# BUILD_JOBS: manifest host_safety(host_cpu_count·host_ram_mib−mem_floor_mib) ÷ source_build_ledger compile_job_mib 로 렌더 파생.
 ARG BUILD_JOBS=16
 
 ENV TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH} \
@@ -57,10 +58,10 @@ ENV TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH} \
 #   elfutils-devel 에 대응하는 Ubuntu 패키지(2026-10-01 양노드 빌드 실패 실측 · plan_26100107).
 RUN apt-get update && apt-get install -y --no-install-recommends ccache libdw-dev && rm -rf /var/lib/apt/lists/*
 
-# NGC pip constraint 비우기(핀 충돌 회피) 후 regen_requirements.py KNOWN_INCOMPAT 천장으로 대체.
+# NGC pip constraint 비우기(핀 충돌 회피) 후 regen_requirements.sh 가 requirements.txt 에 반영한 applied 천장(policies/requirements_ceiling_ledger.json)으로 대체.
 #   ⚠ source-build 는 `pip install -e .`가 vLLM 자신의 pyproject.toml 만 읽어 requirements.txt 를
 #   직접 소비하지 않는다(wheel 트랙 Dockerfile.template 과 다름) — 그래서 constraint 파일 경유로
-#   KNOWN_INCOMPAT(예 fastapi<0.137.0·transformers<5.15.0 — 시간드리프트 회귀 핀)를 강제한다.
+#   원장 천장 중 상류 선언 대비 applied 로 판정된 것만(duplicate·withdrawn 은 반영되지 않음 — 헤더에 사유 기록) 강제한다.
 #   requirements.txt 는 대부분 `>=` 하한이라 constraint 로 써도 과잉제약 없음(상한 항목만 실제로 조인다).
 #   pip 제약파일은 extras 표기(`pkg[extra]`)를 허용하지 않는다("Constraints cannot have extras") —
 #   requirements.txt 는 일부 항목이 extras 를 쓰므로(fastapi[standard] 등) 대괄호를 벗겨낸 사본을 쓴다.
@@ -145,7 +146,7 @@ PY
 #     "배선이 다른 이미지가 같은 이름을 갖는 것"(plan_26081410 §10.3.2.1)이자
 #     workflow.md 막힘 3분류의 **침묵 누락**이다. 이제 build-arg 가 명시적으로 켜야 한다.
 #     각 스크립트는 스스로도 `SM12X_PORT!=1 → exit 0` 으로 자기 게이트한다(이중 방어).
-#     기본값 0 = stock. 변종 좌표의 거처는 `.claude/policies/arch_variant_ledger.json`.
+#     기본값 0 = stock. 변종 좌표의 거처는 `policies/arch_variant_ledger.json`.
 ARG SM12X_PORT=0
 #   ★ 2026-08-15 신설 — SRC_DEPS_AUTHORITY 게이트(R3 포크 핀이 노출 · 기본 0 = off).
 #     **의미**: 켜면 *클론된 소스트리*가 자기 의존의 권위가 된다 — 위 L66-68 이 구운
@@ -157,7 +158,7 @@ ARG SM12X_PORT=0
 #     humming-kernels 0.1.10→0.1.12). 우리 constraint 가 그 4종을 옛 값으로 못박고 있어
 #     `pip install -e .` 가 ResolutionImpossible 로 죽는다. 게이트가 SM12X_PORT 하나뿐이면
 #     포크 핀 칸은 **켤 수도 끌 수도 없는 상태**가 된다(소스 이식은 불요, 의존 양보는 필요).
-#     ⚠ 양보는 `==` 핀에 한정한다 — KNOWN_INCOMPAT **천장**(`<`·`<=`·`!=`, 예 transformers<5.15.0)은
+#     ⚠ 양보는 `==` 핀에 한정한다 — 원장 **천장**(`<`·`<=`·`!=` · applied 판정분)은
 #       시간드리프트 회귀 핀이라 그대로 남기고, 트리 핀이 천장을 넘으면 **fail-loud** 로 세운다.
 #     ⚠ 이미지 정체성의 일부다 — 멀티는 슬레이브까지 같은 값이 가야 한다(SLAVE_IMGVARS).
 ARG SRC_DEPS_AUTHORITY=0
@@ -222,8 +223,9 @@ RUN L=/opt/easy-vllm/ledger.d; mkdir -p "$L"; ls -A /tmp/build_patches > "$L/pos
 RUN apt-get update && apt-get install -y --no-install-recommends \
         iproute2 netcat-openbsd iputils-ping dnsutils \
     && rm -rf /var/lib/apt/lists/*
-ARG RAY_VERSION=2.48.0
-RUN pip install ray==${RAY_VERSION}
+# ray: 대상 vLLM requirements 가 ray 를 선언하면 그 선언, 없으면 policies/source_build_ledger.json 의 ray 항목(렌더 파생 · 손 핀 ✗).
+ARG RAY_REQUIREMENT=ray==2.48.0
+RUN pip install "${RAY_REQUIREMENT}"
 
 # CUDA bin 재노출: 위 ccache ENV 가 PATH 를 재정의하며 /usr/local/cuda/bin 을 떨어뜨린다 →
 #   런타임 nvcc 미발견(flashinfer 계열 JIT 의 has_flashinfer() 가 조용히 False 로 오판하는 근본).
@@ -246,7 +248,7 @@ RUN set -eu; \
     echo "[build] verified: vllm/nc/nvcc/ray (런타임 _C 검증은 serve 단계)"
 
 # ═════════════════════════════════════════════════════════════════════════════
-# [빌드 원장] /opt/easy-vllm/build_ledger.json — 이미지 자기서술(render_dockerfile.py 단일 소유 주입)
+# [빌드 원장] /opt/easy-vllm/build_ledger.json — 이미지 자기서술(render_dockerfile.sh 단일 소유 주입)
 #   build-arg 목록 = 이 템플릿의 `^ARG` 줄에서 렌더 시 파생 · 분류 = 상태 줄 > 로그 토큰 > 종료코드.
 #   **마지막 RUN** 이어야 한다 — 이 레이어만 바뀌면 `_C` 컴파일 캐시가 보존된다.
 #   `import vllm._C` 금지(빌드 시 libcuda 없음) · 베이스 사실은 파일에서 읽는다(ARG 가 ENV 를 가린다).
@@ -256,7 +258,7 @@ import hashlib, json, os, platform, re, subprocess
 from importlib import metadata
 ROOT = os.environ.get("EASY_VLLM_LEDGER_ROOT") or "/opt/easy-vllm"
 D = os.path.join(ROOT, "ledger.d")
-ARGS = ["VLLM_REPO", "VLLM_REF", "TORCH_CUDA_ARCH", "BUILD_JOBS", "SM12X_PORT", "SRC_DEPS_AUTHORITY", "VLLM_PRETEND_VERSION", "RAY_VERSION"]
+ARGS = ["VLLM_REPO", "VLLM_REF", "TORCH_CUDA_ARCH", "BUILD_JOBS", "SM12X_PORT", "SRC_DEPS_AUTHORITY", "VLLM_PRETEND_VERSION", "RAY_REQUIREMENT"]
 DOCKERFILE = "Dockerfile.source-build"
 PATCH_DIRS = {"pre": "/tmp/build_patches_src", "post": "/tmp/build_patches"}
 SLOTS = (("pre", "build_patch_pre"), ("post", "build_patch_post"))

@@ -41,6 +41,11 @@
       "ngc_tag": "26.07-py3",
       "vllm": "0.32.0",
       "evidence": "2026-10-29: official 5df63a7 source core + NGC torch 2.13 alpha; core unchanged across deps2. Qwen TP2 CUTLASS/Marlin health and real generation PASS scope only — not a bare-stock model serving or i5/wheel promotion (testlog_26102923_공식032_source_build_key_codify.md)."
+    },
+    {
+      "ngc_tag": "26.09-py3",
+      "vllm": "0.36.0",
+      "evidence": "2026-12-28 single-node main+sub parallel source build (plan_26122820): NGC 26.09-py3 (torch 2.14.0a0+b2c75dd, CUDA 13.4) + vLLM v0.36.0 SM121 source build PASS; Qwen4-35B-A3B, Nemotron-Labs-Cascade-3-30B-A3B, gpt-oss-120b, Inkling-2-Mini, and Ministral-3-14B-Instruct-2512 live serve + Full sweep PASS."
     }
   ],
   "ray": {
