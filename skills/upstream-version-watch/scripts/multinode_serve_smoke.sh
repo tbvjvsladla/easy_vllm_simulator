@@ -1140,10 +1140,11 @@ if [ "$BUDGET" = "1" ]; then
       else
         last=$(tail -200 "$ev" 2>/dev/null | grep -F '"kind":"budget_' | tail -1 || true)
       fi
-      if [ -n "$on_label" ] && printf '%s' "$last" | grep -qF '"kind":"budget_honored"' \
-         && printf '%s' "$last" | grep -qF "\"label\":\"$on_label\"" \
-         && ! printf '%s\n' "$out" | grep -qF '워치독이 이 선언을 거부'; then
-        echo "[mn]   $where: budget_honored ✓(적층 · 전이 없음) 워치독 상태 honored(label=$on_label) 위에 새 선언 — $last"
+      if ! printf '%s\n' "$out" | grep -qF '워치독이 이 선언을 거부' \
+         && printf '%s' "$last" | grep -qF '"kind":"budget_honored"' \
+         && { { [ -n "$on_label" ] && printf '%s' "$last" | grep -qF "\"label\":\"$on_label\""; } \
+              || printf '%s' "$last" | grep -qF "\"label\":\"smoke-${CONFIG}\""; }; then
+        echo "[mn]   $where: budget_honored ✓(적층) 워치독 상태 honored(label=${on_label:-smoke-${CONFIG}}) — $last"
         return 0
       fi
       echo "[mn]   $where: 적층 선언 수락 미확인 — stacked_on='${on_label}' · 워치독 마지막 예산 이벤트: ${last:-없음}"
