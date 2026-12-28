@@ -1038,6 +1038,7 @@ if [ "$BUDGET" = "1" ]; then
   #   ★ 2026-09-14(⑧ 분석 발견 T3): yaml → gmu 추출 규칙은 budget_preflight.py(`--declared-gmu-yaml`)가 단일 소유한다 —
   #     이 셸에 있던 추출 함수를 싱글 기동에 옮겨 적으면 같은 규칙이 두 셸에 손으로 적히므로 경로 한 줄만 넘긴다.
   _PF="$("$SDIR/budget_preflight.sh" --json --declared-gmu-yaml "output/multi/configs/${CONFIG}.yaml" \
+          --manifest output/multi/manifest.yaml \
           --mem-total-mib "$(awk '/MemTotal:/{print int($2/1024)}' /proc/meminfo)" \
           --weights-mib "$WEIGHTS_MIB" --kv-mib "$KV_MIB" --overhead-mib "$OVERHEAD_MIB" 2>&1)"
   _PF_RC=$?
