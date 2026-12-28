@@ -520,8 +520,15 @@ fn build_context_with(
     let decision = str_or(chain(resolved, &["build_track", "decision"])?, "");
     let source = decision.contains("source");
     let track = if source { "source" } else { "wheel" };
-    let wheel_cuda = str_truthy(chain(resolved, &["wheel", "cuda"])?);
-    let wheel_manylinux = str_truthy(chain(resolved, &["wheel", "manylinux"])?);
+    let (wheel_cuda, wheel_manylinux) =
+        if source && matches!(resolved.get("wheel"), None | Some(V::None)) {
+            (String::new(), String::new())
+        } else {
+            (
+                str_truthy(chain(resolved, &["wheel", "cuda"])?),
+                str_truthy(chain(resolved, &["wheel", "manylinux"])?),
+            )
+        };
     let cuda;
     let dockerfile;
     if source {

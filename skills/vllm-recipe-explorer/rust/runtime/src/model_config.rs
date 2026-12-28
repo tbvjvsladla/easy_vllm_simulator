@@ -13,9 +13,9 @@ use crate::model_dyn::{
 };
 use crate::model_files::{
     basename, entries_ending_with, exists, file_size, handle_size, is_dir, is_file, join,
-    loads_header_unique, model_json_from_utf8, model_path, open_binary, read_model_json,
-    read_unbounded_header, read_unique_model_json, read_up_to, ModelJson, ModelObject, ModelString,
-    ModelValue,
+    loads_header_unique, model_json_from_text, model_json_from_utf8, model_path, open_binary,
+    read_model_json, read_unbounded_header, read_unique_model_json, read_up_to, ModelJson,
+    ModelObject, ModelString, ModelValue,
 };
 use crate::operation_record::{
     display, ensure_hashable, integer, object, string, text, Members, ObjectFields,
@@ -1629,6 +1629,90 @@ pub(crate) fn parse_for_serving(
     let parsed = parse_config_at(&path, host)?;
     Ok((path, parsed))
 }
+/// Normalize a Mistral-native `params.json` into HuggingFace `config.json`-compatible keys
+/// so deterministic VRAM estimation and recipe ranking work without a `config.json`.
+fn normalize_mistral_params_json(raw: &ModelJson) -> Res<ModelJson> {
+    let params = raw.value().mapping("get")?;
+    let mut out = Map::new();
+    let copy_int = |out: &mut Map<String, Value>, src_key: &str, dst_key: &str| {
+        if let Some(v) = params.get(src_key).and_then(|x| x.integer()).and_then(|n| n.to_i64()) {
+            out.insert(dst_key.to_owned(), Value::from(v));
+        }
+    };
+    copy_int(&mut out, "dim", "hidden_size");
+    copy_int(&mut out, "n_layers", "num_hidden_layers");
+    copy_int(&mut out, "n_heads", "num_attention_heads");
+    copy_int(&mut out, "n_kv_heads", "num_key_value_heads");
+    copy_int(&mut out, "head_dim", "head_dim");
+    copy_int(&mut out, "hidden_dim", "intermediate_size");
+    copy_int(&mut out, "vocab_size", "vocab_size");
+    copy_int(&mut out, "max_position_embeddings", "max_position_embeddings");
+
+    out.insert("model_type".to_owned(), Value::from("mistral_params"));
+    out.insert("torch_dtype".to_owned(), Value::from("bfloat16"));
+    let has_vision = params.get("vision_encoder").is_some_and(|v| !v.is_null());
+    let arch = if has_vision {
+        "Mistral3ForConditionalGeneration"
+    } else {
+        "MistralForCausalLM"
+    };
+    out.insert("architectures".to_owned(), Value::Array(vec![Value::from(arch)]));
+
+    let mut is_mxfp4 = false;
+    if let Some(moe) = params.get("moe").and_then(ModelValue::object) {
+        if let Some(n) = moe.get("num_experts").and_then(|x| x.integer()).and_then(|n| n.to_i64()) {
+            out.insert("num_local_experts".to_owned(), Value::from(n));
+        }
+        if let Some(n) = moe.get("num_experts_per_tok").and_then(|x| x.integer()).and_then(|n| n.to_i64()) {
+            out.insert("num_experts_per_tok".to_owned(), Value::from(n));
+        }
+        if let Some(fq) = moe.get("experts_fake_quant").and_then(ModelValue::text) {
+            if fq.as_str().unwrap_or("").eq_ignore_ascii_case("mxfp4") {
+                is_mxfp4 = true;
+            }
+        }
+    }
+    if let Some(conv) = params.get("converted").and_then(ModelValue::object) {
+        if conv.get("PackMxfp4RoutedExperts").is_some_and(ModelValue::is_truthy) {
+            is_mxfp4 = true;
+        }
+    }
+    if let Some(pattern) = params.get("hybrid_layer_pattern").and_then(ModelValue::text) {
+        let layers: Vec<Value> = pattern
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .map(|ch| match ch {
+                '*' => Value::from("full_attention"),
+                'E' => Value::from("moe"),
+                '-' => Value::from("mlp"),
+                _ => Value::from("linear_attention"),
+            })
+            .collect();
+        if !layers.is_empty() {
+            out.insert("layer_types".to_owned(), Value::Array(layers));
+        }
+    }
+    let mut quant_method: Option<&str> = None;
+    if let Some(q) = params.get("quantization").and_then(ModelValue::object) {
+        if let Some(fmt) = q.get("qformat_weight").and_then(ModelValue::text) {
+            if fmt.as_str().unwrap_or("").to_ascii_lowercase().contains("fp8") {
+                quant_method = Some("fp8");
+            }
+        }
+    }
+    if quant_method.is_none() && is_mxfp4 {
+        quant_method = Some("mxfp4");
+    }
+    if let Some(method) = quant_method {
+        let mut qc = Map::new();
+        qc.insert("quant_method".to_owned(), Value::from(method));
+        out.insert("quantization_config".to_owned(), Value::Object(qc));
+    }
+    let json_text = Value::Object(out).to_string();
+    model_json_from_text(&json_text)
+}
+
 fn parse_config_at(model_path: &Path, host_path: PathBuf) -> Res<ParsedModel> {
     let mut warnings = Vec::new();
     let mut note = |text| warnings.push(text);
@@ -1645,7 +1729,18 @@ fn parse_config_at(model_path: &Path, host_path: PathBuf) -> Res<ParsedModel> {
         ));
     }
     let config_path = join(&host_path, "config.json");
-    if !is_file(&config_path) {
+    let params_path = join(&host_path, "params.json");
+    let config_value = if is_file(&config_path) {
+        read_model_json(&config_path)?
+    } else if is_file(&params_path) {
+        let raw_params = read_model_json(&params_path)?;
+        let normalized = normalize_mistral_params_json(&raw_params)?;
+        note(
+            "config.json 부재 → Mistral params.json 정규화 (config-format=mistral · tokenizer-mode=mistral)"
+                .to_owned(),
+        );
+        normalized
+    } else {
         return Err(Error::new(
             ErrorKind::FileNotFound,
             Message::new()
@@ -1654,8 +1749,7 @@ fn parse_config_at(model_path: &Path, host_path: PathBuf) -> Res<ParsedModel> {
                 .lit(". 폐쇄망 — 다운로드 금지. 중단·보고.")
                 .done(),
         ));
-    }
-    let config_value = read_model_json(&config_path)?;
+    };
     let config = config_value.value().mapping("get")?;
     let ResolvedConfig {
         nested: text_config,
