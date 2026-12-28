@@ -395,14 +395,14 @@ if [[ "$PROFILE" == linux_discrete ]]; then
 else
 # ── 3/7 서빙 예산 선언 (로드 개시 **전**) ───────────────────────────────────────────
 DECL_ARGS=(--node-dir "$NODE_DIR" declare-budget --mem-total-mib "$MEM_TOTAL_MIB"
-           --ttl-s "$TTL_S" --label "${LABEL:-serve-$CONFIG}" --now "$(NOW_ISO)")
-PF_COMPONENTS=(--weights-mib "$WEIGHTS_MIB" --kv-mib "$KV_MIB" --overhead-mib "$OVERHEAD_MIB")
+           --ttl-s "$TTL_S" --label "${LABEL:-serve-$CONFIG}" --now "$(NOW_ISO)" --manifest output/single/manifest.yaml)
+PF_COMPONENTS=(--weights-mib "$WEIGHTS_MIB" --kv-mib "$KV_MIB" --overhead-mib "$OVERHEAD_MIB" --manifest output/single/manifest.yaml)
 if [[ "$PROFILE" == wsl_discrete ]]; then
   if [[ ! "$HOST_RESIDENT_MIB" =~ ^[1-9][0-9]*$ || ! "$HOST_RESIDENT_SOURCE" =~ ^[A-Za-z0-9_.-]+$ || -n "$OVERHEAD_MIB" ]]; then
     echo "$TAG STOP: WSL requires --host-resident-mib and --host-resident-source, excluding GPU weights and KV" >&2
     exit 2
   fi
-  DECL_ARGS+=(--host-resident-mib "$HOST_RESIDENT_MIB" --host-resident-source "$HOST_RESIDENT_SOURCE" --manifest output/single/manifest.yaml)
+  DECL_ARGS+=(--host-resident-mib "$HOST_RESIDENT_MIB" --host-resident-source "$HOST_RESIDENT_SOURCE")
   PF_COMPONENTS=(--host-resident-mib "$HOST_RESIDENT_MIB" --host-resident-source "$HOST_RESIDENT_SOURCE" --manifest output/single/manifest.yaml)
   echo "$TAG     discrete host aggregate=${HOST_RESIDENT_MIB}MiB (${HOST_RESIDENT_SOURCE}); GPU weights/KV are not host RAM components"
 else
