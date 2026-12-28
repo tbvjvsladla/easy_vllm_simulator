@@ -599,7 +599,8 @@ elif [[ "$PROFILE" != unified ]]; then
     echo "$TAG STOP: exact container identity missing" >&2; rollback; exit 2
   fi
   VRAM_LOG="$(mktemp "$NODE_DIR/vram-$CID.XXXXXX")" || { rollback; exit 2; }
-  setsid nohup bash "$BB_DIR/vram_watchdog.sh" --supervise "$CID" --strict \
+  setsid nohup bash -c 'for _fd in /proc/$$/fd/*; do _n=${_fd##*/}; [ "$_n" -gt 2 ] 2>/dev/null && eval "exec ${_n}>&-" 2>/dev/null || true; done; exec bash "$@"' _ \
+    "$BB_DIR/vram_watchdog.sh" --supervise "$CID" --strict \
     --manifest "$REPO/output/single/manifest.yaml" --budget-mib "$VRAM_GUARD_MIB" \
     --budget-source "$VRAM_GUARD_SOURCE" "$CNAME" >"$VRAM_LOG" 2>&1 </dev/null &
   VRAM_PID=$!
@@ -621,7 +622,9 @@ elif [ "$DRY" = "1" ]; then
   echo "$TAG 6/7 갱신 루프       : (dry-run) bash $RENEW_SH --node-dir $NODE_DIR --container $CNAME --ttl-s $TTL_S --share-label $SHARE_LABEL"
 else
   # --share-label: 모델 몫도 같은 TTL 로 민다(몫이 만료되면 워치독 귀속이 unresolved 로 떨어진다).
-  setsid nohup bash "$RENEW_SH" --node-dir "$NODE_DIR" --container "$CNAME" --ttl-s "$TTL_S" --share-label "$SHARE_LABEL" \
+  # Close inherited FDs (>2) so A2A flock (.a2a-worker.lock) is never leaked to the background daemon.
+  setsid nohup bash -c 'for _fd in /proc/$$/fd/*; do _n=${_fd##*/}; [ "$_n" -gt 2 ] 2>/dev/null && eval "exec ${_n}>&-" 2>/dev/null || true; done; exec bash "$@"' _ \
+    "$RENEW_SH" --node-dir "$NODE_DIR" --container "$CNAME" --ttl-s "$TTL_S" --share-label "$SHARE_LABEL" \
     >> "$NODE_DIR/budget_renew.log" 2>&1 < /dev/null &
   echo "$TAG 6/7 갱신 루프       : DONE (pid=$! · log=$NODE_DIR/budget_renew.log)"
 fi
