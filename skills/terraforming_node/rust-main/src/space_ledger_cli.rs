@@ -416,13 +416,20 @@ fn stage_file(path: &std::path::Path, bytes: &[u8], check: bool) -> std::io::Res
     std::fs::write(path, bytes)
 }
 
-/// Sub-only local-Git-only deny rules removed when staging the main node's agy settings.
-/// Destructive Git rules (`push --force`, `reset --hard`, `clean -f*`, `filter-*`, `branch -D`) remain denied on main.
-const SUB_ONLY_GIT_DENIES: [&str; 4] = [
+/// Deny rules of the agy template that only the sub has (local Git only, no downloads, no Python), removed when staging
+/// the main node. What is left for each node is what its Codex rules forbid; a test compares the two.
+const SUB_ONLY_DENIES: [&str; 11] = [
     "command(git push)",
     "command(git fetch)",
     "command(git pull)",
     "command(git remote)",
+    "command(git lfs)",
+    "command(curl)",
+    "command(wget)",
+    "command(huggingface-cli)",
+    "command(hf)",
+    "command(python3)",
+    "command(python)",
 ];
 
 fn validate_home_path(raw: &str) -> std::io::Result<String> {
@@ -502,8 +509,7 @@ fn stage_main_harnesses(repo: &std::path::Path, check: bool) -> std::io::Result<
         let mut value: agent_runtime_support::serde_json::Value = agent_runtime_support::serde_json::from_str(&rendered)?;
         if template == "agy-settings" {
             if let Some(denies) = value["permissions"]["deny"].as_array_mut() {
-                // Only the sub is local-Git-only; destructive Git denies stay active on main.
-                denies.retain(|d| !d.as_str().is_some_and(|s| SUB_ONLY_GIT_DENIES.contains(&s)));
+                denies.retain(|d| !d.as_str().is_some_and(|s| SUB_ONLY_DENIES.contains(&s)));
                 for suffix in [".claude", ".codex", ".gemini"] {
                     let rule = agent_runtime_support::serde_json::Value::String(format!("write_file({home}/{suffix})"));
                     if !denies.contains(&rule) {
@@ -618,14 +624,11 @@ mod agy_staging_tests {
         for kept in [
             "command(rm)",
             "command(git push --force)",
-            "command(git reset --hard)",
-            "command(git clean -f)",
-            "command(git branch -D)",
             "write_file(/etc)",
         ] {
             assert!(denies.contains(&kept), "missing main deny: {kept}");
         }
-        for dropped in SUB_ONLY_GIT_DENIES {
+        for dropped in SUB_ONLY_DENIES {
             assert!(!denies.contains(&dropped), "sub-only deny leaked to main: {dropped}");
         }
         let home = current_user_home().unwrap();
@@ -634,5 +637,40 @@ mod agy_staging_tests {
             assert!(denies.contains(&expected.as_str()), "missing home deny: {expected}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Both tools match a command by its leading words, so a shorter rule covers every longer one it starts.
+    #[test]
+    fn agy_denies_exactly_the_commands_codex_forbids() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let read = |rel: &str| std::fs::read_to_string(repo.join(rel)).expect(rel);
+        let template: serde_json::Value = serde_json::from_str(&read("skills/terraforming_node/sub_node/agy-settings.template.json")).unwrap();
+        let agy = |keep: &dyn Fn(&str) -> bool| -> Vec<String> {
+            let rules = template["permissions"]["deny"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str);
+            rules.filter(|r| keep(r)).filter_map(|r| r.strip_prefix("command(")?.strip_suffix(')').map(str::to_string)).collect()
+        };
+        let codex = |rel: &str| -> Vec<String> {
+            let text = read(rel);
+            let forbidden = text.lines().filter(|l| l.starts_with("prefix_rule(") && l.contains("decision = \"forbidden\""));
+            forbidden
+                .map(|l| {
+                    let (_, rest) = l.split_once("pattern = ").expect("a pattern");
+                    let (list, _) = rest.split_once(']').expect("a closed pattern");
+                    let words: Vec<String> = serde_json::from_str(&format!("{list}]")).expect("a word list");
+                    words.join(" ")
+                })
+                .collect()
+        };
+        let uncovered = |rules: &[String], by: &[String]| -> Vec<String> {
+            rules.iter().filter(|r| !by.iter().any(|p| r == &p || r.starts_with(&format!("{p} ")))).cloned().collect()
+        };
+        for (node, agy, codex) in [
+            ("main", agy(&|r| !SUB_ONLY_DENIES.contains(&r)), codex(".codex/rules/main.rules")),
+            ("sub", agy(&|_| true), codex("skills/terraforming_node/sub_node/codex.sub.rules")),
+        ] {
+            assert!(!codex.is_empty(), "{node}: no Codex rules were read");
+            assert_eq!(uncovered(&agy, &codex), Vec::<String>::new(), "{node}: agy denies what Codex allows");
+            assert_eq!(uncovered(&codex, &agy), Vec::<String>::new(), "{node}: agy allows what Codex forbids");
+        }
     }
 }

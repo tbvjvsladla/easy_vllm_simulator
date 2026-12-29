@@ -2102,7 +2102,7 @@ mod tests {
             .iter()
             .map(|v| v.as_str().expect("string deny rule"))
             .collect();
-        for required in ["command(sudo)", "command(rm)", "write_file(/etc)"] {
+        for required in ["command(bash -c)", "command(rm)", "write_file(/etc)"] {
             assert!(deny.contains(&required), "missing prefix deny rule {required}");
         }
         for rule in &deny {

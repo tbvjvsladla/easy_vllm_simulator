@@ -20,6 +20,9 @@
 //!   root or an unreadable ledger — deny (the relay grants bare `Bash`, so silence would run it: H9 R2, 2026-12-12).
 //!   Every other command — silent.
 //!
+//! agy (`toolCall` input): the same outside-workspace verdicts first, then the node's installed policy (`agy_policy`), so a
+//! plain `agy` session follows `.agents/agy-settings.local.json` as one started with `--settings` does.
+//!
 //! Reads are not judged (the `read` rung is supervised after the fact by the relay).
 //!
 //! Silent is no output. A decision is the PreToolUse JSON on stdout. Exit: 0 silent or decided · 1 unreadable input or
@@ -28,6 +31,7 @@
 //! risk (non-adversarial model, documented): a timed-out hook does not block; Bash writes other than a script run are
 //! not judged here.
 
+use crate::agy_policy::Verdict;
 use agent_runtime_support::serde_json::{self, json, Value};
 use role_contract::space_ledger::{self as ledger, GateVerdict};
 use std::io::Read;
@@ -131,6 +135,15 @@ pub fn run(args: &[String], stdin: &str) -> (i32, Option<String>) {
                 }
             }
         }
+        let cwd = input["cwd"].as_str().map_or_else(|| workspace.clone(), PathBuf::from);
+        let policy = || match crate::agy_policy::judge(call, &cwd, &workspace) {
+            Verdict::Approve => json!({"decision":"auto_approve"}),
+            Verdict::Deny(reason) => json!({"decision":"deny","reason":reason}),
+            Verdict::Defer(reason) => json!({"reason":reason}),
+        };
+        if !matches!(call["name"].as_str(), Some("write_file" | "edit_file" | "run_command")) {
+            return (0, Some(policy().to_string()));
+        }
         let normalized = match call["name"].as_str() {
             Some("write_file" | "edit_file") => json!({"tool_name":"Write","tool_input":{"file_path":args["Path"]},"cwd":input["cwd"]}),
             Some("run_command") if args["CommandLine"].is_string() => json!({"tool_name":"Bash","tool_input":{"command":args["CommandLine"]},"cwd":input["cwd"]}),
@@ -139,7 +152,7 @@ pub fn run(args: &[String], stdin: &str) -> (i32, Option<String>) {
         let reply = match decide(&normalized, &workspace, &stores, &spaces) {
             Err(m) => json!({"decision":"deny","reason":m}),
             Ok(GateVerdict::Deny { reason, detail }) => json!({"decision":"deny","reason":format!("space_gate {reason}: {detail}")}),
-            Ok(_) => json!({}),
+            Ok(_) => policy(),
         };
         return (0, Some(reply.to_string()));
     }
@@ -310,4 +323,27 @@ fn agy_rejects_unregistered_writes() {
         assert_eq!(rc, 0);
         assert_eq!(serde_json::from_str::<Value>(&out.unwrap()).unwrap()["decision"], "deny");
     }
+}
+
+#[test]
+fn agy_follows_the_installed_policy_after_the_space_verdict() {
+    let ws = std::env::temp_dir().join(format!("space_gate_agy_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    std::fs::create_dir_all(ws.join(".agents")).unwrap();
+    let ws = std::fs::canonicalize(&ws).unwrap();
+    let ask = |call: Value| -> Value {
+        let input = json!({"cwd": ws, "toolCall": call}).to_string();
+        let (rc, out) = run(&["--workspace".into(), ws.display().to_string()], &input);
+        assert_eq!(rc, 0);
+        serde_json::from_str(&out.unwrap()).unwrap()
+    };
+    let shell = |line: &str| json!({"name":"run_command","args":{"CommandLine":line}});
+    assert_eq!(ask(shell("git status"))["decision"], Value::Null, "no policy file: agy's own prompt decides");
+    std::fs::write(ws.join(crate::agy_policy::POLICY_FILE), r#"{"toolPermission":"always-proceed","permissions":{"deny":["command(rm)"]}}"#).unwrap();
+    assert_eq!(ask(shell("date > x && git status"))["decision"], "auto_approve");
+    assert_eq!(ask(shell("date > x && rm -rf y"))["decision"], "deny");
+    assert_eq!(ask(json!({"name":"search_web","args":{"query":"q"}}))["decision"], "auto_approve");
+    assert_eq!(ask(json!({"name":"write_file","args":{"Path":ws.join("a")}}))["decision"], "auto_approve");
+    assert_eq!(ask(json!({"name":"write_file","args":{"Path":"/outside/x"}}))["decision"], "deny");
+    std::fs::remove_dir_all(&ws).ok();
 }

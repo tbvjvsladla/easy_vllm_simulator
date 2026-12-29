@@ -25,12 +25,11 @@ if [[ ! -e .agents/agy-settings.local.json ]]; then
         map(
           gsub("\\{\\{ WORKSPACE_PATH \\}\\}"; $ws)
         )
-        | map(select(
-            . != "command(git push)"
-            and . != "command(git fetch)"
-            and . != "command(git pull)"
-            and . != "command(git remote)"
-          ))
+        | map(select(IN(
+            "command(git push)", "command(git fetch)", "command(git pull)", "command(git remote)", "command(git lfs)",
+            "command(curl)", "command(wget)", "command(huggingface-cli)", "command(hf)",
+            "command(python3)", "command(python)"
+          ) | not))
         | . + [
             "write_file(\($home)/.claude)",
             "write_file(\($home)/.codex)",
@@ -39,5 +38,14 @@ if [[ ! -e .agents/agy-settings.local.json ]]; then
         | unique
       )
     ' "$TMPL" > .agents/agy-settings.local.json
+fi
+if [[ ! -e .agents/hooks.json ]]; then
+    TMPL=skills/terraforming_node/sub_node/agy-hooks.template.json
+    [[ -r $TMPL ]] || { echo "Missing tracked $TMPL" >&2; exit 1; }
+    command -v jq >/dev/null 2>&1 || { echo 'Missing jq for rendering agy hooks' >&2; exit 1; }
+    WS=$(pwd -P)
+    [[ $WS =~ ^/[-a-zA-Z0-9_./[:blank:]]+$ ]] || { echo "Unsupported path for agy hooks: $WS" >&2; exit 1; }
+    jq --arg ws "$WS" 'walk(if type == "string" then gsub("\\{\\{ WORKSPACE_PATH \\}\\}"; $ws) else . end)' \
+        "$TMPL" > .agents/hooks.json
 fi
 git config core.hooksPath .githooks
