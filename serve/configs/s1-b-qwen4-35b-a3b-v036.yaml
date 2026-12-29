@@ -1,0 +1,13 @@
+# Qwen/Qwen4/Qwen4-35B-A3B 서빙 설정 (plan_26122820 S1-B · v0.36.0 stock)
+model: /app/models/hugging_face_ver_model/Qwen/Qwen4/Qwen4-35B-A3B
+host: 0.0.0.0
+port: 8000
+gpu-memory-utilization: 0.9
+dtype: bfloat16
+kv-cache-dtype: bfloat16
+max-model-len: 131072
+max-num-seqs: 8
+kv-cache-memory-bytes: 17179869184
+language-model-only: true
+trust-remote-code: true
+engram-config: {"disk_offload":true}
