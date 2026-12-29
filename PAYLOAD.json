@@ -1,0 +1,26 @@
+{
+  "identity": {
+    "base_model": null,
+    "config": "s1-a-nemochonk-nano-v036",
+    "hw": "NVIDIA GB10",
+    "model": "nemochonk-nano-95b-a7b-preview",
+    "plane": "docker",
+    "topology": "single",
+    "vllm": "0.36.0"
+  },
+  "measurement": {
+    "verdict": "서빙 실패"
+  },
+  "missing": [
+    "base_model"
+  ],
+  "result": "서빙 실패",
+  "summary": "nemochonk-nano-95b-a7b-preview 를 vLLM 0.36.0 로 NVIDIA GB10 1대(docker)에서 띄운 기록: 서빙 실패.",
+  "values": {
+    "default_track": "source-build",
+    "ngc_base.image": "nvcr.io/nvidia/pytorch:26.09-py3",
+    "requirements.source": "https://raw.githubusercontent.com/vllm-project/vllm/v0.36.0/requirements/cuda.txt",
+    "torch.pin": "2.14.0",
+    "vllm_version": "0.36.0"
+  }
+}

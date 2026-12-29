@@ -1,0 +1,13 @@
+# Mistral/NemoChonk/NemoChonk-Nano-95B-A7B-Preview 서빙 설정 (plan_26122820 S1-A)
+model: /app/models/hugging_face_ver_model/Mistral/NemoChonk/NemoChonk-Nano-95B-A7B-Preview
+host: 0.0.0.0
+port: 8000
+gpu-memory-utilization: 0.9
+max-model-len: 32768
+kv-cache-memory-bytes: 17179869184
+tokenizer-mode: mistral
+config-format: mistral
+load-format: mistral
+reasoning-parser: mistral
+tool-call-parser: mistral
+enable-auto-tool-choice: true
