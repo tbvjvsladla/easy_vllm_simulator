@@ -1,0 +1,12 @@
+# Upstage/Solar-Open-100B 서빙 설정 (Scenario 4 multi-node Ray TP=2 #2 — BF16 191.2 GiB watchdog trip → online FP8 strategy readjustment)
+model: /app/models/hugging_face_ver_model/Upstage/Solar-Open-100B
+host: 0.0.0.0
+port: 8933
+quantization: fp8
+gpu-memory-utilization: 0.65
+max-model-len: 16384
+tensor-parallel-size: 2
+distributed-executor-backend: ray
+kv-cache-memory-bytes: 4294967296
+attention-backend: FLASHINFER
+enforce-eager: true
