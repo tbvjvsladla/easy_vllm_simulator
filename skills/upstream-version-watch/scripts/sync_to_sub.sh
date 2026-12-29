@@ -2839,7 +2839,9 @@ for t in "${TARGETS[@]}"; do
     #   (메인의 서브 이력 추적)에 오히려 부합한다. 보존에 실패하면 그때는 fail-closed 한다 —
     #   보존 없는 배달만이 진짜 소실 위험이기 때문이다.
     if [[ $t == single && $OVERLAY_ONLY == 1 ]]; then
-        migrate_single_layout check || { echo "[sync] STOP: unsafe single layout" >&2; exit 9; }
+        if [ "$(sub_run 'git branch --show-current' < /dev/null 2>/dev/null || true)" = "single" ]; then
+            migrate_single_layout check || { echo "[sync] STOP: unsafe single layout" >&2; exit 9; }
+        fi
     fi
     DIRT="$(sub_dirty)" \
         || { echo "[sync] STOP(F1): 서브 git status 판독 실패 — dirty 여부를 모르면 배달하지 않는다(소실 방지)." >&2; exit 8; }
