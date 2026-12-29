@@ -105,17 +105,99 @@ arch·recipe 의 모양이 다릅니다.
 에 있습니다.
 
 <!-- HINTS:BEGIN derived — `hint.sh catalog derive` 가 이 구간만 다시 쓴다(손으로 고치지 마라 · 구간 밖은 사람이 쓰는 서사다) -->
-> 원격 `origin` 의 발행 태그 **105건** · 모델 22종에서 파생 · 생성 `2026-12-24T11:46:31` KST.
+> 원격 `origin` 의 발행 태그 **119건** · 모델 31종에서 파생 · 생성 `2026-12-29T09:54:00` KST · 로컬 오브젝트 부재(미수령) 2건.
 
-### `gpt-oss-20b` (5)
+### `solar-open-100b` (1)
 
 | 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
 |---|---|---|---|---|---|
+| `hint/0.36.0/solar-open-100b/gb10-1g2n-cluster-native/qbf16-len16384-kvauto` | gb10-1g2n-cluster-native | 0.36.0 | 서빙 실패 | 미기재 | base_model |
+
+### `deepseek-v4-flash-0731` (10)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.36.0/deepseek-v4-flash-0731/gb10-1g2n-cluster-native/qfp8-len16384-kvauto` | gb10-1g2n-cluster-native | 0.36.0 | lite(기동 가능) | 미기재 | base_model |
+| `hint/0.32.0-g5df63a7203cd/deepseek-v4-flash-0731/gb10-1g2n-cluster-native/qfp8-len262144-kvfp8-dspark5` | gb10-1g2n-cluster-native | 0.32.0-g5df63a7203cd | REFUTE | full | HINT_MISSING_SWEEP_LEVELS |
+| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10-1g2n-cluster-native/qfp8-len1048576-kvfp8-spec7-graph-autotool` | gb10-1g2n-cluster-native | 0.29.0rc6 | PASS | full | — |
+| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10-1g2n-cluster-native/qfp8-len1048576-kvfp8-plenone-spec7-graph` | gb10-1g2n-cluster-native | 0.29.0rc6 | PASS | full | — |
+| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10x2-cluster-native/spec7-graph1-len1m` | gb10x2-cluster-native | 0.29.0rc6 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE · HINT_MISSING_SLAVE_ATTESTATION |
+| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10x2-cluster-native/spec0-graph0-len1m` | gb10x2-cluster-native | 0.29.0rc6 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE · HINT_MISSING_SLAVE_ATTESTATION |
+| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10x2-cluster-native/spec0-graph1` | gb10x2-cluster-native | 0.29.0rc6 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE · HINT_MISSING_SLAVE_ATTESTATION |
+| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10x2-cluster-native/spec7-graph0` | gb10x2-cluster-native | 0.29.0rc6 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE · HINT_MISSING_SLAVE_ATTESTATION |
+| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10x2-cluster-native/spec0-graph0` | gb10x2-cluster-native | 0.29.0rc6 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE · HINT_MISSING_SLAVE_ATTESTATION |
+| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10x2-cluster-native/len786432-kvfp8-spec7-graph` | gb10x2-cluster-native | 0.29.0rc6 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_SLAVE_ATTESTATION |
+
+### `exaone-4.5-33b` (1)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.36.0/exaone-4.5-33b/gb10-1g2n-cluster-native/qbf16-len8192-kvauto` | gb10-1g2n-cluster-native | 0.36.0 | lite(기동 가능) | 미기재 | base_model |
+
+### `qwen3.6-35b-a3b` (1)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.36.0/qwen3.6-35b-a3b/gb10-1g2n-cluster-native/qbf16-len16384-kvauto` | gb10-1g2n-cluster-native | 0.36.0 | lite(기동 가능) | 미기재 | base_model |
+
+### `nvidia-nemotron-labs-dory1.0-4b-bf16` (1)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.36.0/nvidia-nemotron-labs-dory1.0-4b-bf16/gb10-1g1n-sub-native/qbf16-len32768-kvauto` | gb10-1g1n-sub-native | 0.36.0 | lite(기동 가능) | lite | base_model |
+
+### `gpt-oss-20b` (6)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.36.0/gpt-oss-20b/gb10-1g1n-sub-native/qmxfp4-len32768-kvauto` | gb10-1g1n-sub-native | 0.36.0 | lite(기동 가능) | lite | base_model |
 | `hint/0.35.0/gpt-oss-20b/gb10-1g1n-main-native/qmxfp4-len131072-kvauto` | gb10-1g1n-main-native | 0.35.0 | 서빙 실패 | 미기재 | base_model |
 | `hint/0.18.0/gpt-oss-20b/gb10-1g1n-sub-native/qmxfp4-len131072-kvfp8` | gb10-1g1n-sub-native | 0.18.0 | PASS | full | HINT_MISSING_BUILD_LEDGER · HINT_MISSING_RESOLVE |
 | `hint/0.18.0/gpt-oss-20b/gb10-sub-native/qmxfp4-len131072-kvfp8` | gb10-sub-native | 0.18.0 | 미기재(구판) | 미기재 | HINT_MISSING_SWEEP_LEVELS |
 | `hint/0.18.0/gpt-oss-20b/gb10-main-native/qmxfp4-len131072-kvfp8` | gb10-main-native | 0.18.0 | 미기재(구판) | 미기재 | — |
 | `hint/0.18.0/gpt-oss-20b/gb10-sim-h100/qmxfp4-len131072-kvfp8` | gb10-sim-h100 | 0.18.0 | 미기재(구판) | 미기재 | 미선언 |
+
+### `ministral-3-14b-instruct-2512` (1)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.36.0/ministral-3-14b-instruct-2512/gb10-1g1n-main-native/qfp8-len32768-kvauto` | gb10-1g1n-main-native | 0.36.0 | lite(기동 가능) | lite | base_model |
+
+### `inkling-2-mini` (2)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.36.0/inkling-2-mini/gb10-1g1n-main-native/qmodelopt-len32768-kvbfloat16` | gb10-1g1n-main-native | 0.36.0 | lite(기동 가능) | lite | base_model |
+| `hint/0.35.0/inkling-2-mini/gb10-1g1n-main-native/qnvfp4-len1048576-kvbf16-draftall-wide1` | gb10-1g1n-main-native | 0.35.0 | PASS | full | HINT_MISSING_CAMPAIGN_INSTANCE · HINT_MISSING_RESOLVE · HINT_MISSING_SWEEP_LEVELS |
+
+### `gpt-oss-120b` (5)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.36.0/gpt-oss-120b/gb10-1g1n-sub-native/qmxfp4-len32768-kvauto` | gb10-1g1n-sub-native | 0.36.0 | lite(기동 가능) | lite | base_model |
+| `hint/0.32.0-g5df63a7203cd/gpt-oss-120b/gb10-1g1n-sub-native/qmxfp4-len8192-kvauto` | gb10-1g1n-sub-native | 0.32.0-g5df63a7203cd | PASS | full | HINT_MISSING_RESOLVE |
+| `hint/0.19.1/gpt-oss-120b/gb10-1g1n-main-native/qmxfp4-len131072-kvfp8` | gb10-1g1n-main-native | 0.19.1 | PASS | full | HINT_MISSING_BUILD_LEDGER · HINT_MISSING_RESOLVE |
+| `hint/0.19.0/gpt-oss-120b/gb10x2-cluster-native/qmxfp4-len131072-kvfp8` | gb10x2-cluster-native | 0.19.0 | 미기재(구판) | 미기재 | HINT_MISSING_SLAVE_ATTESTATION |
+| `hint/0.19.0/gpt-oss-120b/gb10x2-sim-h100/qmxfp4-len131072-kvfp8` | gb10x2-sim-h100 | 0.19.0 | 미기재(구판) | 미기재 | 미선언 |
+
+### `nemotron-labs-cascade-3-30b-a3b` (1)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.36.0/nemotron-labs-cascade-3-30b-a3b/gb10-1g1n-sub-native/qbf16-len32768-kvauto` | gb10-1g1n-sub-native | 0.36.0 | lite(기동 가능) | lite | — |
+
+### `qwen4-35b-a3b` (2)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.36.0/qwen4-35b-a3b/gb10-1g1n-main-native/qbf16-len131072-kvbfloat16` | gb10-1g1n-main-native | 0.36.0 | lite(기동 가능) | lite | base_model |
+| `hint/0.35.0/qwen4-35b-a3b/gb10-1g1n-main-native/qbf16-len1048576-kvbf16-spec1` | gb10-1g1n-main-native | 0.35.0 | PASS | full | HINT_MISSING_CAMPAIGN_INSTANCE · HINT_MISSING_RESOLVE · HINT_MISSING_SWEEP_LEVELS |
+
+### `nemochonk-nano-95b-a7b-preview` (1)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.36.0/nemochonk-nano-95b-a7b-preview/gb10-1g1n-main-native/qunknown-len32768-kvauto` | gb10-1g1n-main-native | 0.36.0 | 서빙 실패 | 미기재 | base_model |
 
 ### `qwen3-8b` (1)
 
@@ -156,18 +238,6 @@ arch·recipe 의 모양이 다릅니다.
 | `hint/0.35.0/muse-glimmer-1.5-30b-nvfp4/rtx4090-1g1n-main-native/qnvfp4a16-len1048576-kvnvfp4-dflash15` | rtx4090-1g1n-main-native | 0.35.0 | PASS | full | HINT_MISSING_CAMPAIGN_INSTANCE |
 | `hint/0.35.0/muse-glimmer-1.5-30b-nvfp4/rtx4090-1g1n-main-native/qnvfp4a16-len131072-kvauto` | rtx4090-1g1n-main-native | 0.35.0 | PASS | full | — |
 
-### `inkling-2-mini` (1)
-
-| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
-|---|---|---|---|---|---|
-| `hint/0.35.0/inkling-2-mini/gb10-1g1n-main-native/qnvfp4-len1048576-kvbf16-draftall-wide1` | gb10-1g1n-main-native | 0.35.0 | PASS | full | HINT_MISSING_CAMPAIGN_INSTANCE · HINT_MISSING_RESOLVE · HINT_MISSING_SWEEP_LEVELS |
-
-### `qwen4-35b-a3b` (1)
-
-| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
-|---|---|---|---|---|---|
-| `hint/0.35.0/qwen4-35b-a3b/gb10-1g1n-main-native/qbf16-len1048576-kvbf16-spec1` | gb10-1g1n-main-native | 0.35.0 | PASS | full | HINT_MISSING_CAMPAIGN_INSTANCE · HINT_MISSING_RESOLVE · HINT_MISSING_SWEEP_LEVELS |
-
 ### `deepseek-v4.1-flash-exl3-2.0bpw-sfxnz` (4)
 
 | 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
@@ -203,20 +273,6 @@ arch·recipe 의 모양이 다릅니다.
 | `hint/0.29.0/qwen3.8-flash-next-nvfp4/gb10x2-cluster-native/len524288-kvauto-plemmap` | gb10x2-cluster-native | 0.29.0 | 미기재(구판) | 미기재 | HINT_MISSING_SLAVE_ATTESTATION |
 | `hint/0.29.0/qwen3.8-flash-next-nvfp4/gb10x2-cluster-native/len262144-kvfp8e4m3-plemmap` | gb10x2-cluster-native | 0.29.0 | 미기재(구판) | 미기재 | HINT_MISSING_SLAVE_ATTESTATION |
 
-### `deepseek-v4-flash-0731` (9)
-
-| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
-|---|---|---|---|---|---|
-| `hint/0.32.0-g5df63a7203cd/deepseek-v4-flash-0731/gb10-1g2n-cluster-native/qfp8-len262144-kvfp8-dspark5` | gb10-1g2n-cluster-native | 0.32.0-g5df63a7203cd | REFUTE | full | HINT_MISSING_SWEEP_LEVELS |
-| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10-1g2n-cluster-native/qfp8-len1048576-kvfp8-spec7-graph-autotool` | gb10-1g2n-cluster-native | 0.29.0rc6 | PASS | full | — |
-| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10-1g2n-cluster-native/qfp8-len1048576-kvfp8-plenone-spec7-graph` | gb10-1g2n-cluster-native | 0.29.0rc6 | PASS | full | — |
-| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10x2-cluster-native/spec7-graph1-len1m` | gb10x2-cluster-native | 0.29.0rc6 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE · HINT_MISSING_SLAVE_ATTESTATION |
-| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10x2-cluster-native/spec0-graph0-len1m` | gb10x2-cluster-native | 0.29.0rc6 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE · HINT_MISSING_SLAVE_ATTESTATION |
-| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10x2-cluster-native/spec0-graph1` | gb10x2-cluster-native | 0.29.0rc6 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE · HINT_MISSING_SLAVE_ATTESTATION |
-| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10x2-cluster-native/spec7-graph0` | gb10x2-cluster-native | 0.29.0rc6 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE · HINT_MISSING_SLAVE_ATTESTATION |
-| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10x2-cluster-native/spec0-graph0` | gb10x2-cluster-native | 0.29.0rc6 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_LITE · HINT_MISSING_SLAVE_ATTESTATION |
-| `hint/0.29.0rc6/deepseek-v4-flash-0731/gb10x2-cluster-native/len786432-kvfp8-spec7-graph` | gb10x2-cluster-native | 0.29.0rc6 | 미기재(구판) | 미기재 | HINT_MISSING_BENCH_REPORT · HINT_MISSING_CERTIFICATE · HINT_MISSING_SLAVE_ATTESTATION |
-
 ### `solar-open2-250b-nota-nvfp4` (2)
 
 | 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
@@ -243,15 +299,6 @@ arch·recipe 의 모양이 다릅니다.
 | `hint/0.31.0/minicpm5-2b/gb10-1g1n-main-native/qbf16-len32768-kvauto-t2610270714` | gb10-1g1n-main-native | 0.31.0 | PASS | full | — |
 | `hint/0.31.0/minicpm5-2b/gb10-1g1n-main-native/qbf16-len32768-kvauto-t2610162139` | gb10-1g1n-main-native | 0.31.0 | lite(기동 가능) | lite(선언) | BENCH_MODE_LITE · HINT_MISSING_SWEEP_LEVELS |
 | `hint/0.31.0/minicpm5-2b/gb10-1g1n-main-native/qbf16-len32768-kvauto` | gb10-1g1n-main-native | 0.31.0 | PASS | full | — |
-
-### `gpt-oss-120b` (4)
-
-| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
-|---|---|---|---|---|---|
-| `hint/0.32.0-g5df63a7203cd/gpt-oss-120b/gb10-1g1n-sub-native/qmxfp4-len8192-kvauto` | gb10-1g1n-sub-native | 0.32.0-g5df63a7203cd | PASS | full | HINT_MISSING_RESOLVE |
-| `hint/0.19.1/gpt-oss-120b/gb10-1g1n-main-native/qmxfp4-len131072-kvfp8` | gb10-1g1n-main-native | 0.19.1 | PASS | full | HINT_MISSING_BUILD_LEDGER · HINT_MISSING_RESOLVE |
-| `hint/0.19.0/gpt-oss-120b/gb10x2-cluster-native/qmxfp4-len131072-kvfp8` | gb10x2-cluster-native | 0.19.0 | 미기재(구판) | 미기재 | HINT_MISSING_SLAVE_ATTESTATION |
-| `hint/0.19.0/gpt-oss-120b/gb10x2-sim-h100/qmxfp4-len131072-kvfp8` | gb10x2-sim-h100 | 0.19.0 | 미기재(구판) | 미기재 | 미선언 |
 
 ### `gemma-4-26b-a4b-it` (3)
 
@@ -321,5 +368,17 @@ arch·recipe 의 모양이 다릅니다.
 | `hint/0.28.0/qwen3.8-27b/rtxpro6000-main-native/len262144-kvfp8` | rtxpro6000-main-native | 0.28.0 | 미기재(구판) | 미기재 | HINT_MISSING_LITE |
 | `hint/0.28.0/qwen3.8-27b/rtxpro6000-main-native/qfp8-len262144-kvauto` | rtxpro6000-main-native | 0.28.0 | 미기재(구판) | 미기재 | HINT_MISSING_LITE |
 | `hint/0.28.0/qwen3.8-27b/rtxpro6000-main-native/qfp8-len262144-kvfp8` | rtxpro6000-main-native | 0.28.0 | 미기재(구판) | 미기재 | HINT_MISSING_LITE |
+
+### `qwen3-tts-12hz-1.7b-customvoice` (1)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.35.0/qwen3-tts-12hz-1.7b-customvoice/nvidiageforcertx5090-1g1n-main-native/qbf16-len4096-kvauto` | nvidiageforcertx5090-1g1n-main-native | 0.35.0 | 미수령 | 미수령 | 미수령 |
+
+### `whisper-large-v3-turbo` (1)
+
+| 태그 | arch | vLLM | 판정 | bench_mode | 결손 |
+|---|---|---|---|---|---|
+| `hint/0.35.0/whisper-large-v3-turbo/nvidiageforcertx5090-1g1n-main-native/qbf16-len448-kvauto` | nvidiageforcertx5090-1g1n-main-native | 0.35.0 | 미수령 | 미수령 | 미수령 |
 
 <!-- HINTS:END -->

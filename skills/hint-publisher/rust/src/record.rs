@@ -118,7 +118,8 @@ impl Cell {
         }
         for path in entries(&bench.join(format!("serve_fail_{}", self.config))) {
             let name = file_name(&path);
-            let exited = name.starts_with("engine_exited_") && name.ends_with(".log");
+            let exited = (name.starts_with("engine_exited_") || name.starts_with("master_exited"))
+                && name.ends_with(".log");
             // A measured log is also kept for successful starts.
             let measured = name.ends_with("_measured.log")
                 && !name.starts_with("slave")
