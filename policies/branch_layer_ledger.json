@@ -634,6 +634,98 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612292300-single-to-multi-agy-permission-parity",
+      "utc": "2026-12-29T14:00:00Z",
+      "departure": "single-node",
+      "departure_commit": "ea6e63e9bcd0c1e1acb7e45913e7cebe3698d0a6",
+      "approved_by": "user (2026-12-29 decision via conductor: agy permissions equal to Claude/Codex; plan_26122922)",
+      "approved_utc": "2026-12-29T13:59:00Z",
+      "_reach": "multi-node vs single-node@ea6e63e9bc common layer sync (agy plain-session permission parity)",
+      "recorded_at": "2026-12-29T14:00:00Z",
+      "source_commit": "ea6e63e9bcd0c1e1acb7e45913e7cebe3698d0a6",
+      "target_commit": "2240263571f08dfba9dc89b5cfee4c11a0bbf777",
+      "classification": [
+        {
+          "file": "skills/terraforming_node/rust/src/agy_policy.rs",
+          "verdict": "common_promote",
+          "reason": "신규 agy 정책 판정기 — 옵션 없는 agy 세션도 설치된 정책 파일로 판정(토폴로지 중립 하네스)",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/space_gate.rs",
+          "verdict": "common_promote",
+          "reason": "space_gate 훅이 agy_policy 로 deny/auto_approve 판정 — 양 토폴로지 공통",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/agy_canary.rs",
+          "verdict": "common_promote",
+          "reason": ".agents 훅 디렉터리에서 scoped_rm 통과·single/multi 매니페스트 수용 결함 수정",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "agy_policy 모듈 등록",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/provider_agy.rs",
+          "verdict": "common_promote",
+          "reason": "훅 거부 문구를 거부로 집계",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/bootstrap_canary.rs",
+          "verdict": "common_promote",
+          "reason": "agy 규칙 정렬에 따른 카나리 갱신",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/space_ledger_cli.rs",
+          "verdict": "common_promote",
+          "reason": "agy 거부 목록과 Codex 규칙 대조 시험 추가",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/rust-main/src/render_sub_env/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "렌더 자체시험 갱신",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/sub_node/agy-hooks.template.json",
+          "verdict": "common_promote",
+          "reason": "훅 matcher 를 * 로 확장",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/sub_node/agy-settings.template.json",
+          "verdict": "common_promote",
+          "reason": "agy 명령 거부를 같은 노드 Codex 규칙과 일치",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "scripts/init_harness.sh",
+          "verdict": "common_promote",
+          "reason": ".agents/hooks.json 렌더 추가·메인 거부 목록 정렬",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/references/install/harness_environment.md",
+          "verdict": "common_promote",
+          "reason": "평문 agy 세션 권한 동등화 절차 문서",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/terraforming_node/references/install/permission_charter.md",
+          "verdict": "common_promote",
+          "reason": "권한 헌장에 agy 동등성 반영",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
