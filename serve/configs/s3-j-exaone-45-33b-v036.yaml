@@ -1,0 +1,12 @@
+# EXAONE-4.5/EXAONE-4.5-33B 서빙 설정 (Scenario 3 multi-node Ray TP=2 concurrent cluster #2)
+model: /app/models/hugging_face_ver_model/LG/EXAONE-4.5/EXAONE-4.5-33B
+host: 0.0.0.0
+port: 8931
+gpu-memory-utilization: 0.36
+max-model-len: 8192
+tensor-parallel-size: 2
+distributed-executor-backend: ray
+kv-cache-memory-bytes: 3221225472
+attention-backend: FLASHINFER
+language-model-only: true
+enforce-eager: true
