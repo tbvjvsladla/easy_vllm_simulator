@@ -1,0 +1,11 @@
+# Qwen3.6/Qwen3.6-35B-A3B 서빙 설정 (Scenario 3 multi-node Ray TP=2 concurrent cluster #1)
+model: /app/models/hugging_face_ver_model/Qwen/Qwen3.6/Qwen3.6-35B-A3B
+host: 0.0.0.0
+port: 8930
+gpu-memory-utilization: 0.42
+max-model-len: 16384
+tensor-parallel-size: 2
+distributed-executor-backend: ray
+kv-cache-memory-bytes: 6442450944
+attention-backend: FLASHINFER
+language-model-only: true

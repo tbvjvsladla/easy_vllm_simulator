@@ -1,0 +1,24 @@
+{
+  "cell_grade": "lite",
+  "identity": {
+    "base_model": null,
+    "config": "s3-i-qwen36-35b-a3b-v036",
+    "hw": "NVIDIA GB10",
+    "model": "qwen3.6-35b-a3b",
+    "plane": "docker",
+    "topology": "multi",
+    "vllm": "0.36.0"
+  },
+  "missing": [
+    "base_model"
+  ],
+  "result": "서빙 성공",
+  "summary": "qwen3.6-35b-a3b 를 vLLM 0.36.0 로 NVIDIA GB10 2대(docker)에서 띄운 기록: 서빙 성공.",
+  "values": {
+    "default_track": "source-build",
+    "ngc_base.image": "nvcr.io/nvidia/pytorch:26.09-py3",
+    "requirements.source": "https://raw.githubusercontent.com/vllm-project/vllm/v0.36.0/requirements/cuda.txt",
+    "torch.pin": "2.14.0",
+    "vllm_version": "0.36.0"
+  }
+}
