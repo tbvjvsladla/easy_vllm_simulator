@@ -1760,18 +1760,50 @@ verify_single_links() {
 overlay_preview() {
     local topology=$1
     shift
-    local flags=(--dry-run)
-    if [[ $topology == single && $OVERLAY_ONLY == 1 ]]; then
-        flags+=(--force)
-    fi
+    local flags=(--dry-run --force)
     rsync "${flags[@]}" "$@"
+}
+
+# Move legacy skill directories out of the way before symlink replacement on non-single branches.
+migrate_legacy_skill_dirs() {  # $1=topology
+    local st link rel
+    st="$(staging_dir "$1")"
+    [ -d "$st" ] || return 0
+    local -a symlinks=()
+    for link in "$st"/.agents/skills/* "$st"/.claude/skills/*; do
+        [ -L "$link" ] || continue
+        symlinks+=("${link#"$st/"}")
+    done
+    [ "${#symlinks[@]}" -gt 0 ] || return 0
+    printf '%s\n' "${symlinks[@]}" | sub_run '
+set -euo pipefail
+legacy=()
+while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    if [ -d "$rel" ] && [ ! -L "$rel" ]; then
+        legacy+=("$rel")
+    fi
+done
+if [ "${#legacy[@]}" -gt 0 ]; then
+    backup=$(mktemp -d .git/legacy-skill-dirs.XXXXXXXX)
+    echo "[sync] legacy skill-dir backup $backup (${#legacy[@]} entries)"
+    for p in "${legacy[@]}"; do
+        mkdir -p "$backup/${p%/*}"
+        mv -T -- "$p" "$backup/$p"
+    done
+fi
+'
 }
 
 deliver_overlay() {  # $1=topology $2=dry
     local st; st="$(staging_dir "$1")"
     [ -d "$st" ] || { echo "[sync] (info) 스테이징 없음($st) — render 선행 필요"; return 0; }
     local -a transfer=(rsync)
-    [ "$2" = "1" ] && transfer=(overlay_preview "$1" --itemize-changes)
+    if [ "$2" = "1" ]; then
+        transfer=(overlay_preview "$1" --itemize-changes)
+    else
+        migrate_legacy_skill_dirs "$1" || return 9
+    fi
     "${transfer[@]}" -az "${OVERLAY_EXCLUDES[@]}" -e "$SSH_RSH" "$st/" "$SUB_HOST:$DEST"
     if [ "$2" = "1" ]; then
         local stale
