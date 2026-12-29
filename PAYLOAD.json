@@ -1,0 +1,28 @@
+{
+  "cell_grade": "lite",
+  "identity": {
+    "base_model": null,
+    "config": "s2-f-ministral-3-14b-v036",
+    "hw": "NVIDIA GB10",
+    "model": "ministral-3-14b-instruct-2512",
+    "plane": "docker",
+    "topology": "single",
+    "vllm": "0.36.0"
+  },
+  "measurement_config": {
+    "bench_mode": "lite",
+    "source": "output/single/benchlog/sweep_s2-f-ministral-3-14b-v036/lite_warm_s2-f-ministral-3-14b-v036.json"
+  },
+  "missing": [
+    "base_model"
+  ],
+  "result": "서빙 성공",
+  "summary": "ministral-3-14b-instruct-2512 를 vLLM 0.36.0 로 NVIDIA GB10 1대(docker)에서 띄운 기록: 서빙 성공.",
+  "values": {
+    "default_track": "source-build",
+    "ngc_base.image": "nvcr.io/nvidia/pytorch:26.09-py3",
+    "requirements.source": "https://raw.githubusercontent.com/vllm-project/vllm/v0.36.0/requirements/cuda.txt",
+    "torch.pin": "2.14.0",
+    "vllm_version": "0.36.0"
+  }
+}

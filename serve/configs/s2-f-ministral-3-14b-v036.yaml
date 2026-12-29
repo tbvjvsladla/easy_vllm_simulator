@@ -1,0 +1,10 @@
+# Mistral/Ministral_3/Ministral-3-14B-Instruct-2512 서빙 설정 (plan_26122820 S2-F · concurrent cell)
+model: /app/models/hugging_face_ver_model/Mistral/Ministral_3/Ministral-3-14B-Instruct-2512
+host: 0.0.0.0
+port: 8000
+gpu-memory-utilization: 0.45
+max-model-len: 32768
+max-num-seqs: 8
+kv-cache-memory-bytes: 12884901888
+attention-backend: FLASHINFER
+language-model-only: true
