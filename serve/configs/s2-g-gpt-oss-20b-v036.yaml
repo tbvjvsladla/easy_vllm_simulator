@@ -1,0 +1,26 @@
+# gpt-oss-20b 서빙 설정 (s2-g-gpt-oss-20b-v036)
+# camp-26122820-v036-single-s1 · cell s2-sub-concurrent-gh-v036 (G) · vLLM 0.36.0 · NVIDIA GB10 (single)
+# 아키텍처: GptOssForCausalLM (24층: 12 sliding_attention + 12 full_attention, 32 experts / top-4), MXFP4 (12.8 GiB)
+# KV 클램프: 12 GiB (12884901888 bytes) 절대 클램프 · gmu=0.9 (동시 셀 기동 시 --concurrent-cell 이 serve-time 오버라이드)
+model: /app/models/hugging_face_ver_model/OpenAI/gpt-oss-20b
+host: 0.0.0.0
+port: 8000
+dtype: bfloat16
+gpu-memory-utilization: 0.9
+max-model-len: 32768
+max-num-seqs: 16
+max-num-batched-tokens: 2048
+kv-cache-memory-bytes: 12884901888
+enable-prefix-caching: true
+kv-cache-dtype: auto
+attention-backend: TRITON_ATTN
+moe-backend: triton
+kernel-config:
+  enable_flashinfer_autotune: false
+  enable_cutedsl_warmup: false
+  enable_jit_warmup: false
+compilation-config:
+  cudagraph_capture_sizes: [1, 2, 4, 8, 16]
+  cudagraph_mode: PIECEWISE
+  pass_config:
+    fuse_allreduce_rms: false
