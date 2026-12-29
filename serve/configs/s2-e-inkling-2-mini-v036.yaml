@@ -1,0 +1,14 @@
+# thinkingmachines/Inkling-2-Mini 서빙 설정 (plan_26122820 S2-E · concurrent cell)
+model: /app/models/hugging_face_ver_model/thinkingmachines/Inkling-2-Mini
+host: 0.0.0.0
+port: 8000
+gpu-memory-utilization: 0.40
+dtype: bfloat16
+kv-cache-dtype: bfloat16
+max-model-len: 32768
+max-num-seqs: 8
+kv-cache-memory-bytes: 12884901888
+max-num-batched-tokens: 4096
+safetensors-load-strategy: eager
+attention-backend: FLASHINFER
+language-model-only: true
