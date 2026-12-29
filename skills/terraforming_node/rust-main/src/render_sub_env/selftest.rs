@@ -487,6 +487,10 @@ fn body(ctx: &Ctx) -> Res<bool> {
                 && ["command(rm)", "command(git push --force)", "command(git push)", "write_file(/etc)"]
                     .iter()
                     .all(|r| agy_dn.contains(r));
+            // Every tool goes through the gate: a narrower matcher leaves the rest to agy's prompt in a plain `agy` session.
+            let hooks: Value = agent_runtime_support::serde_json::from_slice(&read_bytes(&pj(&o, &format!("{staged}/agy/hooks.json")))?)
+                .map_err(|e| Fail::Raise(Raised::new("json.decoder.JSONDecodeError", &e.to_string())))?;
+            let agy_ok = agy_ok && hooks["space_gate"]["PreToolUse"][0]["matcher"] == "*";
             let c = kit && statics && no_marker && no_space && common && no_write && codex_ok && gate && agy_ok;
             println!(
                 "  [{}] 권한 평면 {topo}: 빌드킷경로분리={} Web·hints정적={} 마커제거={} 공간부재={} 공통보존={} Write(path)부재={} Codex프로필={} space_gate={} agy자율={}",

@@ -131,12 +131,7 @@ pub(crate) fn guard_scoped(
     if !command.contains("scoped_rm.sh") {
         return Ok(());
     }
-    let manifest = ledger::read_manifest(&workspace.join("output/single/manifest.yaml"))?;
-    if manifest["topology"] != "single"
-        || !matches!(manifest["self_role"].as_str(), Some("main" | "sub"))
-    {
-        return Err("unknown scoped_rm node role".into());
-    }
+    known_node_role(workspace)?;
     let target = scoped_target(command)?;
     spaces.as_ref().map_err(Clone::clone)?;
     let args = &input["toolCall"]["args"];
@@ -153,7 +148,8 @@ pub(crate) fn guard_scoped(
             return Err("unexpected scoped_rm working directory".into());
         }
     }
-    if std::env::current_dir().as_deref().ok() != Some(workspace) {
+    let hook_dir = std::env::current_dir().map_err(|e| e.to_string())?;
+    if !runs_from_workspace(&hook_dir, input["cwd"].as_str(), workspace) {
         return Err("unexpected scoped_rm hook directory".into());
     }
     let launcher = workspace.join("skills/terraforming_node/scripts/scoped_rm.sh");
@@ -170,6 +166,29 @@ pub(crate) fn guard_scoped(
         }
     }
     Ok(())
+}
+
+/// agy runs a project hook from the folder that holds `hooks.json`, so the hook's own folder says where the command runs
+/// only when it is the workspace itself; from `.agents` the session's `cwd` has to say it.
+fn runs_from_workspace(hook_dir: &Path, session_cwd: Option<&str>, workspace: &Path) -> bool {
+    hook_dir == workspace || (hook_dir == workspace.join(".agents") && session_cwd == workspace.to_str())
+}
+
+/// Every topology manifest this checkout holds names its own topology and a known role, and there is at least one.
+fn known_node_role(workspace: &Path) -> Result<(), String> {
+    let mut known = false;
+    for topology in ["single", "multi"] {
+        let path = workspace.join(format!("output/{topology}/manifest.yaml"));
+        if !path.is_file() {
+            continue;
+        }
+        let manifest = ledger::read_manifest(&path)?;
+        if manifest["topology"] != topology || !matches!(manifest["self_role"].as_str(), Some("main" | "sub")) {
+            return Err("unknown scoped_rm node role".into());
+        }
+        known = true;
+    }
+    known.then_some(()).ok_or_else(|| "no node manifest for scoped_rm".into())
 }
 
 // The launcher still decides allow, held or forbidden from the live ledger.
@@ -202,4 +221,30 @@ fn scoped_target_requires_one_literal_absolute_path() {
         assert!(scoped_target(&format!("{SCOPED_PREFIX}{path}")).is_err());
     }
     assert!(scoped_target(&format!("sh {SCOPED_PREFIX}/one")).is_err());
+}
+
+#[test]
+fn scoped_rm_is_judged_from_the_folder_agy_runs_hooks_in() {
+    let ws = Path::new("/ws");
+    assert!(runs_from_workspace(ws, None, ws));
+    assert!(runs_from_workspace(Path::new("/ws/.agents"), Some("/ws"), ws));
+    assert!(!runs_from_workspace(Path::new("/ws/.agents"), Some("/ws/output"), ws));
+    assert!(!runs_from_workspace(Path::new("/ws/.agents"), None, ws));
+    assert!(!runs_from_workspace(Path::new("/elsewhere"), Some("/ws"), ws));
+}
+
+#[test]
+fn scoped_rm_accepts_either_topology_and_no_unknown_role() {
+    let ws = std::env::temp_dir().join(format!("agy_role_{}", std::process::id()));
+    let put = |topology: &str, text: &str| {
+        std::fs::create_dir_all(ws.join("output").join(topology)).unwrap();
+        std::fs::write(ws.join(format!("output/{topology}/manifest.yaml")), text).unwrap();
+    };
+    let _ = std::fs::remove_dir_all(&ws);
+    assert!(known_node_role(&ws).is_err());
+    put("multi", "self_role: main\ntopology: multi\n");
+    assert_eq!(known_node_role(&ws), Ok(()));
+    put("single", "self_role: other\ntopology: single\n");
+    assert!(known_node_role(&ws).is_err());
+    std::fs::remove_dir_all(&ws).ok();
 }

@@ -2,7 +2,7 @@
   "space_gate": {
     "PreToolUse": [
       {
-        "matcher": "write_file|edit_file|run_command",
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",

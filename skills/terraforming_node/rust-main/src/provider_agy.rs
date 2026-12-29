@@ -172,12 +172,16 @@ fn argv(req: &Value) -> Option<Vec<String>> {
     }
 }
 
+/// How agy 1.6.5 opens the error of a refused tool call: by a permission rule, and by a `PreToolUse` hook. The hook answers
+/// first, so a command both refuse carries the hook's message.
+const DENIAL_MESSAGES: [&str; 2] = ["permission check failed", "tool call denied by pre-tool hook"];
+
 pub fn denied(step: &Value) -> bool {
     step["step_type"] == "tool"
         && step["state"] == "ERROR"
         && step["tool_info"]["error"]["message"]
             .as_str()
-            .is_some_and(|m| m.starts_with("permission check failed"))
+            .is_some_and(|m| DENIAL_MESSAGES.iter().any(|d| m.starts_with(d)))
 }
 
 fn stream(stdout: &[u8]) -> Option<Vec<Value>> {
@@ -858,6 +862,14 @@ mod tests {
             assert_eq!(invoke(&req)["exit_code"], 2);
         }
     }
+    #[test]
+    fn a_refusal_counts_whether_a_rule_or_the_hook_made_it() {
+        let step = |message: &str| json!({"step_type":"tool","state":"ERROR","tool_info":{"error":{"message":message}}});
+        assert!(denied(&step("permission check failed for command \"rm x\"")));
+        assert!(denied(&step("tool call denied by pre-tool hook: agy_policy: command(rm)")));
+        assert!(!denied(&step("command not found")));
+    }
+
     #[test]
     fn command_summary_matches_one_denied_run_command() {
         let mut events = events();
