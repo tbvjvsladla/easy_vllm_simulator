@@ -1,0 +1,12 @@
+# DeepSeek-V4/DeepSeek-V4-Flash-0731 서빙 설정 (Scenario 4 multi-node Ray TP=2 #1)
+model: /app/models/hugging_face_ver_model/DeepSeek/DeepSeek-V4/DeepSeek-V4-Flash-0731
+host: 0.0.0.0
+port: 8932
+gpu-memory-utilization: 0.78
+max-model-len: 16384
+tensor-parallel-size: 2
+distributed-executor-backend: ray
+kv-cache-memory-bytes: 8589934592
+attention-backend: FLASHINFER
+trust-remote-code: true
+enforce-eager: true
