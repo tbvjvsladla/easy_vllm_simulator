@@ -1,0 +1,27 @@
+{
+  "cell_grade": "lite",
+  "identity": {
+    "base_model": null,
+    "config": "s2-h-dory1-4b-v036",
+    "hw": "NVIDIA GB10",
+    "model": "nvidia-nemotron-labs-dory1.0-4b-bf16",
+    "plane": "docker",
+    "topology": "single",
+    "vllm": "0.36.0"
+  },
+  "measurement_config": {
+    "bench_mode": "lite",
+    "source": "output/single/benchlog/sweep_s2-h-dory1-4b-v036_guidellm_r2/lite_warm_s2-h-dory1-4b-v036.json"
+  },
+  "missing": [
+    "base_model"
+  ],
+  "result": "서빙 성공",
+  "summary": "nvidia-nemotron-labs-dory1.0-4b-bf16 를 vLLM 0.36.0 로 NVIDIA GB10 1대(docker)에서 띄운 기록: 서빙 성공.",
+  "values": {
+    "ngc_base.image": "nvcr.io/nvidia/pytorch:26.09-py3",
+    "requirements.source": "https://raw.githubusercontent.com/vllm-project/vllm/v0.36.0/requirements/cuda.txt",
+    "vllm_version": "0.36.0",
+    "wheel.wheel_url": "https://github.com/vllm-project/vllm/releases/download/v0.36.0/vllm-0.36.0-cp311-abi3-manylinux_2_28_aarch64.whl"
+  }
+}
