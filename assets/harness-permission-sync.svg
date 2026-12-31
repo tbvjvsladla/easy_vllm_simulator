@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc" width="960" height="234" viewBox="0 0 960 234" data-kami-code-block="1" data-kami-code-spec="{&quot;annotations&quot;:[{&quot;line&quot;:1,&quot;text&quot;:&quot;최초 1회 — 3종 권한·agy-gate 훅 생성&quot;},{&quot;line&quot;:2,&quot;text&quot;:&quot;Antigravity CLI — 옵션 없이 자동 승인&quot;},{&quot;line&quot;:3,&quot;text&quot;:&quot;Claude — auto 모드 (금지선 유지)&quot;},{&quot;line&quot;:4,&quot;text&quot;:&quot;Codex — YOLO 권한 자동 적용&quot;},{&quot;line&quot;:5,&quot;text&quot;:&quot;표준 런처 — agy | claude | codex&quot;}],&quot;code&quot;:&quot;bash scripts/init_harness.sh\nagy\nclaude --permission-mode auto\ncodex\nbash scripts/e2e.sh agy&quot;,&quot;highlight_lines&quot;:[1,2],&quot;language&quot;:&quot;bash&quot;,&quot;line_numbers&quot;:true,&quot;mode&quot;:&quot;terminal&quot;,&quot;prompt&quot;:&quot;$&quot;,&quot;shell&quot;:&quot;ubuntu-bash&quot;,&quot;size&quot;:&quot;normal&quot;,&quot;theme&quot;:&quot;dark&quot;,&quot;title&quot;:&quot;easy_vllm_simulator · 3종 이너하네스 권한 해제 및 동기화&quot;}">
+<title id="title">easy_vllm_simulator · 3종 이너하네스 권한 해제 및 동기화</title>
+<desc id="desc">VS Code Dark+ 테마의 easy_vllm_simulator · 3종 이너하네스 권한 해제 및 동기화 (5행)</desc>
+<rect x="0.5" y="0.5" width="959" height="233" rx="12" ry="12" fill="#1e1e1e" stroke="#333333" stroke-width="1"/>
+<path d="M 12 1 H 948 Q 959 1 959 12 V 46 H 1 V 12 Q 1 1 12 1 Z" fill="#2d2d2d"/>
+<line x1="1" y1="46" x2="959" y2="46" stroke="#333333" stroke-width="1"/>
+<circle cx="30" cy="23" r="6" fill="#ff5f56"/>
+<circle cx="50" cy="23" r="6" fill="#ffbd2e"/>
+<circle cx="70" cy="23" r="6" fill="#27c93f"/>
+<text x="92" y="29.3" font-family="Pretendard, sans-serif" font-size="18" font-weight="600" fill="#d4d4d4">easy_vllm_simulator · 3종 이너하네스 권한 해제 및 동기화</text>
+<rect x="790.14" y="9" width="145.86" height="28" rx="6" ry="6" fill="#3c3c3c"/>
+<text x="863.07" y="29.3" font-family="Pretendard, sans-serif" font-size="18" font-weight="600" text-anchor="middle" fill="#d4d4d4">Ubuntu · bash</text>
+<rect x="1" y="64" width="958" height="30" fill="#24272a"/>
+<rect x="1" y="64" width="4" height="30" fill="#569cd6"/>
+<rect x="1" y="94" width="958" height="30" fill="#24272a"/>
+<rect x="1" y="94" width="4" height="30" fill="#569cd6"/>
+<line x1="54.05" y1="46" x2="54.05" y2="233" stroke="#333333" stroke-width="1"/>
+<g font-family="D2Coding, monospace" font-size="20">
+<text x="45.05" y="85.8" text-anchor="end" fill="#8f8f8f">1</text>
+<text x="65.05" y="85.8" fill="#d4d4d4" xml:space="preserve">$ <tspan fill="#dcdcaa">bash</tspan> scripts/init_harness.sh</text>
+<text x="525.47" y="85.8" fill="#c8c8c8" xml:space="preserve"><tspan fill="#8f8f8f">→ </tspan>최초 1회 — 3종 권한·agy-gate 훅 생성</text>
+<text x="45.05" y="115.8" text-anchor="end" fill="#8f8f8f">2</text>
+<text x="65.05" y="115.8" fill="#d4d4d4" xml:space="preserve">$ <tspan fill="#dcdcaa">agy</tspan></text>
+<text x="525.47" y="115.8" fill="#c8c8c8" xml:space="preserve"><tspan fill="#8f8f8f">→ </tspan>Antigravity CLI — 옵션 없이 자동 승인</text>
+<text x="45.05" y="145.8" text-anchor="end" fill="#8f8f8f">3</text>
+<text x="65.05" y="145.8" fill="#d4d4d4" xml:space="preserve">$ <tspan fill="#dcdcaa">claude</tspan> <tspan fill="#9cdcfe">--permission-mode</tspan> auto</text>
+<text x="525.47" y="145.8" fill="#c8c8c8" xml:space="preserve"><tspan fill="#8f8f8f">→ </tspan>Claude — auto 모드 (금지선 유지)</text>
+<text x="45.05" y="175.8" text-anchor="end" fill="#8f8f8f">4</text>
+<text x="65.05" y="175.8" fill="#d4d4d4" xml:space="preserve">$ <tspan fill="#dcdcaa">codex</tspan></text>
+<text x="525.47" y="175.8" fill="#c8c8c8" xml:space="preserve"><tspan fill="#8f8f8f">→ </tspan>Codex — YOLO 권한 자동 적용</text>
+<text x="45.05" y="205.8" text-anchor="end" fill="#8f8f8f">5</text>
+<text x="65.05" y="205.8" fill="#d4d4d4" xml:space="preserve">$ <tspan fill="#dcdcaa">bash</tspan> scripts/e2e.sh agy</text>
+<text x="525.47" y="205.8" fill="#c8c8c8" xml:space="preserve"><tspan fill="#8f8f8f">→ </tspan>표준 런처 — agy | claude | codex</text>
+</g>
+<rect x="0.5" y="0.5" width="959" height="233" rx="12" ry="12" fill="none" stroke="#333333" stroke-width="1"/>
+</svg>
