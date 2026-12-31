@@ -554,8 +554,11 @@ impl ManifestEvaluation<'_> {
             ("model_source", raw("model_source")),
             ("nas_model_path", raw("nas_model_path")),
             (
-                "custom_model_paths",
-                get_or("custom_model_paths", Value::Object(Map::new())),
+                "custom_model_path",
+                get_or(
+                    "custom_model_path",
+                    Value::String(crate::space_ledger::effective_custom_root(&self.manifest)),
+                ),
             ),
             (
                 "quant_model_path",

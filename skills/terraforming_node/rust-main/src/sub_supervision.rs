@@ -26,7 +26,7 @@ const VALUE_KEYS: [&str; 10] = [
     "topology",
     "model_source",
     "nas_model_path",
-    "custom_model_paths",
+    "custom_model_path",
     "quant_model_path",
     "tiktoken_host_path",
     "origin_url",
@@ -50,6 +50,11 @@ pub fn values_file_text(manifest_path: &str, topology: &str) -> Result<String, S
         if let Some(value) = map.get(key) {
             out.insert(key.into(), value.clone());
         }
+    }
+    // A legacy `custom_model_paths` map is read only to derive the one root the sub receives (plan: custom_model_path root pointer).
+    if !out.get("custom_model_path").is_some_and(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())) {
+        let root = role_contract::space_ledger::effective_custom_root(&main);
+        out.insert("custom_model_path".into(), Value::from(root));
     }
     out.insert("topology".into(), Value::from(topology));
     Ok(format!(

@@ -22,7 +22,7 @@ fn field(value: &Value, key: &str) -> Value {
     value.get(key).cloned().unwrap_or(Value::Null)
 }
 
-const VALUES: &str = r#"{"topology":"single","model_source":"managed","nas_model_path":"/srv/models","custom_model_paths":{},
+const VALUES: &str = r#"{"topology":"single","model_source":"managed","nas_model_path":"/srv/models","custom_model_path":"",
  "quant_model_path":"/srv/quant","tiktoken_host_path":"/srv/tok","interconnect":{"type":"generic-ethernet"},
  "nodes":[{"role":"main","node_id":"main","host":"203.0.113.10","ssh_user":"u","work_dir":"/w"},
           {"role":"sub","node_id":"sub","host":"203.0.113.11","ssh_user":"u","work_dir":"/w","hw_verified":true}]}"#;

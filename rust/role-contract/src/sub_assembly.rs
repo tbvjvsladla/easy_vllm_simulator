@@ -41,7 +41,7 @@ fn as_text(value: &Value) -> Option<String> {
     }
 }
 
-/// The main values file (a subset of the main manifest: `topology`, `model_source`, `nas_model_path`, `custom_model_paths`,
+/// The main values file (a subset of the main manifest: `topology`, `model_source`, `nas_model_path`, `custom_model_path`,
 /// `quant_model_path`, `tiktoken_host_path`, `origin_url`, `interconnect`, `library`, `nodes`) + the sub's own measurement -> the sub manifest.
 /// `local_hw` has the keys of the peer probe (`cpu_arch`, `gpu_model`, `gpus_per_node`, `cuda`, `driver`, memory facts).
 pub fn assemble_sub_manifest(values: &Value, local_hw: &Value, clock: &dyn Clock) -> Res<Value> {

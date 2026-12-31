@@ -1026,7 +1026,7 @@ mod env_check_tests {
         let dir = std::env::temp_dir().join(format!("render-env-custom-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let base = "model_source: custom\nself_role: main\ncustom_model_paths: {m1: /data/models/m1}\n";
+        let base = "model_source: custom\nself_role: main\ncustom_model_path: /data/models\n";
         let unregistered = manifest(&dir, base);
         assert!(env_body(&dir, "single", &unregistered).is_err());
         // A copy inside the manifest is not the ledger (plan_26121214): only the common file registers the root.

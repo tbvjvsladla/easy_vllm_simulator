@@ -18,7 +18,7 @@
   {"id": "M09-origin-confirm-moved", "file": "skills/upstream-version-watch/scripts/sync_to_sub.sh",
    "old": "origin 0 (로컬 전용 확증)", "new": "origin 0 (확증)", "clause": "SUB_GIT_LOCAL_ONLY.C1"},
   {"id": "M10-hf-token-baked", "file": "manifest.template.yaml",
-   "old": "custom_model_paths: {}", "new": "custom_model_paths: {}\nhf_token_env_file: \"/home/x/.hf\"", "unit": "companion_predicate",
+   "old": "custom_model_path: \"\"", "new": "custom_model_path: \"\"\nhf_token_env_file: \"/home/x/.hf\"", "unit": "companion_predicate",
    "test": "test_manifest_template_carries_no_hf_token_pointer"},
   {"id": "M11-push-tags", "file": "skills/hint-publisher/rust/src/tag.rs",
    "old": "\"--no-follow-tags\",", "new": "\"--tags\",\n        \"--no-follow-tags\",", "unit": "companion_predicate",

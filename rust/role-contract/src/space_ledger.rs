@@ -23,7 +23,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// The manifest field.
 pub const FIELD: &str = "registered_external_spaces";
-/// The purpose of a CUSTOM model root (`custom_model_paths` must sit under one of the node's entries with it).
+/// The purpose of a CUSTOM model root (`custom_model_path` must sit under one of the node's entries with it).
 pub const MODEL_ROOT_PURPOSE: &str = "model-root";
 
 /// One rung of the permission ladder, in order.
@@ -318,8 +318,44 @@ pub fn self_node_id(manifest: &Value) -> String {
         .to_string()
 }
 
-/// F3·F4 of the CUSTOM audit: with `model_source: custom`, every `custom_model_paths` value must be an absolute path
-/// under one of `node_id`'s entries whose purpose is `model-root`. Returns the problems (empty = consistent).
+/// The manifest field that points at the one CUSTOM model index root (symmetric to `nas_model_path`).
+pub const CUSTOM_ROOT_FIELD: &str = "custom_model_path";
+/// The retired per-model map `{dir: host path}`. It is only read for compatibility, never written.
+pub const LEGACY_CUSTOM_MAP_FIELD: &str = "custom_model_paths";
+
+/// The common parent directory of the legacy map's values (each model directory's parent, component-wise). `None` when the
+/// map is absent or empty, a value is not an absolute path, or the only common ancestor is `/` (too broad to be a root).
+pub fn legacy_common_root(manifest: &Value) -> Option<String> {
+    let map = manifest.get(LEGACY_CUSTOM_MAP_FIELD).and_then(Value::as_object)?;
+    let mut common: Option<PathBuf> = None;
+    for path in map.values() {
+        let p = Path::new(path.as_str()?.trim().trim_end_matches('/'));
+        if !p.is_absolute() {
+            return None;
+        }
+        let parent = p.parent()?.to_path_buf();
+        common = Some(match common {
+            None => parent,
+            Some(c) => c.components().zip(parent.components()).take_while(|(a, b)| a == b).map(|(a, _)| a).collect(),
+        });
+    }
+    let root = common?;
+    (root.components().count() > 1).then(|| root.to_string_lossy().into_owned())
+}
+
+/// The CUSTOM model index root of a manifest: `custom_model_path` when set, otherwise the common parent of a legacy
+/// `custom_model_paths` map, otherwise empty. The individual models are indexed under it at run time, not listed.
+pub fn effective_custom_root(manifest: &Value) -> String {
+    let own = manifest.get(CUSTOM_ROOT_FIELD).and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if !own.is_empty() {
+        return own.to_string();
+    }
+    legacy_common_root(manifest).unwrap_or_default()
+}
+
+/// F3·F4 of the CUSTOM audit: with `model_source: custom`, the `custom_model_path` root (and every value of a legacy
+/// `custom_model_paths` map) must be an absolute path under one of `node_id`'s entries whose purpose is `model-root`.
+/// Returns the problems (empty = consistent). An empty pointer is allowed: the model-root space is the mount source.
 pub fn custom_root_problems(manifest: &Value, node_id: &str) -> Vec<String> {
     if manifest.get("model_source").and_then(Value::as_str) != Some("custom") {
         return Vec::new();
@@ -336,15 +372,21 @@ pub fn custom_root_problems(manifest: &Value, node_id: &str) -> Vec<String> {
             roots.len()
         ));
     }
-    let map = manifest.get("custom_model_paths").and_then(Value::as_object);
-    for (model, path) in map.into_iter().flatten() {
-        let p = path.as_str().map(str::trim).unwrap_or("");
+    let mut check = |label: &str, p: &str| {
         if !p.starts_with('/') {
-            out.push(format!("custom_model_paths.{model} must be an absolute path, got {p:?}"));
+            out.push(format!("{label} must be an absolute path, got {p:?}"));
         } else if !roots.iter().any(|r| within(Path::new(p.trim_end_matches('/')), Path::new(&r.path))) {
             out.push(format!(
-                "custom_model_paths.{model} ({p}) is not under a registered {MODEL_ROOT_PURPOSE} space of node {node_id} — register it in {FIELD} first"
+                "{label} ({p}) is not under a registered {MODEL_ROOT_PURPOSE} space of node {node_id} — register it in {FIELD} first"
             ));
+        }
+    };
+    let own = manifest.get(CUSTOM_ROOT_FIELD).and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if !own.is_empty() {
+        check(CUSTOM_ROOT_FIELD, own);
+    } else if let Some(map) = manifest.get(LEGACY_CUSTOM_MAP_FIELD).and_then(Value::as_object) {
+        for (model, path) in map {
+            check(&format!("{LEGACY_CUSTOM_MAP_FIELD}.{model}"), path.as_str().map(str::trim).unwrap_or(""));
         }
     }
     out
@@ -876,7 +918,7 @@ mod tests {
 
     #[test]
     fn custom_roots_must_be_registered_model_roots() {
-        let base = "model_source: custom\nself_role: main\ncustom_model_paths: {m1: /data/models/m1}\n";
+        let base = "model_source: custom\nself_role: main\ncustom_model_path: /data/models\n";
         assert_eq!(custom_root_problems(&man(base), "main").len(), 2);
         assert!(model_mount_root(&man(base)).is_err());
         let ok = format!("{base}registered_external_spaces:\n  main:\n    - {{path: /data/models, level: insert, purpose: model-root, source: user, reason: r}}\n");
@@ -885,10 +927,50 @@ mod tests {
         assert_eq!(model_mount_root(&man(&ok)).unwrap(), ("/data/models".to_string(), "registered_external_spaces model-root"));
         let two = format!("{ok}    - {{path: /data/more, level: read, purpose: model-root, source: user, reason: r}}\n");
         assert!(custom_root_problems(&man(&two), "main").iter().any(|p| p.contains("exactly one")));
-        let managed = "model_source: managed\nnas_model_path: /mnt/nas\ncustom_model_paths: {m1: /x}\n";
+        let managed = "model_source: managed\nnas_model_path: /mnt/nas\ncustom_model_path: /x\n";
         assert!(custom_root_problems(&man(managed), "main").is_empty());
         assert_eq!(model_mount_root(&man(managed)).unwrap().0, "/mnt/nas");
     }
+
+    #[test]
+    fn custom_root_pointer_must_be_absolute_and_inside_the_model_root() {
+        let spaces = "registered_external_spaces:\n  main:\n    - {path: /data/models, level: insert, purpose: model-root, source: user, reason: r}\n";
+        let head = "model_source: custom\nself_role: main\n";
+        let outside = format!("{head}custom_model_path: /elsewhere/models\n{spaces}");
+        assert!(custom_root_problems(&man(&outside), "main").iter().any(|p| p.contains("is not under")));
+        let relative = format!("{head}custom_model_path: models\n{spaces}");
+        assert!(custom_root_problems(&man(&relative), "main").iter().any(|p| p.contains("absolute")));
+        // An empty pointer is fine: the registered model-root space is the one mount source.
+        let empty = format!("{head}custom_model_path: \"\"\n{spaces}");
+        assert!(custom_root_problems(&man(&empty), "main").is_empty());
+        assert_eq!(model_mount_root(&man(&empty)).unwrap().0, "/data/models");
+    }
+
+    #[test]
+    fn legacy_custom_model_paths_map_still_reads() {
+        let spaces = "registered_external_spaces:\n  main:\n    - {path: /data/models, level: insert, purpose: model-root, source: user, reason: r}\n";
+        let head = "model_source: custom\nself_role: main\n";
+        let legacy = format!("{head}custom_model_paths: {{a: /data/models/a, b: /data/models/b}}\n{spaces}");
+        assert_eq!(legacy_common_root(&man(&legacy)).as_deref(), Some("/data/models"));
+        assert_eq!(effective_custom_root(&man(&legacy)), "/data/models");
+        assert!(custom_root_problems(&man(&legacy), "main").is_empty());
+        assert_eq!(model_mount_root(&man(&legacy)).unwrap().0, "/data/models");
+        // one model: its parent is the root
+        assert_eq!(effective_custom_root(&man("custom_model_paths: {m1: /data/models/m1}\n")), "/data/models");
+        // models in different subtrees: the nearest common parent
+        assert_eq!(effective_custom_root(&man("custom_model_paths: {a: /d/x/a, b: /d/y/b}\n")), "/d");
+        // only `/` in common (too broad), relative values, or an empty map: no root
+        assert_eq!(effective_custom_root(&man("custom_model_paths: {a: /x/a, b: /y/b}\n")), "");
+        assert_eq!(effective_custom_root(&man("custom_model_paths: {a: rel/a}\n")), "");
+        assert_eq!(effective_custom_root(&man("custom_model_paths: {}\n")), "");
+        // the new pointer wins over the legacy map
+        let both = "custom_model_path: /new/root\ncustom_model_paths: {a: /old/a}\n";
+        assert_eq!(effective_custom_root(&man(both)), "/new/root");
+        // a legacy value outside the model-root is still caught
+        let bad = format!("{head}custom_model_paths: {{a: /elsewhere/a}}\n{spaces}");
+        assert!(custom_root_problems(&man(&bad), "main").iter().any(|p| p.contains("custom_model_paths.a")));
+    }
+
 
     fn scratch(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("space_ledger_{tag}_{}", std::process::id()));
