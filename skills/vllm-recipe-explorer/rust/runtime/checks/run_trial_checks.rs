@@ -112,3 +112,59 @@ fn a_harmony_candidate_without_tiktoken_encodings_is_refused() {
     build_docker_cmd(&qwen, &options(None)).expect("no tiktoken requirement");
     let _ = std::fs::remove_dir_all(&empty_dir);
 }
+
+// serve_flags passthrough (camp-26123121 · MiniCPM-o-5_5 needs trust-remote-code / mm limits / chat-template kwargs that have no
+// first-class knob): the trial command and the triplet yaml carry the same flags with vLLM `load_config_file` semantics.
+const FLAGGED: &str = r#"{"model_path_container":"/app/models/x","max_model_len":4096,"serve_flags":{"trust-remote-code":true,"limit-mm-per-prompt":{"image":2,"audio":1},"enable-prefix-caching":false,"default-chat-template-kwargs":{"enable_thinking":false}}}"#;
+
+#[test]
+fn serve_flags_reach_the_trial_command_sorted() {
+    let candidate: Map<String, Value> = serde_json::from_str(FLAGGED).unwrap();
+    let cmd: Vec<String> = docker_cmd(&candidate, OsStr::new("img"))
+        .into_iter()
+        .map(|arg| arg.into_string().unwrap())
+        .collect();
+    let joined = cmd.join(" ");
+    assert!(joined.ends_with(r#"--max-model-len 4096 --default-chat-template-kwargs {"enable_thinking":false} --no-enable-prefix-caching --limit-mm-per-prompt {"image":2,"audio":1} --trust-remote-code --host 0.0.0.0 --port 8903"#), "{joined}");
+    let raw: Vec<OsString> = cmd.into_iter().map(OsString::from).collect();
+    audit_emitted(&candidate, &raw).expect("audit sees every serve flag");
+}
+
+#[test]
+fn serve_flags_reach_the_triplet_yaml() {
+    let recipe: Value = serde_json::from_str(r#"{"max_model_len":4096,"gpu_memory_utilization":0.9,"serve_flags":{"trust-remote-code":true,"enable-prefix-caching":false,"limit-mm-per-prompt":{"image":2}}}"#).unwrap();
+    let yaml = recipe_runtime::recipe_set::build_yaml_value("/app/models/x", "x", &recipe, 8000).unwrap();
+    for line in ["enable-prefix-caching: false", r#"limit-mm-per-prompt: {"image":2}"#, "trust-remote-code: true"] {
+        assert!(yaml.lines().any(|l| l == line), "missing {line:?} in\n{yaml}");
+    }
+}
+
+#[test]
+fn serve_flags_refuse_reserved_malformed_and_null() {
+    for bad in [
+        r#"{"serve_flags":{"max-model-len":4096}}"#,
+        r#"{"serve_flags":{"no-enforce-eager":true}}"#,
+        r#"{"serve_flags":{"--trust-remote-code":true}}"#,
+        r#"{"serve_flags":{"Trust_Remote_Code":true}}"#,
+        r#"{"serve_flags":{"trust-remote-code":null}}"#,
+        r#"{"serve_flags":"trust-remote-code"}"#,
+    ] {
+        let candidate: Map<String, Value> = serde_json::from_str(bad).unwrap();
+        assert!(build_serve_args(&candidate).is_err(), "accepted {bad}");
+    }
+    let empty: Map<String, Value> = serde_json::from_str(r#"{"serve_flags":{}}"#).unwrap();
+    assert!(build_serve_args(&empty).unwrap().iter().all(|a| !a.starts_with("--trust")));
+}
+
+// repo root of the trial program (camp-26123121): found by the owning skill directory, not by a fixed component count — the
+// old count named the checkout's parent under the canonical `skills/<skill>` layout and the trial started unprotected.
+#[test]
+fn owning_root_finds_the_checkout_in_both_layouts() {
+    let base = std::env::temp_dir().join(format!("owning-root-{}", std::process::id()));
+    let exe = base.join("repo/skills/vllm-recipe-explorer/rust/runtime/target/release");
+    std::fs::create_dir_all(&exe).unwrap();
+    let found = recipe_runtime::run_trial_session::owning_root(&exe.join("run_trial"));
+    assert_eq!(found.as_deref(), Some(base.join("repo").as_path()));
+    assert_eq!(recipe_runtime::run_trial_session::owning_root(&base.join("elsewhere/run_trial")), None);
+    let _ = std::fs::remove_dir_all(&base);
+}

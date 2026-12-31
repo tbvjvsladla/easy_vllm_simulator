@@ -165,6 +165,9 @@ fn serve_args_for(candidate: ModelObject<'_>) -> Res<Vec<String>> {
     if rp.is_truthy() && capability(caps, "reasoning")? {
         push(&mut args, "--reasoning-parser", rp.display_text());
     }
+    for (flag, value) in crate::recipe_set::serve_flag_items(field(candidate, "serve_flags"))? {
+        args.extend(crate::recipe_set::serve_flag_cli(&flag, &value));
+    }
     push(&mut args, "--host", "0.0.0.0".to_owned());
     push(&mut args, "--port", DEFAULT_PORT.to_string());
     Ok(args)
@@ -360,6 +363,9 @@ pub(crate) fn audit_fields(candidate: ModelObject<'_>, docker_cmd: &[OsString]) 
     }
     if truthy(candidate, "reasoning_parser") && capability(caps, "reasoning")? {
         flags.push(("reasoning_parser", "--reasoning-parser".to_owned()));
+    }
+    for (flag, value) in crate::recipe_set::serve_flag_items(field(candidate, "serve_flags"))? {
+        flags.push(("serve_flags", crate::recipe_set::serve_flag_audit_word(&flag, &value)));
     }
     let mut missing: Vec<String> = Vec::new();
     for (key, flag) in &flags {

@@ -76,30 +76,30 @@ fn err(line: &str) {
     let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
-/// `_repo_root()`: derived lexically from the process name when the launcher (`scripts/run_trial.sh`) names the owning skill's
-/// installed program (`<root>/skills/<skill>/rust/runtime/target/release/run_trial`, an absolute path), else from the
-/// executable location; either way the program is eight path components below the root.
+/// `_repo_root()`: the checkout that owns this program. The program path (the launcher's absolute `arg0`, else the executable)
+/// is canonicalized — a `.claude/skills` discovery link or a `scripts/..` hop then leaves no trace — and the root is the first
+/// ancestor holding `skills/vllm-recipe-explorer`, the owning skill. The old fixed count ("eight components up") was the
+/// `.claude/skills/<skill>` layout; with the canonical `skills/<skill>` layout it named the checkout's parent, so the memory
+/// watchdog and the budget declaration resolved nothing and the trial started unprotected (camp-26123121 · 2026-12-31).
 pub fn repo_root() -> PathBuf {
-    let up = |p: &Path, n: usize| {
-        let mut cur = p.to_path_buf();
-        for _ in 0..n {
-            if !cur.pop() {
-                break;
-            }
-        }
-        cur
-    };
-    if let Some(arg0) = std::env::args_os().next() {
-        let p = PathBuf::from(arg0);
-        if p.file_name().is_some_and(|n| n == "run_trial") && p.is_absolute() {
-            // run_trial, release, target, runtime, rust, <skill>, skills, .claude: the root is above them.
-            return up(&p, 8);
-        }
-    }
-    match std::env::current_exe() {
-        Ok(exe) => up(&exe, 8),
-        Err(_) => PathBuf::from("."),
-    }
+    let program = std::env::args_os()
+        .next()
+        .map(PathBuf::from)
+        .filter(|p| p.file_name().is_some_and(|n| n == "run_trial") && p.is_absolute())
+        .or_else(|| std::env::current_exe().ok());
+    program
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .and_then(|p| owning_root(&p))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The first ancestor of `program` that holds the owning skill directory.
+pub fn owning_root(program: &Path) -> Option<PathBuf> {
+    program
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join("skills/vllm-recipe-explorer").is_dir())
+        .map(Path::to_path_buf)
 }
 
 /// `_node_tool_path(plane, name)`: owner canonical location first, then the rendered sub runtime delivery.

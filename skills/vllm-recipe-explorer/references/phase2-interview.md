@@ -40,7 +40,7 @@
 
 | 계층 | 의미 | 키 |
 |------|------|----|
-| **lock** | 인터뷰로 고정, 루프가 안 바꿈 | `quantization, max_model_len, kv_cache_quant` (+ 손레버 `batch` — 사람이 적으면 루프가 덮어쓰지 않고 `batch_source=hand-lever` 로 표시) |
+| **lock** | 인터뷰로 고정, 루프가 안 바꿈 | `quantization, max_model_len, kv_cache_quant` (+ 손레버 `batch` — 사람이 적으면 루프가 덮어쓰지 않고 `batch_source=hand-lever` 로 표시) · `serve_flags`(전용 노브 없는 엔진 플래그 패스스루 — `trust-remote-code`·`limit-mm-per-prompt`·`default-chat-template-kwargs`·`enable-prefix-caching` 등. 트라이얼 명령과 3종 세트 yaml 에 같은 값 · 전용 노브가 있는 플래그는 거부) |
 | **soft** | 실패 시 `*_candidates` 순서로 폴백 | `attention_backend, tool_call_parser, reasoning_parser` |
 | **free** | 루프가 결정론으로 산정 | `kv_cache_memory_bytes` · `batch`(= `min(concurrency_requirement, KV_fit@typical_request_tokens)` · 2-위상 트라이얼) |
 
