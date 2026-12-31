@@ -64,6 +64,28 @@ easy-vllm은 특정 코드에이전트 제품에 종속되지 않습니다. 이 
 bash scripts/init_harness.sh
 ```
 
+### 3종 이너하네스 권한 해제 및 동기화 방법
+
+최초 1회 `init_harness.sh`만 실행하면 세 하네스의 권한이 같은 금지선(`rm`·`bash -c`·`git push --force`·보호 경로 쓰기 등) 아래로 맞춰지고, 이후에는 **옵션 없이** 각 CLI를 띄우면 됩니다. `Antigravity CLI`는 `--settings` 없이 실행하면 `.agents/agy-settings.local.json`을 읽지 않으므로, `init_harness.sh`가 만드는 프로젝트 훅(`.agents/hooks.json`)이 같은 정책 파일을 직접 적용해 자동 승인합니다.
+
+![3종 이너하네스 권한 해제 및 동기화](assets/harness-permission-sync.svg)
+
+```bash
+bash scripts/init_harness.sh              # 최초 1회 — 3종 권한 설정 + agy 훅 생성 (기존 설정은 덮어쓰지 않음)
+agy                                       # Antigravity CLI — 옵션 없이 자동 승인
+claude --permission-mode auto             # Claude Code — auto 모드 (금지선 유지)
+codex                                     # Codex CLI — .codex/config.toml YOLO 권한 자동 적용
+bash scripts/e2e.sh agy                   # 표준 런처 — agy | claude | codex
+```
+
+| 하네스 | 실행 | 권한이 오는 곳 | 비고 |
+|---|---|---|---|
+| Antigravity CLI | `agy` | `.agents/agy-settings.local.json` + `.agents/hooks.json` 훅(`space_gate`) | 훅이 정책을 적용 — 금지선 명령은 `deny`, 일반 명령은 `auto_approve`, 정책 파일이 없거나 읽을 수 없으면 승인하지 않고 agy 자체 확인으로 넘김 |
+| Claude Code | `claude --permission-mode auto` | `.claude/settings.local.json` | auto 모드에서도 금지선은 유지 |
+| Codex CLI | `codex` | `.codex/config.toml` (추적) | YOLO 권한이 설정으로 적용 |
+
+`.agents/hooks.json`·`.agents/agy-settings.local.json`은 노드 로컬 파일이라 Git에 올라가지 않으며, 클론마다 `init_harness.sh`가 경로를 렌더링해 만듭니다. 훅 실행파일은 Rust(`skills/terraforming_node/rust`)이므로 처음 한 번 `bash skills/terraforming_node/scripts/build_rust_packages.sh`로 빌드되어 있어야 합니다. 세 하네스를 `bash scripts/e2e.sh {agy|claude|codex}`로 바꿔 실행해도 과업과 승인 상태는 이어집니다.
+
 ### 하네스 전환 및 위임 불변식
 
 - **전환이 과업을 초기화하지 않습니다**: 기존 승인·캠페인·진행 상태는 그대로 계승합니다. 다만 한 하네스의 네이티브 세션 ID를 다른 하네스에서 재사용하지 않고 **캠페인 아티팩트(§5)** 로 인계합니다.
