@@ -2014,7 +2014,13 @@ fn concurrent_cell_gmu_is_a_serve_time_override_and_single_serving_is_unchanged(
     let compose_up = at(&up, "elif out=\"$(\"${COMPOSE_ENV[@]}\" docker compose -f \"$COMPOSE\"");
     assert!(share < derive && derive < compose_up, "share declare → derive-gmu → compose up");
     assert!(up[derive..compose_up].contains("rollback; exit 4"), "a refused gmu stops before the load");
-    assert!(up.contains("COMPOSE_ENV=(env -u BASH_ENV -u SERVE_TIME_GMU -u SERVE_TIME_GMU_SOURCE)\nif [ -z \"$CONCURRENT_CELL\" ]; then"));
+    assert!(up.contains("COMPOSE_ENV=(env -u BASH_ENV -u SERVE_TIME_GMU -u SERVE_TIME_GMU_SOURCE)\n"));
+    // camp-26123121: a value-less `BASH_ENV:` removes the image value in the container (docker API), so the launcher hands
+    // the image's own BASH_ENV through, read from the image (no path literal), before the concurrent branch may replace it.
+    let image_env = at(&up, "IMAGE_BASH_ENV=\"$(docker image inspect \"$IMAGE_TAG\"");
+    let carry = at(&up, "COMPOSE_ENV+=(BASH_ENV=\"$IMAGE_BASH_ENV\" IMAGE_BASH_ENV=\"$IMAGE_BASH_ENV\")");
+    assert!(image_env < carry && carry < at(&up, "if [ -z \"$CONCURRENT_CELL\" ]; then"));
+    assert!(!up.contains("BASH_ENV=/etc/"), "the image bashrc path is derived, never written");
     assert!(up.contains("3c/7 serve-time gmu : SKIPPED"));
     assert!(up.contains("COMPOSE_ENV+=(BASH_ENV=/serve_time_gmu.sh SERVE_TIME_GMU=\"$SERVE_TIME_GMU\" SERVE_TIME_GMU_SOURCE=\"$SERVE_TIME_GMU_SOURCE\")"));
     assert!(!up.contains("gpu-memory-utilization 0.9"), "no literal gmu in the launcher");
@@ -2036,6 +2042,7 @@ fn concurrent_cell_gmu_is_a_serve_time_override_and_single_serving_is_unchanged(
             .collect::<Vec<_>>()
             .join("\n")
             .replace("${SERVE_TIME_GMU_SOURCE:-}", "derived:concurrent_cell/cc")
+            .replace("${IMAGE_BASH_ENV:-}", "")
             .replace("${SERVE_TIME_GMU:-}", gmu)
             .replace("$$", "$")
     };
@@ -2063,6 +2070,23 @@ fn concurrent_cell_gmu_is_a_serve_time_override_and_single_serving_is_unchanged(
     );
     std::fs::write(s.join("off.sh"), shim_of("")).unwrap();
     assert_eq!(run(Some(s.join("off.sh").display().to_string())), plain, "no value interpolated → unchanged");
+    // The shim takes the BASH_ENV slot, so it must source the image's own BASH_ENV first (camp-26123121).
+    let marker = s.join("chained");
+    let image_rc = s.join("image_bashrc.sh");
+    std::fs::write(&image_rc, format!("echo yes > {}\n", marker.display())).unwrap();
+    let chained = block(&tpl)
+        .lines()
+        .skip(3)
+        .map(|l| l.strip_prefix("      ").unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("${IMAGE_BASH_ENV:-}", &image_rc.display().to_string())
+        .replace("${SERVE_TIME_GMU_SOURCE:-}", "derived:concurrent_cell/cc")
+        .replace("${SERVE_TIME_GMU:-}", "")
+        .replace("$$", "$");
+    std::fs::write(s.join("chain.sh"), chained).unwrap();
+    assert_eq!(run(Some(s.join("chain.sh").display().to_string())), plain);
+    assert!(marker.exists(), "the shim sources the image's own BASH_ENV first");
     std::fs::remove_dir_all(&s).unwrap();
 }
 

@@ -522,6 +522,21 @@ fi # host RAM budget
 #   ★ --concurrent-cell 이 없으면 이 단계는 SKIPPED 이고 5/7 은 오버라이드 변수를 **지운 채** compose 를 부른다 —
 #     단일 서빙은 이전과 같은 명령·같은 env 다.
 COMPOSE_ENV=(env -u BASH_ENV -u SERVE_TIME_GMU -u SERVE_TIME_GMU_SOURCE)
+# 이미지 자신의 BASH_ENV 를 이미지에서 읽어 넘긴다(경로를 여기 적지 않는다). compose 의 값 없는 `BASH_ENV:` 는 호출 셸에
+#   값이 없으면 컨테이너에서 **이미지 ENV 값까지 지운다** — NGC 의 BASH_ENV(/etc/bash.bashrc → CUDA forward-compat
+#   libcuda 를 호스트 드라이버 앞에 둔다)가 빠지면 cu13.4 PTX 가 13.2 드라이버에서 JIT 거부된다
+#   (camp-26123121 · cudaErrorUnsupportedPtxVersion · FA2 sm_80-only 빌드). 동시 셀이면 아래가 BASH_ENV 를 shim 으로
+#   바꾸고, shim 은 IMAGE_BASH_ENV 를 먼저 잇는다.
+IMAGE_BASH_ENV=""
+if [ -n "$IMAGE_TAG" ]; then
+  IMAGE_BASH_ENV="$(docker image inspect "$IMAGE_TAG" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | sed -n 's/^BASH_ENV=//p' | head -1)"
+fi
+if [ -n "$IMAGE_BASH_ENV" ]; then
+  COMPOSE_ENV+=(BASH_ENV="$IMAGE_BASH_ENV" IMAGE_BASH_ENV="$IMAGE_BASH_ENV")
+  echo "$TAG     image BASH_ENV=$IMAGE_BASH_ENV (출처 docker image inspect $IMAGE_TAG · 컨테이너에 그대로 잇는다)"
+else
+  echo "$TAG     image BASH_ENV 없음(이미지가 선언하지 않았거나 IMAGE_TAG 미지정) — BASH_ENV 를 넣지 않는다"
+fi
 if [ -z "$CONCURRENT_CELL" ]; then
   echo "$TAG 3c/7 serve-time gmu : SKIPPED — 동시 셀 아님(트리플렛 yaml 값 그대로)"
 else
