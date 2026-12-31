@@ -738,7 +738,15 @@ pub(crate) fn serve_flag_audit_word(flag: &str, value: &Value) -> String {
 }
 
 /// The yaml line of one item: JSON is a YAML flow value, so the engine reads back exactly this value.
+/// A `false` boolean is written as `no-<flag>: true`. `vllm serve --config` expands the file with the
+/// top-level parser, whose option table lacks the serve subcommand's `--no-<flag>` strings, so
+/// `<flag>: false` is dropped without a word and the engine default wins (measured 2027-01-01 on
+/// vLLM 0.36.0: `enable-prefix-caching: false` parsed to None and the engine ran with prefix caching
+/// on; `no-enable-prefix-caching: true` parsed to False). The trial argv already says `--no-<flag>`.
 fn serve_flag_yaml_line(flag: &str, value: &Value) -> String {
+    if value == &Value::Bool(false) {
+        return format!("no-{flag}: true");
+    }
     format!("{flag}: {value}")
 }
 

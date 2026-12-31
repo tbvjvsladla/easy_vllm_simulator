@@ -134,9 +134,10 @@ fn serve_flags_reach_the_trial_command_sorted() {
 fn serve_flags_reach_the_triplet_yaml() {
     let recipe: Value = serde_json::from_str(r#"{"max_model_len":4096,"gpu_memory_utilization":0.9,"serve_flags":{"trust-remote-code":true,"enable-prefix-caching":false,"limit-mm-per-prompt":{"image":2}}}"#).unwrap();
     let yaml = recipe_runtime::recipe_set::build_yaml_value("/app/models/x", "x", &recipe, 8000).unwrap();
-    for line in ["enable-prefix-caching: false", r#"limit-mm-per-prompt: {"image":2}"#, "trust-remote-code: true"] {
+    for line in ["no-enable-prefix-caching: true", r#"limit-mm-per-prompt: {"image":2}"#, "trust-remote-code: true"] {
         assert!(yaml.lines().any(|l| l == line), "missing {line:?} in\n{yaml}");
     }
+    assert!(!yaml.lines().any(|l| l == "enable-prefix-caching: false"), "false bool must not reach the yaml as a dropped key\n{yaml}");
 }
 
 #[test]
