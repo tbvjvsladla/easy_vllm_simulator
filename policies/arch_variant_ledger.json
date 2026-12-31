@@ -154,6 +154,30 @@
       "status": "CANDIDATE — official0.32 stock registry rejects exl3; fresh PRE80-89/helper + POST70/72/73/74/75/79 final attempt2 native variant built locally on both nodes; native extensions recompiled after POST75 dependency repair. Actual TP2 EXL3 MCG/file-backed Engram/DSpark3 serving smoke PASS (health200/chat.content1/reasoning101; model+draft73.96GiB per node), Full C1×3 valid24.04/22.73/23.66t/s, weak REFUTE against predeclared E43.73/floor37.17. Context131072/seq1/KV8GiB/eager; optional performance patches90-92 unexecuted; no0.30 runtime success inherited. VALIDATED not promoted: existing-model regression_evidence remains absent. Evidence: docs/testlog/testlog_26103005_i5_032_TP2와_Full_판정.md; docs/benchmark/bench_report_26103001_deepseek-v4.1-flash-exl3-2.0bpw-sfxnz_GB10_0.32.0.md.",
       "_build_reuse_note": "The core csrc/CMake inputs are unchanged by the Python-only PRE port; derive over each node local verified source-deps2, preserve direct parent ledger and create a new child application ledger.",
       "_current_build_evidence": "docs/logs/multi4_26102919/i5/main-variant-result.json; docs/testlog/testlog_26102919_i5_032_변종_로컬빌드.md"
+    },
+    "minicpm-o-5_5-sm12x-port-0.36.0": {
+      "variant_id": "source-sm12x-port-vllm-0.36.0",
+      "architecture": "sm12x",
+      "track": "source-sm12x-port",
+      "_track_note": "**자체 이식**(arch-wall 사다리 자체이식 칸 · 포크 핀 없음). vllm_repo/vllm_ref 는 stock v0.36.0 그대로이고, 변종성은 build_patch_selectors 가 만든다. 이식 대상은 모델 지원 PR 2건(Python 전용 · csrc 무변경)이며 커널 이식이 아니다.",
+      "vllm_repo": "https://github.com/vllm-project/vllm.git",
+      "vllm_ref": "v0.36.0",
+      "build_patch_selectors": {
+        "SM12X_PORT": "1"
+      },
+      "image_tag": "easy-vllm:0.36.0-cu134-aarch64-source-sm12x",
+      "_image_tag_note": "stock 은 `easy-vllm:0.36.0-cu134-aarch64-source`. 이미지 하나가 모든 모델을 서빙한다는 불변식에 따라 모델 키 태그(`-mcpo55`)를 쓰지 않고 `-sm12x` 접미사로 분리했다(plan_26123121 의 가안 태그에서 바뀐 점).",
+      "port_manifest": {
+        "path": "output/single/build_patches_src/PROVENANCE.json",
+        "upstream_base_sha": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
+        "files": 1
+      },
+      "_port_manifest_note": "PRE 패치 1개(40-minicpmo5_5-backport.sh) 가 PR#76852(d3e0270) + #78475(8f66f59) 을 3-way 이식(vllm/ 11파일 · 충돌 1헝크 model_arch_config_convertor.py). POST 패치 50-audio-extras.sh 는 setup.py extras[audio](av·soundfile·soxr) 를 기존 freeze 불변 제약으로 설치한다.",
+      "evidence": {
+        "plan": "docs/plan/plan_26123121_MiniCPM-o-5_5_v036_싱글_탐색캠페인.md",
+        "stock_infeasible_reason": "stock v0.36.0 MiniCPMO 디스패치 표 = {(2,6),(4,5)} — MiniCPM-o-5_5(version 5.5 · qwen3_5_moe_text) 미등재 · 지원 PR 은 태그 3일 뒤 main 머지"
+      },
+      "status": "CANDIDATE — 2027-01-01 단일 GB10 빌드 완료(build_ledger patches=3 · pre applied · post applied) · 서빙 스모크 PASS(text·image·audio·232,901 토큰 needle) · lite 측정 진행(camp-26123121). ⚠ VALIDATED 미승격 — regression_evidence(기존 모델 회귀 재스모크) 부재. 오디오 경로는 런타임 패치(mcpo55-*_patch.py · resampler torchaudio→soxr)를 함께 요구한다."
     }
   }
 }

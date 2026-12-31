@@ -21,7 +21,7 @@
   "moe_backend": null,
   "_serve_env_howto": "선언된 서빙 env(커널 스위치 등). {\"NAME\": \"1\"} 형태. 진단 전용 extra_env 와 달리 트라이얼과 배포 3종 세트 **양쪽**에 걸린다 — 검증한 조건과 배포된 조건이 갈리지 않게(2026-09-06 신설. 그전에는 자리가 없어 생성된 .sh 를 손으로 고쳤다).",
   "serve_env": null,
-  "_serve_flags_howto": "전용 노브가 없는 vLLM serve 플래그 패스스루. {\"trust-remote-code\": true, \"limit-mm-per-prompt\": {\"image\": 2}, \"enable-prefix-caching\": false} 형태(키 = `--` 없는 kebab 플래그 · 값 = 엔진 --config yaml 값: bool → --f/--no-f · 객체 → JSON · 목록 → 반복). 트라이얼 명령과 3종 세트 yaml **양쪽**에 같은 값으로 걸린다. 전용 노브가 있는 플래그(max-model-len·kv-cache-dtype·moe-backend·enforce-eager …)는 거부한다 — 한 플래그 한 출처. 레시피 지문(EXPLORER_KNOBS)에는 아직 들지 않는다(enforce_eager·max_num_batched_tokens 와 같은 부류 · camp-26123121 후속). 2026-12-31 신설: 원격 코드 모델(MiniCPM-o-5_5)이 트라이얼 경로로 기동될 자리가 없었다.",
+  "_serve_flags_howto": "전용 노브가 없는 vLLM serve 플래그 패스스루. {\"trust-remote-code\": true, \"limit-mm-per-prompt\": {\"image\": 2}, \"enable-prefix-caching\": false} 형태(키 = `--` 없는 kebab 플래그 · 값 = 엔진 --config yaml 값: bool → --f/--no-f · 객체 → JSON · 목록 → 반복). 트라이얼 명령과 3종 세트 yaml **양쪽**에 같은 값으로 걸린다. 전용 노브가 있는 플래그(max-model-len·kv-cache-dtype·moe-backend·enforce-eager …)는 거부한다 — 한 플래그 한 출처. 레시피 지문(EXPLORER_KNOBS)에 enforce_eager 와 함께 든다(객체는 키 정렬 정규화 · 2027-01-01 camp-26123121 — 빠져 있을 때 speculative-config k 변경이 fingerprint_recurrence 로 멈췄다). false 불리언은 yaml 에 `no-<flag>: true` 로 렌더된다(`vllm serve --config` 가 `<flag>: false` 를 조용히 버린다). 2026-12-31 신설: 원격 코드 모델(MiniCPM-o-5_5)이 트라이얼 경로로 기동될 자리가 없었다.",
   "serve_flags": null,
   "tool_call_parser": null,
   "tool_call_parser_candidates": [],
