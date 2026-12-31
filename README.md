@@ -71,7 +71,10 @@ bash scripts/init_harness.sh
 ![3종 이너하네스 권한 해제 및 동기화](assets/harness-permission-sync.svg)
 
 ```bash
-bash scripts/init_harness.sh              # 최초 1회 — 3종 권한 설정 + agy 훅 생성 (기존 설정은 덮어쓰지 않음)
+bash skills/terraforming_node/scripts/build_rust_packages.sh   # space_gate 등 Rust 바이너리 빌드 (git 미추적 · pull 후 재빌드 필요)
+rm -f .agents/hooks.json                                       # 구버전 agy 훅 삭제 (재생성용 · 최초 설치면 생략 가능)
+rm -f .agents/agy-settings.local.json                          # 구버전 agy 정책 삭제 (재생성용 · 최초 설치면 생략 가능)
+bash scripts/init_harness.sh              # 3종 권한 설정 + agy 훅 생성 (이미 있는 파일은 덮어쓰지 않음)
 agy                                       # Antigravity CLI — 옵션 없이 자동 승인
 claude --permission-mode auto             # Claude Code — auto 모드 (금지선 유지)
 codex                                     # Codex CLI — .codex/config.toml YOLO 권한 자동 적용
@@ -85,6 +88,10 @@ bash scripts/e2e.sh agy                   # 표준 런처 — agy | claude | cod
 | Codex CLI | `codex` | `.codex/config.toml` (추적) | YOLO 권한이 설정으로 적용 |
 
 `.agents/hooks.json`·`.agents/agy-settings.local.json`은 노드 로컬 파일이라 Git에 올라가지 않으며, 클론마다 `init_harness.sh`가 경로를 렌더링해 만듭니다. 훅 실행파일은 Rust(`skills/terraforming_node/rust`)이므로 처음 한 번 `bash skills/terraforming_node/scripts/build_rust_packages.sh`로 빌드되어 있어야 합니다. 세 하네스를 `bash scripts/e2e.sh {agy|claude|codex}`로 바꿔 실행해도 과업과 승인 상태는 이어집니다.
+
+> **업그레이드 주의사항**: `space_gate`는 Git에 올라가지 않는 로컬 Rust 바이너리이고 `init_harness.sh`는 이미 있는 `.agents/hooks.json`·`.agents/agy-settings.local.json`을 덮어쓰지 않습니다. 그래서 기존 노드에서 `git pull`만 하면 구버전 바이너리와 구 훅이 남아, `agy` 자동 승인이 풀리거나 `Run this command?` 확인 팝업이 계속 뜰 수 있습니다. 이때는 `build_rust_packages.sh`로 다시 빌드하고, 두 로컬 파일을 지운 뒤 `init_harness.sh`를 다시 실행하세요(위 코드블록의 처음 네 줄).
+
+> **멀티노드(`multi-node`) 적용 안내**: `sync_to_sub.sh`는 서브의 `.agents/hooks.json`·`.agents/agy-settings.local.json`·`.claude/settings.local.json`·`.codex`를 전송 대상에서 제외하고 `init_harness.sh`도 실행하지 않습니다. 소스 오버레이를 배달한 뒤에는 이번 배달이 바꾸는 Rust crate가 있고 서브가 받는 빌드 평면(`tool_plane`)이 비어 있지 않을 때만, 서브에서 `build_rust_packages.sh --offline`을 자동으로 실행합니다(실패 시 exit 14, 배달 내용은 유지). 따라서 **메인노드는 위 명령을 직접 실행**하고, **서브노드의 훅·정책 파일 재생성은 서브에 접속해 `rm -f .agents/hooks.json .agents/agy-settings.local.json` 뒤 `bash scripts/init_harness.sh`를 직접 실행**해야 합니다. 서브의 바이너리가 최신 소스보다 낡았다고 의심되면 같은 자리에서 `build_rust_packages.sh`도 직접 실행하세요.
 
 ### 하네스 전환 및 위임 불변식
 

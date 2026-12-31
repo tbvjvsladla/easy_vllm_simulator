@@ -56,7 +56,7 @@ fn a_valid_manifest_answers_in_the_owners_key_order() {
             "nodes",
             "model_source",
             "nas_model_path",
-            "custom_model_paths",
+            "custom_model_path",
             "quant_model_path",
             "tiktoken_host_path",
             "manifest_tp",
@@ -475,4 +475,20 @@ fn a_merge_key_in_a_node_reaches_the_gate_as_plain_keys() {
     );
     let evaluation = answered(&yaml, "single");
     assert!(evaluation.sources().is_some());
+}
+
+#[test]
+fn the_custom_root_pointer_is_reported_and_the_legacy_map_resolves_to_its_common_parent() {
+    let managed = answered(OK, "single");
+    assert_eq!(managed.text("custom_model_path").as_deref(), Some(""));
+    let legacy = format!("{OK}custom_model_paths: {{a: /data/models/a, b: /data/models/b}}\n");
+    assert_eq!(
+        answered(&legacy, "single").text("custom_model_path").as_deref(),
+        Some("/data/models")
+    );
+    let pointer = format!("{OK}custom_model_path: /data/models\ncustom_model_paths: {{a: /old/a}}\n");
+    assert_eq!(
+        answered(&pointer, "single").text("custom_model_path").as_deref(),
+        Some("/data/models")
+    );
 }

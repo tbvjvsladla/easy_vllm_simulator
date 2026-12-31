@@ -68,7 +68,7 @@ pub fn evaluate_contract_plan(
                 })
             }
             // `man.get(name) or default`: the input when it is truthy, the default otherwise
-            "nodes" | "custom_model_paths" | "quant_model_path" | "tiktoken_host_path" => {
+            "nodes" | "custom_model_path" | "quant_model_path" | "tiktoken_host_path" => {
                 if truthy(manifest.get(&name)) {
                     plan.push(PlanEntry::Input {
                         key: name.clone(),

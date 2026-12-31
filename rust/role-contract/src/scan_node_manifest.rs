@@ -248,10 +248,10 @@ fn assemble<V: AssemblyValue>(
                 .or(|| main_manifest.member("nas_model_path"))?,
         ),
         (
-            "custom_model_paths",
+            "custom_model_path",
             main_manifest
-                .member("custom_model_paths")?
-                .or(V::empty_object)?,
+                .member("custom_model_path")?
+                .or(|| Ok(V::text("")))?,
         ),
     ]);
     // HF_TOKEN stays at the sub's fixed envs/.env path.

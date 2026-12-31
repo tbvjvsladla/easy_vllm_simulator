@@ -462,6 +462,7 @@ fn model_asset_read(
             break;
         }
     }
+    let custom_root;
     let paths: Vec<&Value> = match mode.as_str() {
         Some("ephemeral") => {
             return Ok(vec![
@@ -480,11 +481,11 @@ fn model_asset_read(
             }
             paths
         }
-        Some("custom") => man["custom_model_paths"]
-            .as_object()
-            .into_iter()
-            .flat_map(|paths| paths.values())
-            .collect(),
+        // The one index root (`custom_model_path`, or the common parent of a legacy `custom_model_paths` map).
+        Some("custom") => {
+            custom_root = Value::from(role_contract::space_ledger::effective_custom_root(&man));
+            vec![&custom_root]
+        }
         _ => vec![],
     };
     let strs: Option<Vec<&str>> = paths
