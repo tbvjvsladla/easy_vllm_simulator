@@ -726,6 +726,131 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202701011125-single-to-multi-mcpo55-campaign-fixes",
+      "utc": "2027-01-01T02:25:02Z",
+      "departure": "single-node",
+      "departure_commit": "f7cfb12a1ff6b274298409ca403104e55321ed5a",
+      "approved_by": "user (2027-01-01 발화 전사: 카탈로그 갱신·커밋·푸시·브랜치동기화·서브노드 전파 일괄 · plan_27010111)",
+      "approved_utc": "2027-01-01T02:22:00Z",
+      "_reach": "multi-node vs HEAD 트리차이 · 동기 지점 01838ad63f90(departure-landed)",
+      "classification": [
+        {
+          "file": "campaigns/_template/cells/_cell/lockset.json",
+          "verdict": "common_promote",
+          "reason": "serve_flags 안내문이 결정 지문 포함·false→no-flag 렌더와 일치 — 양 토폴로지 캠페인이 같은 템플릿을 쓴다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "policies/arch_variant_ledger.json",
+          "verdict": "common_promote",
+          "reason": "0.36.0 sm12x 자체이식 변종(MiniCPM-o-5_5 backport) CANDIDATE 항목 — 변종 원장은 토폴로지 무관 빌드 사실",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/adversarial-benchmark/bench_tool_pin.json",
+          "verdict": "common_promote",
+          "reason": "GuideLLM 0.9.0 해소 기록 — 벤치 도구 핀은 양 토폴로지 공통",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/adversarial-benchmark/rust/checks/bench_shell_edges.rs",
+          "verdict": "common_promote",
+          "reason": "tokenizer-remote-modules 연산 시험 — 공통 벤치 하네스",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/adversarial-benchmark/rust/src/bench_shell.rs",
+          "verdict": "common_promote",
+          "reason": "tokenizer-remote-modules 연산 등록 — 공통 벤치 하네스",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/adversarial-benchmark/rust/src/bench_shell/projection.rs",
+          "verdict": "common_promote",
+          "reason": "auto_map 토크나이저 모듈 판독(원격 코드 토크나이저 GuideLLM 측정 0 교정) — 공통",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/adversarial-benchmark/scripts/run_bench.sh",
+          "verdict": "common_promote",
+          "reason": "GuideLLM 스테이지에 auto_map 모듈+trust_remote_code(서빙 yaml 선언 시만) — docker·native 양 경로 공통",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/hint-publisher/rust/checks/cases.rs",
+          "verdict": "common_promote",
+          "reason": "온라인 양자화 이름 시험 — hint 발행기는 양 토폴로지 공통",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/hint-publisher/rust/src/name.rs",
+          "verdict": "common_promote",
+          "reason": "온라인 FP8 을 qbf16 으로 붙이던 이름 도출 교정 — 공통",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/upstream-version-watch/rust/runtime/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "compose 가 이미지 BASH_ENV 를 넘기는 계약 시험(single·multi 템플릿 둘 다) — 공통",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/upstream-version-watch/scripts/single_serve_up.sh",
+          "verdict": "common_promote",
+          "reason": "BASH_ENV 전달 — 공통층 스크립트(양 브랜치에 같은 파일 · 반대 체크아웃에서도 읽힐 가치)",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/upstream-version-watch/templates/docker-compose.multi.template.yaml",
+          "verdict": "common_promote",
+          "reason": "multi compose 템플릿에 BASH_ENV 전달(CUDA forward-compat) — multi 가 받아야 하는 교정",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/upstream-version-watch/templates/docker-compose.single.template.yaml",
+          "verdict": "common_promote",
+          "reason": "single compose 템플릿 BASH_ENV 전달 — 템플릿 묶음은 공통층",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/vllm-recipe-explorer/references/phase2-interview.md",
+          "verdict": "common_promote",
+          "reason": "serve_flags 패스스루 lock 계층 설명 — 공통 레시피 탐색기 문서",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/vllm-recipe-explorer/rust/runtime/checks/run_trial_checks.rs",
+          "verdict": "common_promote",
+          "reason": "false 플래그 no-<flag> 렌더 시험 — 공통",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/vllm-recipe-explorer/rust/runtime/src/explorer_search.rs",
+          "verdict": "common_promote",
+          "reason": "enforce_eager·serve_flags 를 결정 지문 입력에 포함(fingerprint_recurrence 오차단 교정) — 공통",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/vllm-recipe-explorer/rust/runtime/src/recipe_set.rs",
+          "verdict": "common_promote",
+          "reason": "yaml false 가 vLLM 에서 조용히 무시되는 결함 → no-<flag>: true 렌더 — 공통",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/vllm-recipe-explorer/rust/runtime/src/run_trial.rs",
+          "verdict": "common_promote",
+          "reason": "serve_flags 패스스루 — 공통",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "skills/vllm-recipe-explorer/rust/runtime/src/run_trial_session.rs",
+          "verdict": "common_promote",
+          "reason": "소유 루트 기준 트라이얼 repo root — 공통",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
