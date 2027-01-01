@@ -232,6 +232,7 @@ else
     # (2026-11-17 실측: 그대로 커밋하면 훅 tripwire 가 'Rust 실행파일이 없다' 로 거부 · 우회 ✗ · Python 폴백 ✗).
     RUNTIME_SELFTEST_BIN="${RUNTIME_SELFTEST_BIN:-$REPO/rust/policy-selftest/target/release/runtime_selftest}" \
     PY_BOUNDARY_GUARD_BIN="${PY_BOUNDARY_GUARD_BIN:-$REPO/rust/py-boundary-guard/target/release/py_boundary_guard}" \
+    FORBIDDEN_SCANNER_BIN="${FORBIDDEN_SCANNER_BIN:-$REPO/skills/wiki-desk/rust/target/release/scan-forbidden-strings}" \
         git -C "$WT" commit -q -m "sync: 공통층 $CUR→$OTHER (closing_sequence)"
     echo "[closing]   동기화 커밋: $(git -C "$WT" rev-parse --short HEAD)"
 fi

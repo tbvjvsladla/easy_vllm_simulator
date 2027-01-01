@@ -171,6 +171,8 @@ configs:
   serve_time_gmu:
     content: |
       # serve-time gmu override · gmu_source=${SERVE_TIME_GMU_SOURCE:-}
+      # 이미지 자신의 BASH_ENV(NGC: CUDA forward-compat libcuda 선택)를 먼저 잇는다 — 이 파일이 BASH_ENV 자리를 차지하므로 잇지 않으면 compat 이 꺼진다
+      if [ -n "${IMAGE_BASH_ENV:-}" ] && [ -r "${IMAGE_BASH_ENV:-}" ]; then . "${IMAGE_BASH_ENV:-}"; fi
       vllm() {
         if [ "$${1:-}" = serve ] && [ -n "${SERVE_TIME_GMU:-}" ]; then
           shift

@@ -1895,7 +1895,7 @@ pub fn duplicate_certificate_predicate() -> R<()> {
 }
 
 pub fn deployed_pii_predicate(repo: &Path) -> R<()> {
-    let sc = tw::ForbiddenScanner::new(repo.join(tw::FORBIDDEN_SCANNER_REL))?;
+    let sc = tw::ForbiddenScanner::new(tw::forbidden_scanner_path(repo))?;
     let private = format!("host {}.{}.0.7\nclean line\n", 192, 168);
     let hits = sc.scan_lines(&private, &["secret-node"])?;
     require(hits.iter().any(|h| h.1.starts_with("generic:")), || {

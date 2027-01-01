@@ -471,6 +471,27 @@ bench_with_guidellm(){
     [ -f "$HOSTTOK/$_tf" ] && { cp "$HOSTTOK/$_tf" "$TOKSTAGE/" || return 2; _copied=$((_copied+1)); }
   done
   [ "$_copied" -ge 2 ] || { echo "[run_bench] ERROR 토크나이저 파일 스테이징 실패(${_copied}개): $HOSTTOK" >&2; return 2; }
+  # ★ 원격 코드 토크나이저(2027-01-01 · camp-26123121 MiniCPM-o-5_5 `MiniCPMOTokenizerFast`): tokenizer_config 의
+  #   auto_map.AutoTokenizer 가 체크포인트 모듈을 가리키면 그 모듈 파일**만** 스테이징하고 trust_remote_code 로 읽는다.
+  #   종전에는 모듈도 플래그도 없어 GuideLLM 이 "contains custom code … trust_remote_code=True" 로 죽었다(측정 0).
+  #   신뢰 범위는 늘지 않는다 — 서빙 yaml 이 trust-remote-code 를 선언한 모델에서만 연다(선언 없으면 멈춘다).
+  local _remote_mods _m
+  _remote_mods="$(bash "$SDIR/bench_shell.sh" tokenizer-remote-modules "$TOKSTAGE/tokenizer_config.json")" || return 2
+  if [ -n "$_remote_mods" ]; then
+    grep -Eq '^trust-remote-code:[[:space:]]*true[[:space:]]*$' "$CFGYAML" || {
+      echo "[run_bench] ERROR 토크나이저가 원격 코드($(echo $_remote_mods))를 요구하지만 서빙 yaml 이 trust-remote-code 를 선언하지 않았다: $CFGYAML" >&2; return 2; }
+    for _m in $_remote_mods; do
+      [ -f "$HOSTTOK/$_m.py" ] || { echo "[run_bench] ERROR auto_map 모듈 파일 부재: $HOSTTOK/$_m.py" >&2; return 2; }
+      cp "$HOSTTOK/$_m.py" "$TOKSTAGE/" || return 2
+      _copied=$((_copied+1))
+    done
+    if [ "$SERVE_PLANE" = "native" ]; then
+      TOK_ARG="{\"kind\":\"huggingface_auto\",\"model\":$tok_json,\"load_kwargs\":{\"trust_remote_code\":true}}"
+    else
+      TOK_ARG='{"kind":"huggingface_auto","model":"/tok","load_kwargs":{"trust_remote_code":true}}'
+    fi
+    echo "[run_bench] 토크나이저 원격 코드(auto_map): $(echo $_remote_mods) → 스테이징 + load_kwargs.trust_remote_code (서빙 yaml trust-remote-code 와 같은 신뢰)"
+  fi
 
   # warmup 단위 변환. vLLM 은 **요청 수**로, GuideLLM 은 **비율/시간**으로 warmup 을 센다.
   # 같은 숫자를 그대로 넘기면 "2 요청"이 "2 초"가 되어 조용히 다른 것을 잰다 — 비율로 옮기고

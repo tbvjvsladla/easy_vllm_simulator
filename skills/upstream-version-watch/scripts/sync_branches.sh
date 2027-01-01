@@ -349,11 +349,13 @@ fi
 #   같은 저장소 주 작업 트리(정본 체크아웃)의 빌드. 어디에도 없으면 런처가 exit 127 + 빌드 안내(Python 폴백 ✗).
 #   게이트의 pre-side-effect tripwire 가 부르는 runtime_selftest ELF 도 같은 규칙이다(2026-11-17 실측: 워크트리에서
 #   게이트 ELF 만 찾아 넘겨 tripwire 가 "Rust 실행파일이 없다" 로 TRIPWIRE_FAILED — 이식이 남긴 이음매).
+#   tripwire ⑤ 가 부르는 PII 스캐너 ELF(wiki-desk)도 같다(2027-01-01 실측: "forbidden-string scanner failed … No such file").
 _GATE_BIN_REL="rust/policy-gate/target/release/completion_gate"
 _GATE_ENV=()
 _GB_COMMON="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 for _pair in "COMPLETION_GATE_BIN=$_GATE_BIN_REL" \
-             "RUNTIME_SELFTEST_BIN=rust/policy-selftest/target/release/runtime_selftest"; do
+             "RUNTIME_SELFTEST_BIN=rust/policy-selftest/target/release/runtime_selftest" \
+             "FORBIDDEN_SCANNER_BIN=skills/wiki-desk/rust/target/release/scan-forbidden-strings"; do
     _var="${_pair%%=*}"; _rel="${_pair#*=}"
     if [ -z "${!_var+set}" ] && [ ! -x "$REPO_ROOT/$_rel" ] \
        && [ -n "$_GB_COMMON" ] && [ -x "$(dirname -- "$_GB_COMMON")/$_rel" ]; then

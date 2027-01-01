@@ -174,7 +174,7 @@ pub const NATIVE_QUANT_TEXTS: [&str; 10] = [
 ];
 
 /// The fields a candidate hands to the recipe, in the order of the projection (`SERVE_KNOB_KEYS`).
-pub const SERVE_KNOB_KEYS: [&str; 16] = [
+pub const SERVE_KNOB_KEYS: [&str; 17] = [
     "quantization",
     "max_model_len",
     "batch",
@@ -189,6 +189,7 @@ pub const SERVE_KNOB_KEYS: [&str; 16] = [
     "enforce_eager",
     "language_model_only",
     "serve_env",
+    "serve_flags",
     "tensor_parallel_size",
     "distributed_executor_backend",
 ];
@@ -220,6 +221,7 @@ fn parity_probe(field: &str) -> Value {
             Value::from(4242)
         }
         "gpu_memory_utilization" => Value::from(0.77),
+        "serve_flags" => agent_runtime_support::serde_json::json!({"probe-flag": "PROBESERVEFLAGSVALUE"}),
         other => Value::String(format!(
             "PROBE{}VALUE",
             other.to_uppercase().replace('_', "")
@@ -228,7 +230,7 @@ fn parity_probe(field: &str) -> Value {
 }
 
 /// The names of `_PROBE`, in declaration order.
-pub const PROBE_NAMES: [&str; 7] = [
+pub const PROBE_NAMES: [&str; 8] = [
     "enforce_eager",
     "language_model_only",
     "max_num_batched_tokens",
@@ -236,6 +238,7 @@ pub const PROBE_NAMES: [&str; 7] = [
     "max_model_len",
     "kv_cache_memory_bytes",
     "gpu_memory_utilization",
+    "serve_flags",
 ];
 
 fn stripped_lower_text(value: ModelValue<'_>) -> String {
@@ -551,6 +554,13 @@ fn render_yaml(model: ServingModel<'_>, recipe: Recipe<'_>, port: &str) -> Res<S
             }
         }
     }
+    let flags = serve_flag_items(recipe.get("serve_flags")?)?;
+    if !flags.is_empty() {
+        lines.push(line("# 선언된 serve 플래그 (recipe.serve_flags · 트라이얼과 같은 값)"));
+        for (flag, value) in &flags {
+            lines.push(serve_flag_yaml_line(flag, value));
+        }
+    }
     Ok(joined(&lines))
 }
 
@@ -619,6 +629,127 @@ pub(crate) fn serve_env_field_pairs(value: ModelValue<'_>) -> Vec<(String, Strin
     }
     vec![pair(value)]
 }
+/// Engine flags that have their own serve knob (or are set by the trial/compose plane itself). `serve_flags` refuses them:
+/// one flag, one source — a second spelling in the passthrough would let the trial and the triplet disagree silently.
+pub const SERVE_FLAGS_RESERVED: [&str; 22] = [
+    "model",
+    "config",
+    "host",
+    "port",
+    "served-model-name",
+    "max-model-len",
+    "max-num-seqs",
+    "max-num-batched-tokens",
+    "gpu-memory-utilization",
+    "kv-cache-memory-bytes",
+    "kv-cache-dtype",
+    "quantization",
+    "attention-backend",
+    "gdn-prefill-backend",
+    "moe-backend",
+    "enforce-eager",
+    "language-model-only",
+    "enable-auto-tool-choice",
+    "tool-call-parser",
+    "reasoning-parser",
+    "tensor-parallel-size",
+    "distributed-executor-backend",
+];
+
+/// The declared `serve_flags` passthrough as `(flag, value)` sorted by flag: engine flags with no first-class knob that a
+/// model still needs at serve time (`trust-remote-code`, `limit-mm-per-prompt`, `default-chat-template-kwargs`,
+/// `enable-prefix-caching` …). A flag is the vLLM long option without `--` in kebab case; its value is the value the engine
+/// `--config` yaml would hold (bool → `--flag`/`--no-flag`, object → JSON, list → repeated items, scalar → text — the same
+/// mapping as vLLM `FlexibleArgumentParser.load_config_file`), so the trial command and the triplet yaml say the same thing.
+/// Absent / `null` / `{}` is no flags; a non-object, a malformed or reserved flag, or a `null` value is a `ValueError`.
+pub(crate) fn serve_flag_items(value: ModelValue<'_>) -> Res<Vec<(String, Value)>> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let json = match value {
+        ModelValue::Native(native) => Some(native.clone()),
+        ModelValue::Wire(record) => record.project(),
+    };
+    let Some(Value::Object(map)) = json else {
+        return Err(Error::new(
+            ErrorKind::Value,
+            format!(
+                "serve_flags 는 {{\"<vllm 플래그>\": 값}} 객체여야 한다 — 받은 형: {}",
+                value.type_name()
+            ),
+        ));
+    };
+    let mut items: Vec<(String, Value)> = Vec::new();
+    for (flag, item) in map {
+        let well_formed = !flag.is_empty()
+            && flag.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !flag.starts_with('-');
+        if !well_formed {
+            return Err(Error::new(
+                ErrorKind::Value,
+                format!("serve_flags 키 {flag:?} — `--` 없는 kebab-case vLLM 플래그만 받는다(예: trust-remote-code)"),
+            ));
+        }
+        let base = flag.strip_prefix("no-").unwrap_or(&flag);
+        if SERVE_FLAGS_RESERVED.contains(&base) {
+            return Err(Error::new(
+                ErrorKind::Value,
+                format!("serve_flags 키 {flag:?} 는 전용 serve 노브가 있다 — 그 노브로 적는다(한 플래그 한 출처)"),
+            ));
+        }
+        if item.is_null() {
+            return Err(Error::new(
+                ErrorKind::Value,
+                format!("serve_flags[{flag:?}] = null — 값이 없으면 키를 빼라(무엇을 뜻하는지 추측하지 않는다)"),
+            ));
+        }
+        items.push((flag, item));
+    }
+    items.sort_by(|a, b| crate::model_dyn::compare_text(&a.0, &b.0));
+    Ok(items)
+}
+
+fn serve_flag_scalar_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The CLI words of one `serve_flags` item (the `load_config_file` mapping).
+pub(crate) fn serve_flag_cli(flag: &str, value: &Value) -> Vec<String> {
+    match value {
+        Value::Bool(true) => vec![format!("--{flag}")],
+        Value::Bool(false) => vec![format!("--no-{flag}")],
+        Value::Array(items) => std::iter::once(format!("--{flag}"))
+            .chain(items.iter().map(serve_flag_scalar_text))
+            .collect(),
+        Value::Object(_) => vec![format!("--{flag}"), value.to_string()],
+        other => vec![format!("--{flag}"), serve_flag_scalar_text(other)],
+    }
+}
+
+/// The word the emit audit looks for in the trial command for one item.
+pub(crate) fn serve_flag_audit_word(flag: &str, value: &Value) -> String {
+    match value {
+        Value::Bool(false) => format!("--no-{flag}"),
+        _ => format!("--{flag}"),
+    }
+}
+
+/// The yaml line of one item: JSON is a YAML flow value, so the engine reads back exactly this value.
+/// A `false` boolean is written as `no-<flag>: true`. `vllm serve --config` expands the file with the
+/// top-level parser, whose option table lacks the serve subcommand's `--no-<flag>` strings, so
+/// `<flag>: false` is dropped without a word and the engine default wins (measured 2027-01-01 on
+/// vLLM 0.36.0: `enable-prefix-caching: false` parsed to None and the engine ran with prefix caching
+/// on; `no-enable-prefix-caching: true` parsed to False). The trial argv already says `--no-<flag>`.
+fn serve_flag_yaml_line(flag: &str, value: &Value) -> String {
+    if value == &Value::Bool(false) {
+        return format!("no-{flag}: true");
+    }
+    format!("{flag}: {value}")
+}
+
 /// `_build_sh(name, served_model_name, recipe=None)`: the text of `configs/<name>.sh`.
 pub fn build_sh(name: &Record, recipe: &Record) -> Res<String> {
     render_sh(&display(name), ModelValue::Wire(recipe))
@@ -796,11 +927,17 @@ fn serve_knob_gaps(mut consumed: Vec<String>, raise_on_gap: bool) -> Res<Vec<Str
         let knobs = ModelValue::Native(&recipe);
         let mut blob = render_yaml(model, Recipe::new(knobs), &port)?;
         blob.push_str(&render_sh(&name, knobs)?);
-        let needle = ModelValue::Native(&probe).display_text();
-        let needle = needle.to_lowercase();
+        // An object probe (`serve_flags`) reaches the files when every key and every value does.
+        let needles: Vec<String> = match probe.as_object() {
+            Some(map) => map
+                .iter()
+                .flat_map(|(k, v)| [k.clone(), ModelValue::Native(v).display_text()])
+                .map(|text| text.to_lowercase())
+                .collect(),
+            None => vec![ModelValue::Native(&probe).display_text().to_lowercase()],
+        };
         let haystack = blob.to_lowercase();
-        let needle_text = needle;
-        if !(haystack).contains(&needle_text) {
+        if !needles.iter().all(|needle_text| haystack.contains(needle_text)) {
             gaps.push(field.to_string());
         }
     }

@@ -47,6 +47,11 @@ pub const EXPLORER_KNOBS: Spec = Spec {
         "moe_backend",
         "serve_env",
         "variant",
+        // Served inputs too: without them two candidates that differ only in the execution shape or a declared serve flag
+        // (e.g. `speculative-config` k=15 → k=7) fingerprint alike and the second is stopped as `fingerprint_recurrence`
+        // (camp-26123121 · 2027-01-01). The object is canonicalised (keys sorted) by the fingerprint encoder.
+        "enforce_eager",
+        "serve_flags",
     ],
     excluded: &[
         ("kv_cache_memory_bytes", Exclusion::MeasuredFloat),
@@ -662,6 +667,22 @@ mod tests {
     fn the_declaration_keeps_the_common_principle() {
         EXPLORER_KNOBS.check().expect("explorer spec");
         assert!(EXPLORER_KNOBS.fields.contains(&"kv_blocks") && !EXPLORER_KNOBS.fields.contains(&"kv_cache_memory_bytes"));
+    }
+
+    #[test]
+    fn declared_serve_flags_and_execution_shape_are_served_inputs() {
+        let cand = |v: Value| lockset_knobs(v.as_object().unwrap());
+        let spec = |k: i64| json!({"batch": 16, "serve_flags": {"trust-remote-code": true, "speculative-config": {"method": "dspark", "num_speculative_tokens": k}}});
+        assert!(!same_served_input(&cand(spec(15)), &cand(spec(7)), &basis()));
+        assert_ne!(digest(&cand(spec(15)), Some("none"), &[]), digest(&cand(spec(7)), Some("none"), &[]));
+        // key order is not an input
+        let reordered = json!({"batch": 16, "serve_flags": {"speculative-config": {"num_speculative_tokens": 15, "method": "dspark"}, "trust-remote-code": true}});
+        assert!(same_served_input(&cand(spec(15)), &cand(reordered), &basis()));
+        assert!(!same_served_input(
+            &cand(json!({"batch": 16, "enforce_eager": true})),
+            &cand(json!({"batch": 16, "enforce_eager": false})),
+            &basis()
+        ));
     }
 
     #[test]
