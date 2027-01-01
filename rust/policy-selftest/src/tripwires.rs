@@ -54,6 +54,18 @@ pub const RETIRED_HASH_MECHANISMS: [&str; 6] = [
 pub const PROSE_SCAN_EXTRA: [&str; 2] = ["AGENTS.md", "README.md"];
 pub const FORBIDDEN_SCANNER_REL: &str =
     "skills/wiki-desk/rust/target/release/scan-forbidden-strings";
+/// The scanner ELF is an untracked build product: a closing-sequence worktree of the other branch has no `target/`.
+/// Callers that run there (sync_branches · closing_sequence) name the same repository's main-tree build here, as they
+/// already do for `RUNTIME_SELFTEST_BIN`. The scanned files are still those of `root`; only the program is borrowed
+/// (wiki-desk is byte-identical on every branch). Unset or empty → the repository's own build.
+pub const FORBIDDEN_SCANNER_ENV: &str = "FORBIDDEN_SCANNER_BIN";
+
+pub fn forbidden_scanner_path(repo: &Path) -> PathBuf {
+    match std::env::var_os(FORBIDDEN_SCANNER_ENV) {
+        Some(path) if !path.is_empty() => PathBuf::from(path),
+        _ => repo.join(FORBIDDEN_SCANNER_REL),
+    }
+}
 pub const ROOT_REGISTRY_REL: &str = "policies/root_registry.json";
 pub const REPO_STATE_ASSERTIONS: [&str; 11] = [
     "tripwire①no-backup-artifacts(+refs/heads·tags·.gitignore)",
@@ -1029,7 +1041,7 @@ pub fn no_pii_in_deployed_artifacts(root: &Path, scanner_repo: &Path) -> R<()> {
     if !is_canonical(root) {
         return Ok(());
     }
-    let scanner = ForbiddenScanner::new(scanner_repo.join(FORBIDDEN_SCANNER_REL))?;
+    let scanner = ForbiddenScanner::new(forbidden_scanner_path(scanner_repo))?;
     let targets = tracked_paths(root)?;
     require(!targets.is_empty(), || {
         format!(
