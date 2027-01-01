@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "variant_id": "source-sm12x-port-vllm-0.36.0",
+  "upstream_repo": "https://github.com/vllm-project/vllm.git",
+  "upstream_base_ref": "v0.36.0",
+  "upstream_base_sha": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
+  "ported_commits": [
+    {"pr": 76852, "sha": "d3e0270018e5f77054b3de951855007238176cd9", "title": "[Model] Add MiniCPM-o 5.5 support for multimodal understanding"},
+    {"pr": 78475, "sha": "8f66f59cca", "title": "[Bugfix][Model] Keep newlines inside the MiniCPM-V 4.7 canvas until the Transformers pin moves"}
+  ],
+  "conflicts": [
+    {"file": "vllm/transformers_utils/model_arch_config_convertor.py", "hunks": 1, "resolution": "kept PR's MiniCPMOModelArchConfigConvertor; dropped main-only _select_joint_schema_head (Clef, outside PR delta)"}
+  ],
+  "selfport_precheck": {"tag_side_drift_commits": 18, "main_side_to_pr_parent_commits": 926, "pr_delta_files": 15, "verdict": "proceed (clean 3-way except 1 hunk; imported symbols all present at v0.36.0; import probe OK over 0.36.0 image)"},
+  "scope": "vllm/ only (tests/, docs/ excluded) · 11 files · +309/-73 · Python-only",
+  "diff_sha256": "3238f8fb39a661749f57a434e9c95a6b8554e2d10b97bec66a115d2789a5842e",
+  "files": ["40-minicpmo5_5-backport.sh"],
+  "authored_utc": "2026-12-31T12:15:00Z",
+  "plan": "docs/plan/plan_26123121_MiniCPM-o-5_5_v036_싱글_탐색캠페인.md"
+}
