@@ -66,6 +66,7 @@ pub enum Operation {
     NativeToolRun,
     NativeToolSidecar,
     WarmFraction,
+    TokenizerRemoteModules,
     FloorMib,
     ColumnMapper,
     PrefixSnapshot,
@@ -116,6 +117,7 @@ const OPERATIONS: &[(&str, Operation)] = &[
     ("native-tool-run", Operation::NativeToolRun),
     ("native-tool-sidecar", Operation::NativeToolSidecar),
     ("warm-fraction", Operation::WarmFraction),
+    ("tokenizer-remote-modules", Operation::TokenizerRemoteModules),
     ("floor-mib", Operation::FloorMib),
     ("column-mapper", Operation::ColumnMapper),
     ("prefix-snapshot", Operation::PrefixSnapshot),
@@ -195,6 +197,7 @@ impl Operation {
             | Self::DryKnobs
             | Self::PriorLevels
             | Self::ReadLiteVerdict
+            | Self::TokenizerRemoteModules
             | Self::ResolveBuildMethod
             | Self::NativeAttachment
             | Self::NativeResourceReply
@@ -408,6 +411,7 @@ fn perform(operation: Operation, context: &Context<'_>, console: &mut Console) -
         Operation::NativeToolRun => native_resource::measure(context, console),
         Operation::NativeToolSidecar => projection::native_tool_sidecar(context),
         Operation::WarmFraction => run_metrics::warm_fraction(context, console),
+        Operation::TokenizerRemoteModules => projection::tokenizer_remote_modules(context, console),
         Operation::FloorMib => projection::stdin_required(context, console, "floor_mib"),
         Operation::ColumnMapper => projection::column_mapper(context, console),
         Operation::PrefixSnapshot => run_metrics::prefix_snapshot(context, console),

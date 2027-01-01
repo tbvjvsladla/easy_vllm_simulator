@@ -507,3 +507,63 @@ pub(super) fn bench_mode_log(context: &Context<'_>, console: &mut Console) -> Do
     ));
     Ok(())
 }
+
+/// The module files a checkpoint's `tokenizer_config.json` names under `auto_map.AutoTokenizer` (`<module>.<Class>`, a
+/// string or a `[slow, fast]` list with `null` holes), one `<module>` per line, sorted and unique; nothing when it names
+/// none (a stock tokenizer). The GuideLLM client stage copies exactly these files beside the tokenizer and loads it with
+/// `trust_remote_code` — the serve side already trusts the same checkpoint code (`trust-remote-code`), so the client
+/// trusts nothing the server does not (camp-26123121 · MiniCPM-o-5_5 `MiniCPMOTokenizerFast`). Fails closed (exit 2) on a
+/// shape it cannot read, on a reference into another repository (`repo--module.Class`) and on a module name that is not a
+/// plain file stem: the stage holds only this checkpoint's files, and a guessed name would load the wrong code.
+pub(super) fn tokenizer_remote_modules(context: &Context<'_>, console: &mut Console) -> Done {
+    let path = context.path(0)?;
+    let refuse = |console: &mut Console, why: String| -> Done {
+        console.warn(&format!("[bench_shell] ERROR tokenizer-remote-modules {}: {why}\n", path.display()));
+        Err(Stop::Exit(2))
+    };
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => return refuse(console, format!("읽기 실패 ({error})")),
+    };
+    let config: Value = match agent_runtime_support::serde_json::from_str(&text) {
+        Ok(config) => config,
+        Err(error) => return refuse(console, format!("JSON 아님 ({error})")),
+    };
+    let entry = config.get("auto_map").and_then(|map| map.get("AutoTokenizer"));
+    let references: Vec<&str> = match entry {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::String(one)) => vec![one.as_str()],
+        Some(Value::Array(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                match item {
+                    Value::Null => {}
+                    Value::String(one) => out.push(one.as_str()),
+                    other => return refuse(console, format!("auto_map.AutoTokenizer 항목이 문자열이 아니다: {other}")),
+                }
+            }
+            out
+        }
+        Some(other) => return refuse(console, format!("auto_map.AutoTokenizer 모양을 읽지 못한다: {other}")),
+    };
+    let mut modules: Vec<String> = Vec::new();
+    for reference in references {
+        if reference.contains("--") {
+            return refuse(console, format!("다른 저장소 참조 {reference:?} — 클라이언트 스테이지는 이 체크포인트 파일만 든다"));
+        }
+        let Some((module, class)) = reference.rsplit_once('.') else {
+            return refuse(console, format!("<module>.<Class> 형식이 아니다: {reference:?}"));
+        };
+        let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !plain(module) || !plain(class) {
+            return refuse(console, format!("모듈/클래스 이름이 평범한 식별자가 아니다: {reference:?}"));
+        }
+        modules.push(module.to_string());
+    }
+    modules.sort();
+    modules.dedup();
+    for module in modules {
+        console.print(module);
+    }
+    Ok(())
+}

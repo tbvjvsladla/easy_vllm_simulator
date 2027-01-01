@@ -38,6 +38,11 @@
         "0.8.1": {
           "image_ref": "ghcr.io/vllm-project/guidellm:v0.8.1",
           "version_source": "declared(--version)"
+        },
+        "0.9.0": {
+          "image_ref": "ghcr.io/vllm-project/guidellm:v0.9.0",
+          "version_source": "measured(GitHub Releases latest · vllm-project/guidellm)",
+          "published_utc": "2026-12-08T17:11:29Z"
         }
       }
     }

@@ -812,3 +812,36 @@ fn an_operation_that_reads_no_standard_input_ignores_an_unreadable_one() {
     assert_eq!((ran.status, ran.stdout), (Some(0), b"0.25\n".to_vec()));
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn tokenizer_remote_modules_names_only_this_checkpoints_auto_map_files() {
+    let dir = std::env::temp_dir().join(format!("bench_shell_tok_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let case = |name: &str, body: &str| -> Ran {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        run(&["tokenizer-remote-modules", path.to_str().unwrap()], &[], b"", None)
+    };
+    // MiniCPM-o-5_5 shape: [slow, fast] with a null slow class
+    let ran = case("a.json", r#"{"tokenizer_class":"MiniCPMOTokenizerFast","auto_map":{"AutoTokenizer":[null,"tokenization_minicpmo_fast.MiniCPMOTokenizerFast"]}}"#);
+    assert_eq!((ran.status, ran.stdout.as_slice()), (Some(0), b"tokenization_minicpmo_fast\n".as_slice()), "{}", ran.stderr);
+    // both classes in one module: one line
+    let ran = case("b.json", r#"{"auto_map":{"AutoTokenizer":["tok_x.Slow","tok_x.Fast"]}}"#);
+    assert_eq!((ran.status, ran.stdout.as_slice()), (Some(0), b"tok_x\n".as_slice()));
+    // a stock tokenizer names nothing
+    let ran = case("c.json", r#"{"tokenizer_class":"Qwen2TokenizerFast"}"#);
+    assert_eq!((ran.status, ran.stdout.as_slice()), (Some(0), b"".as_slice()));
+    // another repository, a dotted path and a malformed shape are refused
+    for (name, body) in [
+        ("d.json", r#"{"auto_map":{"AutoTokenizer":"org/repo--tok.Fast"}}"#),
+        ("e.json", r#"{"auto_map":{"AutoTokenizer":"pkg.tok.Fast"}}"#),
+        ("f.json", r#"{"auto_map":{"AutoTokenizer":7}}"#),
+        ("g.json", "not json"),
+    ] {
+        let ran = case(name, body);
+        assert_eq!(ran.status, Some(2), "{name} must be refused");
+        assert!(ran.stderr.contains("[bench_shell] ERROR tokenizer-remote-modules"), "{name}: {}", ran.stderr);
+        assert!(ran.stdout.is_empty(), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
