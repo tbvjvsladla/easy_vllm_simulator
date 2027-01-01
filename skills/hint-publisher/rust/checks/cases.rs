@@ -829,3 +829,33 @@ fn two_node_compose_readme_tells_the_receiver_what_to_prepare() {
         "{with}"
     );
 }
+
+#[test]
+fn an_online_quantization_names_the_served_weights_not_the_stored_precision() {
+    let site = Site::new("online-quant");
+    put(
+        &site.repo,
+        "hints/vocab.json",
+        r#"{"hw":{"gpux":["Test GPU X"]},"quant":{"bf16":["none"],"fp8":["fp8"]},"kv":{"auto":["auto"]}}"#,
+    );
+    // An unquantized checkpoint on this host: config.json without quantization_config.
+    put(&site.root, "weights/Org/Tiny-1B/config.json", r#"{"torch_dtype":"bfloat16"}"#);
+    put(
+        &site.repo,
+        "output/single/.env",
+        &format!("NAS_MODEL_PATH={}\n", site.root.join("weights").to_string_lossy()),
+    );
+    site.record_success();
+    let (_, draft) = site.make(&[]);
+    let name = hintlib::read(&draft.join("draft.json")).expect("draft");
+    assert!(name.contains("/qbf16-"), "served as stored: {name}");
+
+    put(
+        &site.repo,
+        "output/single/configs/tiny.yaml",
+        "model: /app/models/Org/Tiny-1B\nmax-model-len: 4096\nquantization: fp8\n",
+    );
+    let (_, draft) = site.make(&[]);
+    let name = hintlib::read(&draft.join("draft.json")).expect("draft");
+    assert!(name.contains("/qfp8-"), "quantized while loading: {name}");
+}

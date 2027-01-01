@@ -244,15 +244,28 @@ pub fn derive(cell: &Cell, record: &Record, serving: &Value, manifest: &Value) -
     };
     let bare = if cell.plane == "venv" { "-bare" } else { "" };
 
-    let logged_quant = engine.and_then(|line| {
-        engine_value(line, "quantization")
-            .map(|q| q.trim_start_matches("gpt_oss_").to_owned())
-            .or_else(|| {
-                let dtype = engine_value(line, "dtype")?;
-                (dtype == "torch.bfloat16").then(|| "none".to_owned())
-            })
+    // The weights as served: a quantized checkpoint names its own format; an unquantized one ("none") names the
+    // quantization the engine applied while loading (`quantization: fp8` in the yaml, or the start line), and only
+    // then the stored precision. Letting a bare "none" win named an online-FP8 serving `qbf16`
+    // (camp-26123121 MiniCPM-o-5_5 · the receiver would have read a BF16 recipe).
+    let engine_quant = engine.and_then(|line| {
+        engine_value(line, "quantization").map(|q| q.trim_start_matches("gpt_oss_").to_owned())
     });
-    let quant = match checkpoint_quant(&checkpoint(cell, model_path)).or(logged_quant) {
+    let engine_dtype = engine.and_then(|line| {
+        let dtype = engine_value(line, "dtype")?;
+        (dtype == "torch.bfloat16").then(|| "none".to_owned())
+    });
+    let online_quant = serving["quantization"]
+        .as_str()
+        .filter(|q| !q.is_empty() && *q != "none")
+        .map(str::to_owned)
+        .or(engine_quant);
+    let stored_quant = checkpoint_quant(&checkpoint(cell, model_path));
+    let served_quant = match stored_quant {
+        Some(stored) if stored != "none" => Some(stored),
+        stored => online_quant.or(stored).or(engine_dtype),
+    };
+    let quant = match served_quant {
         Some(raw) => vocab.word("quant", &raw),
         None => vocab.word("quant", "unknown"),
     };
