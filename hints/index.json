@@ -1,7 +1,7 @@
 {
   "_note": "원격의 hint 태그에서 만든 목록이다. 손으로 고치지 않는다(다음 derive 에서 사라진다). object 가 absent-local 인 행은 태그를 받지 않아 읽지 못한 것이고 not-annotated 는 주석 없는 태그다.",
-  "count": 119,
-  "generated_kst": "2026-12-29T09:54:00",
+  "count": 120,
+  "generated_kst": "2027-01-01T11:13:53",
   "hints": [
     {
       "anchor": "b0e4b84875b8aaa5e650e396f5b9e8bc37e440bb",
@@ -2271,20 +2271,22 @@
       "anchor": "20f2113a35bfc6ed0c94e47042e02c6497372a25",
       "arch": "nvidiageforcertx5090-1g1n-main-native",
       "base_model": null,
-      "bench_mode": "미수령",
-      "bench_mode_source": "absent-local(로컬 태그 오브젝트 부재 — 조회한 원격에서 fetch 전 · 합성 ✗)",
-      "brief": "—",
+      "bench_mode": "lite",
+      "bench_mode_source": "payload(PAYLOAD.measurement_config · output/single/benchlog/lite_publish/qwen3-tts-12hz-1.7b-customvoice_20261224T075400Z/lite_warm_qwen3-tts-12hz-1.7b-customvoice.json)",
+      "brief": "qwen3-tts-12hz-1.7b-customvoice 를 vLLM 0.35.0 로 NVIDIA GeForce RTX 5090 1대(docker)에서 띄운 기록: 서빙 성공.",
       "grammar": "v7",
-      "missing": null,
+      "missing": [
+        "base_model"
+      ],
       "model": "qwen3-tts-12hz-1.7b-customvoice",
-      "object": "absent-local",
+      "object": "dd09b20d4c768c95eb0a2b591ae258191ca47755",
       "published": true,
       "recipe": "qbf16-len4096-kvauto",
       "source": "remote-derived",
       "tag": "hint/0.35.0/qwen3-tts-12hz-1.7b-customvoice/nvidiageforcertx5090-1g1n-main-native/qbf16-len4096-kvauto",
-      "tagged_utc": null,
-      "verdict": "미수령",
-      "verdict_source": "absent-local(로컬 태그 오브젝트 부재 · 합성 ✗)",
+      "tagged_utc": "2026-12-24T08:27:02Z",
+      "verdict": "lite(기동 가능)",
+      "verdict_source": "payload(PAYLOAD.cell_grade = lite · 기계 판정 measurement.verdict = —)",
       "vllm": "0.35.0"
     },
     {
@@ -2315,20 +2317,22 @@
       "anchor": "201b7ae32d01ff92318cb0a59fe87cf47892fa3c",
       "arch": "nvidiageforcertx5090-1g1n-main-native",
       "base_model": null,
-      "bench_mode": "미수령",
-      "bench_mode_source": "absent-local(로컬 태그 오브젝트 부재 — 조회한 원격에서 fetch 전 · 합성 ✗)",
-      "brief": "—",
+      "bench_mode": "lite",
+      "bench_mode_source": "payload(PAYLOAD.measurement_config · output/single/benchlog/lite_publish/whisper-large-v3-turbo_20261224T075400Z/lite_warm_whisper-large-v3-turbo.json)",
+      "brief": "whisper-large-v3-turbo 를 vLLM 0.35.0 로 NVIDIA GeForce RTX 5090 1대(docker)에서 띄운 기록: 서빙 성공.",
       "grammar": "v7",
-      "missing": null,
+      "missing": [
+        "base_model"
+      ],
       "model": "whisper-large-v3-turbo",
-      "object": "absent-local",
+      "object": "17e6106367eab3fd661896059774d4d5c82d0242",
       "published": true,
       "recipe": "qbf16-len448-kvauto",
       "source": "remote-derived",
       "tag": "hint/0.35.0/whisper-large-v3-turbo/nvidiageforcertx5090-1g1n-main-native/qbf16-len448-kvauto",
-      "tagged_utc": null,
-      "verdict": "미수령",
-      "verdict_source": "absent-local(로컬 태그 오브젝트 부재 · 합성 ✗)",
+      "tagged_utc": "2026-12-24T08:26:52Z",
+      "verdict": "lite(기동 가능)",
+      "verdict_source": "payload(PAYLOAD.cell_grade = lite · 기계 판정 measurement.verdict = —)",
       "vllm": "0.35.0"
     },
     {
@@ -2437,6 +2441,28 @@
       "source": "remote-derived",
       "tag": "hint/0.36.0/inkling-2-mini/gb10-1g1n-main-native/qmodelopt-len32768-kvbfloat16",
       "tagged_utc": "2026-12-29T00:52:52Z",
+      "verdict": "lite(기동 가능)",
+      "verdict_source": "payload(PAYLOAD.cell_grade = lite · 기계 판정 measurement.verdict = —)",
+      "vllm": "0.36.0"
+    },
+    {
+      "anchor": "2dee478c962984674feba0623a3fdf7c979076be",
+      "arch": "gb10-1g1n-main-native",
+      "base_model": null,
+      "bench_mode": "lite",
+      "bench_mode_source": "payload(PAYLOAD.measurement_config · output/single/benchlog/sweep_mcpo55-fin2/lite_warm_mcpo55-fin2.json)",
+      "brief": "minicpm-o-5_5 를 vLLM 0.36.0 로 NVIDIA GB10 1대(docker)에서 띄운 기록: 서빙 성공.",
+      "grammar": "v7",
+      "missing": [
+        "base_model"
+      ],
+      "model": "minicpm-o-5_5",
+      "object": "0671a916528e58a2651c7cdea7b5b63f78d5ff3e",
+      "published": true,
+      "recipe": "qfp8-len262144-kvauto",
+      "source": "remote-derived",
+      "tag": "hint/0.36.0/minicpm-o-5_5/gb10-1g1n-main-native/qfp8-len262144-kvauto",
+      "tagged_utc": "2027-01-01T02:13:41Z",
       "verdict": "lite(기동 가능)",
       "verdict_source": "payload(PAYLOAD.cell_grade = lite · 기계 판정 measurement.verdict = —)",
       "vllm": "0.36.0"
